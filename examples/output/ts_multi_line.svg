@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="780" height="440" viewBox="0 0 780 440">
+<rect width="780" height="440" fill="#ffffff"/>
+<g class="grid" stroke="#e2e8f0" stroke-width="1">
+<line x1="72" y1="382" x2="752" y2="382"/>
+<line x1="72" y1="326" x2="752" y2="326"/>
+<line x1="72" y1="270" x2="752" y2="270"/>
+<line x1="72" y1="214" x2="752" y2="214"/>
+<line x1="72" y1="158" x2="752" y2="158"/>
+<line x1="72" y1="102" x2="752" y2="102"/>
+<line x1="72" y1="46" x2="752" y2="46"/>
+<line x1="72" y1="46" x2="72" y2="382"/>
+<line x1="298.67" y1="46" x2="298.67" y2="382"/>
+<line x1="525.33" y1="46" x2="525.33" y2="382"/>
+<line x1="752" y1="46" x2="752" y2="382"/>
+</g>
+<g class="axes">
+<line x1="72" y1="382" x2="752" y2="382" stroke="#475569" stroke-width="1.2"/>
+<line x1="72" y1="46" x2="72" y2="382" stroke="#475569" stroke-width="1.2"/>
+<line x1="68" y1="382" x2="72" y2="382" stroke="#475569" stroke-width="1"/>
+<text x="64" y="385.5" text-anchor="end" font-family="sans-serif" font-size="10" fill="#475569">40</text>
+<line x1="68" y1="326" x2="72" y2="326" stroke="#475569" stroke-width="1"/>
+<text x="64" y="329.5" text-anchor="end" font-family="sans-serif" font-size="10" fill="#475569">50</text>
+<line x1="68" y1="270" x2="72" y2="270" stroke="#475569" stroke-width="1"/>
+<text x="64" y="273.5" text-anchor="end" font-family="sans-serif" font-size="10" fill="#475569">60</text>
+<line x1="68" y1="214" x2="72" y2="214" stroke="#475569" stroke-width="1"/>
+<text x="64" y="217.5" text-anchor="end" font-family="sans-serif" font-size="10" fill="#475569">70</text>
+<line x1="68" y1="158" x2="72" y2="158" stroke="#475569" stroke-width="1"/>
+<text x="64" y="161.5" text-anchor="end" font-family="sans-serif" font-size="10" fill="#475569">80</text>
+<line x1="68" y1="102" x2="72" y2="102" stroke="#475569" stroke-width="1"/>
+<text x="64" y="105.5" text-anchor="end" font-family="sans-serif" font-size="10" fill="#475569">90</text>
+<line x1="68" y1="46" x2="72" y2="46" stroke="#475569" stroke-width="1"/>
+<text x="64" y="49.5" text-anchor="end" font-family="sans-serif" font-size="10" fill="#475569">100</text>
+<line x1="72" y1="382" x2="72" y2="386" stroke="#475569" stroke-width="1"/>
+<text x="72" y="397" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#475569">0</text>
+<line x1="298.67" y1="382" x2="298.67" y2="386" stroke="#475569" stroke-width="1"/>
+<text x="298.67" y="397" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#475569">20</text>
+<line x1="525.33" y1="382" x2="525.33" y2="386" stroke="#475569" stroke-width="1"/>
+<text x="525.33" y="397" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#475569">40</text>
+<line x1="752" y1="382" x2="752" y2="386" stroke="#475569" stroke-width="1"/>
+<text x="752" y="397" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#475569">60</text>
+</g>
+<g class="series">
+<polyline class="series-line" fill="none" stroke="#2563eb" stroke-width="2" points="72,328.26 83.33,285.08 94.67,286.76 106,279.47 117.33,286.09 128.67,280.63 140,293.07 151.33,309.93 162.67,336.78 174,354.24 185.33,325.92 196.67,311.77 208,283.63 219.33,245.95 230.67,242.12 242,250.2 253.33,230.82 264.67,234.84 276,239.74 287.33,260.02 298.67,302.43 310,305.59 321.33,288.43 332.67,267.83 344,222.02 355.33,210.34 366.67,210.89 378,213.82 389.33,190.57 400.67,199.61 412,199.8 423.33,224.47 434.67,244.41 446,282.86 457.33,240.72 468.67,221.61 480,187.99 491.33,165.85 502.67,140.78 514,132.14 525.33,161.77 536.67,156.99 548,172.44 559.33,181.6 570.67,231.94 582,223.9 593.33,202.12 604.67,169.7 616,140.68 627.33,115.61 638.67,90.15 650,105.9 661.33,121.94 672.67,99.52 684,95.54 695.33,146.79 706.67,172.07 718,197.2 729.33,150.58 740.67,123.27"/>
+<polyline class="series-line" fill="none" stroke="#dc2626" stroke-width="2" points="72,328.27 83.33,324.51 94.67,320.75 106,316.99 117.33,313.22 128.67,309.44 140,305.67 151.33,301.89 162.67,298.11 174,294.34 185.33,290.51 196.67,286.69 208,282.86 219.33,279.03 230.67,275.2 242,271.36 253.33,267.73 264.67,264.1 276,260.47 287.33,257.01 298.67,253.54 310,250.08 321.33,246.82 332.67,243.56 344,240.31 355.33,237.11 366.67,233.91 378,230.71 389.33,227.25 400.67,223.8 412,220.34 423.33,216.74 434.67,213.13 446,209.53 457.33,206.06 468.67,202.59 480,199.12 491.33,195.48 502.67,191.85 514,188.22 525.33,184.23 536.67,180.25 548,176.27 559.33,172.08 570.67,167.89 582,163.7 593.33,159.01 604.67,154.33 616,149.64 627.33,145.3 638.67,140.95 650,136.6 661.33,132.3 672.67,127.99 684,123.68 695.33,119.42 706.67,115.17 718,110.91 729.33,106.73 740.67,102.54"/>
+</g>
+<text x="390" y="28.52" text-anchor="middle" font-family="sans-serif" font-size="16" font-weight="600" fill="#0f172a">Observed Series vs STL Trend</text>
+<text x="412" y="430" text-anchor="middle" font-family="sans-serif" font-size="12" fill="#334155">Month</text>
+<text x="16" y="214" text-anchor="middle" font-family="sans-serif" font-size="12" fill="#334155" transform="rotate(-90 16 214)">Value</text>
+<g class="legend">
+<rect x="647.5" y="54" width="96.5" height="46" rx="4" fill="#ffffff" fill-opacity="0.92" stroke="#cbd5e1" stroke-width="1"/>
+<line x1="657.5" y1="65" x2="671.5" y2="65" stroke="#2563eb" stroke-width="2.2"/>
+<text x="677.5" y="68" font-family="sans-serif" font-size="11" fill="#1e293b">Observed</text>
+<line x1="657.5" y1="83" x2="671.5" y2="83" stroke="#dc2626" stroke-width="2.2"/>
+<text x="677.5" y="86" font-family="sans-serif" font-size="11" fill="#1e293b">STL Trend</text>
+</g>
+</svg>

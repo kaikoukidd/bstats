@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="460" viewBox="0 0 740 460">
+<rect width="740" height="460" fill="#ffffff"/>
+<g class="grid" stroke="#e2e8f0" stroke-width="1">
+<line x1="72" y1="402" x2="712" y2="402"/>
+<line x1="72" y1="330.8" x2="712" y2="330.8"/>
+<line x1="72" y1="259.6" x2="712" y2="259.6"/>
+<line x1="72" y1="188.4" x2="712" y2="188.4"/>
+<line x1="72" y1="117.2" x2="712" y2="117.2"/>
+<line x1="72" y1="46" x2="712" y2="46"/>
+<line x1="72" y1="46" x2="72" y2="402"/>
+<line x1="178.67" y1="46" x2="178.67" y2="402"/>
+<line x1="285.33" y1="46" x2="285.33" y2="402"/>
+<line x1="392" y1="46" x2="392" y2="402"/>
+<line x1="498.67" y1="46" x2="498.67" y2="402"/>
+<line x1="605.33" y1="46" x2="605.33" y2="402"/>
+<line x1="712" y1="46" x2="712" y2="402"/>
+</g>
+<g class="axes">
+<line x1="72" y1="402" x2="712" y2="402" stroke="#475569" stroke-width="1.2"/>
+<line x1="72" y1="46" x2="72" y2="402" stroke="#475569" stroke-width="1.2"/>
+<line x1="68" y1="402" x2="72" y2="402" stroke="#475569" stroke-width="1"/>
+<text x="64" y="405.5" text-anchor="end" font-family="sans-serif" font-size="10" fill="#475569">0</text>
+<line x1="68" y1="330.8" x2="72" y2="330.8" stroke="#475569" stroke-width="1"/>
+<text x="64" y="334.3" text-anchor="end" font-family="sans-serif" font-size="10" fill="#475569">0.2</text>
+<line x1="68" y1="259.6" x2="72" y2="259.6" stroke="#475569" stroke-width="1"/>
+<text x="64" y="263.1" text-anchor="end" font-family="sans-serif" font-size="10" fill="#475569">0.4</text>
+<line x1="68" y1="188.4" x2="72" y2="188.4" stroke="#475569" stroke-width="1"/>
+<text x="64" y="191.9" text-anchor="end" font-family="sans-serif" font-size="10" fill="#475569">0.6</text>
+<line x1="68" y1="117.2" x2="72" y2="117.2" stroke="#475569" stroke-width="1"/>
+<text x="64" y="120.7" text-anchor="end" font-family="sans-serif" font-size="10" fill="#475569">0.8</text>
+<line x1="68" y1="46" x2="72" y2="46" stroke="#475569" stroke-width="1"/>
+<text x="64" y="49.5" text-anchor="end" font-family="sans-serif" font-size="10" fill="#475569">1</text>
+<line x1="72" y1="402" x2="72" y2="406" stroke="#475569" stroke-width="1"/>
+<text x="72" y="417" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#475569">-3</text>
+<line x1="178.67" y1="402" x2="178.67" y2="406" stroke="#475569" stroke-width="1"/>
+<text x="178.67" y="417" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#475569">-2</text>
+<line x1="285.33" y1="402" x2="285.33" y2="406" stroke="#475569" stroke-width="1"/>
+<text x="285.33" y="417" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#475569">-1</text>
+<line x1="392" y1="402" x2="392" y2="406" stroke="#475569" stroke-width="1"/>
+<text x="392" y="417" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#475569">0</text>
+<line x1="498.67" y1="402" x2="498.67" y2="406" stroke="#475569" stroke-width="1"/>
+<text x="498.67" y="417" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#475569">1</text>
+<line x1="605.33" y1="402" x2="605.33" y2="406" stroke="#475569" stroke-width="1"/>
+<text x="605.33" y="417" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#475569">2</text>
+<line x1="712" y1="402" x2="712" y2="406" stroke="#475569" stroke-width="1"/>
+<text x="712" y="417" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#475569">3</text>
+</g>
+<line x1="72" y1="46" x2="712" y2="46" stroke="#475569" stroke-width="1" stroke-dasharray="4,4"/>
+<path class="ecdf-line" d="M 72 402 L 578.89 402 L 578.89 378.27 L 580.11 378.27 L 580.11 354.53 L 582.05 354.53 L 582.05 330.8 L 583.53 330.8 L 583.53 307.07 L 584.13 307.07 L 584.13 283.33 L 588.53 283.33 L 588.53 259.6 L 593.59 259.6 L 593.59 235.87 L 605.79 235.87 L 605.79 212.13 L 606.56 212.13 L 606.56 188.4 L 613.88 188.4 L 613.88 164.67 L 616.71 164.67 L 616.71 140.93 L 619.49 140.93 L 619.49 117.2 L 631.5 117.2 L 631.5 93.47 L 637.73 93.47 L 637.73 69.73 L 643.64 69.73 L 643.64 46 L 712 46" fill="none" stroke="#2563eb" stroke-width="2"/>
+<path class="ecdf-line" d="M 72 402 L 137.54 402 L 137.54 378.27 L 140.52 378.27 L 140.52 354.53 L 145.12 354.53 L 145.12 330.8 L 154.45 330.8 L 154.45 307.07 L 167.47 307.07 L 167.47 283.33 L 171.45 283.33 L 171.45 259.6 L 174.99 259.6 L 174.99 235.87 L 176.18 235.87 L 176.18 212.13 L 183.32 212.13 L 183.32 188.4 L 189.02 188.4 L 189.02 164.67 L 195 164.67 L 195 140.93 L 198.65 140.93 L 198.65 117.2 L 201.45 117.2 L 201.45 93.47 L 205.33 93.47 L 205.33 69.73 L 210.68 69.73 L 210.68 46 L 712 46" fill="none" stroke="#dc2626" stroke-width="2"/>
+<path class="ecdf-line" d="M 72 402 L 328.02 402 L 328.02 378.27 L 354.96 378.27 L 354.96 354.53 L 369.51 354.53 L 369.51 330.8 L 375.48 330.8 L 375.48 307.07 L 377.25 307.07 L 377.25 283.33 L 379.03 283.33 L 379.03 259.6 L 379.5 259.6 L 379.5 235.87 L 384.18 235.87 L 384.18 212.13 L 414.02 212.13 L 414.02 188.4 L 415.35 188.4 L 415.35 164.67 L 416.4 164.67 L 416.4 140.93 L 424.47 140.93 L 424.47 117.2 L 425.83 117.2 L 425.83 93.47 L 434.85 93.47 L 434.85 69.73 L 443.87 69.73 L 443.87 46 L 712 46" fill="none" stroke="#16a34a" stroke-width="2"/>
+<text x="370" y="28.52" text-anchor="middle" font-family="sans-serif" font-size="16" font-weight="600" fill="#0f172a">Empirical CDF by Cluster</text>
+<text x="392" y="450" text-anchor="middle" font-family="sans-serif" font-size="12" fill="#334155">PC1 Score</text>
+<text x="16" y="224" text-anchor="middle" font-family="sans-serif" font-size="12" fill="#334155" transform="rotate(-90 16 224)">F(x)</text>
+<g class="legend">
+<rect x="607.5" y="54" width="96.5" height="64" rx="4" fill="#ffffff" fill-opacity="0.92" stroke="#cbd5e1" stroke-width="1"/>
+<line x1="617.5" y1="65" x2="631.5" y2="65" stroke="#2563eb" stroke-width="2.2"/>
+<text x="637.5" y="68" font-family="sans-serif" font-size="11" fill="#1e293b">Cluster 0</text>
+<line x1="617.5" y1="83" x2="631.5" y2="83" stroke="#dc2626" stroke-width="2.2"/>
+<text x="637.5" y="86" font-family="sans-serif" font-size="11" fill="#1e293b">Cluster 1</text>
+<line x1="617.5" y1="101" x2="631.5" y2="101" stroke="#16a34a" stroke-width="2.2"/>
+<text x="637.5" y="104" font-family="sans-serif" font-size="11" fill="#1e293b">Cluster 2</text>
+</g>
+</svg>

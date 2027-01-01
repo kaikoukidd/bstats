@@ -93,6 +93,10 @@ pub struct CustomTheme {
 |---|---|---|
 | ![Histogram + KDE](./examples/output/diag_hist_kde.svg) | ![Boxplot](./examples/output/diag_boxplot.svg) | ![Q-Q Plot](./examples/output/diag_qq.svg) |
 
+| Violin Plot | Empirical CDF |
+|---|---|
+| ![Violin Plot](./examples/output/diag_violin.svg) | ![Empirical CDF](./examples/output/diag_ecdf.svg) |
+
 ---
 
 ## 2. Time Series & Forecasting
@@ -121,9 +125,13 @@ pub struct CustomTheme {
 |---|---|---|
 | ![SARIMA Forecast](./examples/output/ts_sarima_forecast.svg) | ![SARIMA Forecast Dark](./examples/output/ts_sarima_forecast_dark.svg) | ![SARIMA Forecast Minimal](./examples/output/ts_sarima_forecast_minimal.svg) |
 
-| GARCH Volatility |
-|---|
-| ![GARCH Volatility](./examples/output/ts_garch_volatility.svg) |
+| GARCH Volatility | GARCH Return Forecast | Multi-Line (Observed vs STL) |
+|---|---|---|
+| ![GARCH Volatility](./examples/output/ts_garch_volatility.svg) | ![GARCH Forecast](./examples/output/ts_garch_forecast.svg) | ![Observed vs STL Trend](./examples/output/ts_multi_line.svg) |
+
+| VAR Impulse Response (IRF) | VAR Variance Decomposition (FEVD) |
+|---|---|
+| ![VAR IRF](./examples/output/ts_var_irf.svg) | ![VAR FEVD](./examples/output/ts_var_fevd.svg) |
 
 ---
 
@@ -137,13 +145,13 @@ pub struct CustomTheme {
 | `svg_coef_plot` | `coefplot()` / forest plot | `svg_coef_plot(labels: [str], estimates: [f64], ci_lower: [f64], ci_upper: [f64], cfg: PlotConfig) -> str fails { StatsError }` |
 | `svg_roc_curve` | `pROC::roc()` | `svg_roc_curve(y_true: [u64], y_score: [f64], cfg: PlotConfig) -> str fails { StatsError }` |
 
-| Scatter + OLS Fit | Residuals vs. Fitted |
-|---|---|
-| ![Scatter + OLS](./examples/output/reg_scatter.svg) | ![Residuals vs Fitted](./examples/output/reg_residuals.svg) |
+| Scatter + OLS Fit | Residuals vs. Fitted | LM 4-Panel Diagnostics |
+|---|---|---|
+| ![Scatter + OLS](./examples/output/reg_scatter.svg) | ![Residuals vs Fitted](./examples/output/reg_residuals.svg) | ![LM 4-Panel Diagnostics](./examples/output/reg_lm_diagnostics.svg) |
 
-| LM 4-Panel Diagnostics |
-|---|
-| ![LM 4-Panel Diagnostics](./examples/output/reg_lm_diagnostics.svg) |
+| Coefficient Forest Plot | ROC Curve |
+|---|---|
+| ![Coefficient Plot](./examples/output/reg_coef_plot.svg) | ![ROC Curve](./examples/output/reg_roc_curve.svg) |
 
 ---
 
@@ -157,7 +165,13 @@ pub struct CustomTheme {
 | `svg_scree_plot` | `screeplot()` | `svg_scree_plot(explained_ratio: [f64], cfg: PlotConfig) -> str fails { StatsError }` |
 | `svg_bar_chart` | `barplot()` | `svg_bar_chart(labels: [str], values: [f64], ref_line: Option<f64>, cfg: PlotConfig) -> str fails { StatsError }` |
 
-![PCA + K-Means 2D Cluster](./examples/output/multi_pca_kmeans.svg)
+| PCA + K-Means 2D Cluster | Correlation Heatmap | Scatter Matrix |
+|---|---|---|
+| ![PCA + K-Means 2D Cluster](./examples/output/multi_pca_kmeans.svg) | ![Correlation Heatmap](./examples/output/multi_cor_heatmap.svg) | ![Scatter Matrix](./examples/output/multi_scatter_matrix.svg) |
+
+| PCA Scree Plot | Cluster Mean Bar Chart |
+|---|---|
+| ![PCA Scree Plot](./examples/output/multi_scree_plot.svg) | ![Bar Chart](./examples/output/multi_bar_chart.svg) |
 
 ---
 

@@ -313,7 +313,7 @@ priv fn run_examples_inner() needs { std.sys.Fs, std.sys.Stdio } fails { bstats.
         }
     }
     let svg_box = bstats.viz.svg_boxplot(
-        [g0, g1, g2],
+        [g0.clone(), g1.clone(), g2.clone()],
         ["Cluster 0", "Cluster 1", "Cluster 2"],
         bstats.viz.PlotConfig {
             width: 740.0,
@@ -327,7 +327,216 @@ priv fn run_examples_inner() needs { std.sys.Fs, std.sys.Stdio } fails { bstats.
     )?
     bstats.viz.write_svg("examples/output/diag_boxplot.svg", svg_box)?
 
-    print_line("Generated 10 SVG charts under examples/output/")?
+    // 5. Additional Showcase SVGs (Violin, ECDF, Multi-Line, GARCH Forecast, VAR IRF/FEVD, Coef, ROC, Heatmap, Scatter Matrix, Scree, Bar)
+    let svg_violin = bstats.viz.svg_violin_plot(
+        [g0.clone(), g1.clone(), g2.clone()],
+        ["Cluster 0", "Cluster 1", "Cluster 2"],
+        bstats.viz.PlotConfig {
+            width: 740.0,
+            height: 460.0,
+            title: "PC1 Violin Plot by Cluster",
+            x_label: "Cluster",
+            y_label: "PC1 Score",
+            show_grid: true,
+            show_legend: false,
+        },
+    )?
+    bstats.viz.write_svg("examples/output/diag_violin.svg", svg_violin)?
+
+    let svg_ecdf_out = bstats.viz.svg_ecdf(
+        [g0.clone(), g1.clone(), g2.clone()],
+        ["Cluster 0", "Cluster 1", "Cluster 2"],
+        bstats.viz.PlotConfig {
+            width: 740.0,
+            height: 460.0,
+            title: "Empirical CDF by Cluster",
+            x_label: "PC1 Score",
+            y_label: "F(x)",
+            show_grid: true,
+            show_legend: true,
+        },
+    )?
+    bstats.viz.write_svg("examples/output/diag_ecdf.svg", svg_ecdf_out)?
+
+    let x_ts: Vec<f64> = Vec.with_capacity(ts.len())
+    for i in 0..ts.len() {
+        x_ts.push(i.to_f64())
+    }
+    let svg_ml = bstats.viz.svg_multi_line(
+        x_ts,
+        [ts.clone(), stl_res.trend],
+        ["Observed", "STL Trend"],
+        bstats.viz.PlotConfig {
+            width: 780.0,
+            height: 440.0,
+            title: "Observed Series vs STL Trend",
+            x_label: "Month",
+            y_label: "Value",
+            show_grid: true,
+            show_legend: true,
+        },
+    )?
+    bstats.viz.write_svg("examples/output/ts_multi_line.svg", svg_ml)?
+
+    let svg_garch_fc = bstats.viz.svg_garch_forecast(
+        returns.clone(),
+        garch_fc,
+        bstats.viz.PlotConfig {
+            width: 820.0,
+            height: 460.0,
+            title: "GARCH(1,1) Return Forecast & Volatility Bands",
+            x_label: "Step",
+            y_label: "Return",
+            show_grid: true,
+            show_legend: true,
+        },
+    )?
+    bstats.viz.write_svg("examples/output/ts_garch_forecast.svg", svg_garch_fc)?
+
+    let var_n: u64 = 50
+    let var_data: Vec<f64> = Vec.with_capacity(var_n * 2)
+    let e_var = bstats.distributions.rnorm(var_n * 2, 0.0, 0.5, mut rng)?
+    let v0: f64 = 0.0
+    let v1: f64 = 0.0
+    for i in 0..var_n {
+        let nv0 = 0.6 * v0 + 0.25 * v1 + e_var[i * 2]
+        let nv1 = 0.35 * v0 + 0.5 * v1 + e_var[i * 2 + 1]
+        v0 = nv0
+        v1 = nv1
+        var_data.push(v0)
+        var_data.push(v1)
+    }
+    let var_mat = bstats.core.Matrix.from_vec(var_n, 2, move var_data)?
+    let var_m = bstats.timeseries.var_fit(var_mat, 1, true)?
+    let irf_res = bstats.timeseries.irf(var_m, 10, true)?
+    let fevd_res = bstats.timeseries.fevd(var_m, 10)?
+    let svg_irf_out = bstats.viz.svg_irf(
+        irf_res,
+        0,
+        1,
+        ["Series A", "Series B"],
+        bstats.viz.PlotConfig {
+            width: 740.0,
+            height: 440.0,
+            title: "VAR(1) Impulse Response: Series A -> Series B",
+            x_label: "Horizon",
+            y_label: "Response",
+            show_grid: true,
+            show_legend: true,
+        },
+    )?
+    bstats.viz.write_svg("examples/output/ts_var_irf.svg", svg_irf_out)?
+
+    let svg_fevd_out = bstats.viz.svg_fevd(
+        fevd_res,
+        1,
+        ["Series A", "Series B"],
+        bstats.viz.PlotConfig {
+            width: 740.0,
+            height: 440.0,
+            title: "VAR(1) Forecast Error Variance Decomposition (Series B)",
+            x_label: "Horizon",
+            y_label: "Share",
+            show_grid: true,
+            show_legend: true,
+        },
+    )?
+    bstats.viz.write_svg("examples/output/ts_var_fevd.svg", svg_fevd_out)?
+
+    let ci_ols = bstats.regression.confint(ols_simple_res, 0.95)?
+    let svg_coef = bstats.viz.svg_coef_plot(
+        ["Intercept", "Slope"],
+        ols_simple_res.coefficients,
+        ci_ols.lower,
+        ci_ols.upper,
+        bstats.viz.PlotConfig {
+            width: 720.0,
+            height: 360.0,
+            title: "OLS Coefficients (95% CI)",
+            x_label: "Estimate",
+            show_grid: true,
+            show_legend: false,
+        },
+    )?
+    bstats.viz.write_svg("examples/output/reg_coef_plot.svg", svg_coef)?
+
+    let y_true_roc: [u64; 12] = [0, 0, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1]
+    let y_score_roc: [f64; 12] = [0.08, 0.18, 0.31, 0.39, 0.44, 0.57, 0.62, 0.71, 0.80, 0.88, 0.25, 0.94]
+    let svg_roc = bstats.viz.svg_roc_curve(
+        y_true_roc,
+        y_score_roc,
+        bstats.viz.PlotConfig {
+            width: 640.0,
+            height: 480.0,
+            title: "Binary Classifier ROC Curve",
+            x_label: "False Positive Rate",
+            y_label: "True Positive Rate",
+            show_grid: true,
+            show_legend: true,
+        },
+    )?
+    bstats.viz.write_svg("examples/output/reg_roc_curve.svg", svg_roc)?
+
+    let cor_m = bstats.descriptive.cor_matrix(multi_x, bstats.descriptive.CorMethod.Pearson)?
+    let svg_heat = bstats.viz.svg_correlation_heatmap(
+        cor_m,
+        ["X1", "X2", "X3", "X4"],
+        bstats.viz.PlotConfig {
+            width: 620.0,
+            height: 520.0,
+            title: "Correlation Matrix Heatmap",
+            show_legend: false,
+        },
+    )?
+    bstats.viz.write_svg("examples/output/multi_cor_heatmap.svg", svg_heat)?
+
+    let svg_smat = bstats.viz.svg_scatter_matrix(
+        [multi_x.col(0)?, multi_x.col(1)?, multi_x.col(2)?, multi_x.col(3)?],
+        ["X1", "X2", "X3", "X4"],
+        bstats.viz.PlotConfig {
+            width: 720.0,
+            height: 720.0,
+            title: "4-Variable Scatter Matrix",
+            show_grid: true,
+        },
+    )?
+    bstats.viz.write_svg("examples/output/multi_scatter_matrix.svg", svg_smat)?
+
+    let pca_full = bstats.multivariate.pca(multi_x, bstats.multivariate.PcaOptions { center: true, scale: true, n_components: .None })?
+    let svg_scree = bstats.viz.svg_scree_plot(
+        pca_full.explained_variance_ratio,
+        bstats.viz.PlotConfig {
+            width: 700.0,
+            height: 420.0,
+            title: "PCA Scree Plot",
+            x_label: "Principal Component",
+            y_label: "Explained Variance Ratio",
+            show_grid: true,
+            show_legend: true,
+        },
+    )?
+    bstats.viz.write_svg("examples/output/multi_scree_plot.svg", svg_scree)?
+
+    let m0 = bstats.descriptive.mean(g0)?
+    let m1 = bstats.descriptive.mean(g1)?
+    let m2 = bstats.descriptive.mean(g2)?
+    let svg_bar = bstats.viz.svg_bar_chart(
+        ["Cluster 0", "Cluster 1", "Cluster 2"],
+        [m0, m1, m2],
+        .Some(0.0),
+        bstats.viz.PlotConfig {
+            width: 700.0,
+            height: 420.0,
+            title: "Mean PC1 Score by Cluster",
+            x_label: "Cluster",
+            y_label: "Mean PC1",
+            show_grid: true,
+            show_legend: false,
+        },
+    )?
+    bstats.viz.write_svg("examples/output/multi_bar_chart.svg", svg_bar)?
+
+    print_line("Generated showcase SVG charts under examples/output/")?
 }
 
 pub fn main() -> u8 {
