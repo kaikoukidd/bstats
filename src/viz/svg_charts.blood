@@ -407,7 +407,7 @@ pub fn svg_qq_plot(
 // 4. Forecast Plots (Generic, ARIMA, GARCH, GARCH Volatility)
 // ============================================================================
 
-priv fn detect_forecast_outliers(xs: [f64], ys: [f64]) -> Vec<bool> {
+priv fn detect_forecast_outliers(xs: [f64], ys: [f64]) -> Vec<bool> fails { bstats.core.StatsError } {
     let n = ys.len()
     let flags: Vec<bool> = Vec.filled(n, false)
     if n < 5 {
@@ -439,9 +439,7 @@ priv fn detect_forecast_outliers(xs: [f64], ys: [f64]) -> Vec<bool> {
         res.push(ys[i] - (intercept + slope * xs[i]))
     }
 
-    let sorted = bstats.core.sort_f64(res) catch {
-        _ => { return flags }
-    }
+    let sorted = bstats.core.sort_f64(res)?
     let med = if n % 2 == 1 {
         sorted[n / 2]
     } else {
@@ -452,9 +450,7 @@ priv fn detect_forecast_outliers(xs: [f64], ys: [f64]) -> Vec<bool> {
     for r in res {
         abs_dev.push(std.f64.abs(r - med))
     }
-    let sorted_dev = bstats.core.sort_f64(abs_dev) catch {
-        _ => { return flags }
-    }
+    let sorted_dev = bstats.core.sort_f64(abs_dev)?
     let mad = if n % 2 == 1 {
         sorted_dev[n / 2]
     } else {
@@ -629,7 +625,7 @@ priv fn svg_forecast_xy_impl(
         .None => default_show_outliers,
     }
     let outliers = if do_outliers {
-        detect_forecast_outliers(x_history, history)
+        detect_forecast_outliers(x_history, history)?
     } else {
         let none_out: Vec<bool> = Vec.with_capacity(n_hist)
         for _i in 0..n_hist {
@@ -637,12 +633,12 @@ priv fn svg_forecast_xy_impl(
         }
         none_out
     }
-    let has_outliers = false
-    for is_out in outliers {
+    let has_outliers = for is_out in outliers {
         if is_out {
-            has_outliers = true
-            break
+            break true
         }
+    } else {
+        false
     }
 
     let tc = resolve_theme_colors(cfg)

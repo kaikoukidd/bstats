@@ -20,7 +20,7 @@ pub enum MannKendallTrend {
     NoTrend
 }
 
-@derive(Show)
+@derive(Copy, Show)
 pub struct MannKendallResult {
     pub s: f64
     pub var_s: f64

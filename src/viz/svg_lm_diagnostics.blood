@@ -381,9 +381,19 @@ pub fn svg_lm_diagnostics(
     }
     let h = bstats.regression.hatvalues(x, model.has_intercept)?
     let rstd = bstats.regression.rstandard(x, model)?
-    let cooks = try { bstats.regression.cooks_distance(x, model)? } catch { _ => Vec.filled(n, 0.0) }
+    let cooks = try { bstats.regression.cooks_distance(x, model)? } catch {
+        bstats.core.StatsError.SingularMatrix { context: _ } => Vec.filled(n, 0.0),
+        bstats.core.StatsError.ZeroVariance { context: _ } => Vec.filled(n, 0.0),
+        bstats.core.StatsError.InsufficientData { min_required: _, got: _, context: _ } => Vec.filled(n, 0.0),
+        err => fail err,
+    }
     let rstud = if model.df_resid >= 2 {
-        try { bstats.regression.rstudent(x, model)? } catch { _ => rstd.clone() }
+        try { bstats.regression.rstudent(x, model)? } catch {
+            bstats.core.StatsError.SingularMatrix { context: _ } => rstd.clone(),
+            bstats.core.StatsError.ZeroVariance { context: _ } => rstd.clone(),
+            bstats.core.StatsError.InsufficientData { min_required: _, got: _, context: _ } => rstd.clone(),
+            err => fail err,
+        }
     } else {
         rstd.clone()
     }

@@ -1154,12 +1154,12 @@ pub fn place_point_label(
         if !rect_in_bounds(r, pb) {
             continue
         }
-        let hit = false
-        for bi in 0..placer.boxes.len() {
+        let hit = for bi in 0..placer.boxes.len() {
             if rects_overlap(r, placer.boxes[bi], placer.pad) {
-                hit = true
-                break
+                break true
             }
+        } else {
+            false
         }
         if !hit {
             placer.boxes.push(r)
