@@ -158,9 +158,20 @@ priv fn count_inversions(mut arr: [f64]) -> u64 {
     inv
 }
 
+priv fn pairs_u64(n: u64) -> u64 {
+    if n < 2 {
+        return 0
+    }
+    if n % 2 == 0 {
+        (n / 2) * (n - 1)
+    } else {
+        n * ((n - 1) / 2)
+    }
+}
+
 priv fn kendall_unchecked(x: [f64], y: [f64], context: str) -> f64 fails { bstats.core.StatsError } {
     let n = x.len()
-    let total_pairs = (n * (n - 1)) / 2
+    let total_pairs = pairs_u64(n)
 
     let order: Vec<u64> = Vec.with_capacity(n)
     for i in 0..n {
@@ -196,18 +207,18 @@ priv fn kendall_unchecked(x: [f64], y: [f64], context: str) -> f64 fails { bstat
             if y[cur] == y[prev] {
                 run_xy += 1
             } else {
-                txy += (run_xy * (run_xy - 1)) / 2
+                txy += pairs_u64(run_xy)
                 run_xy = 1
             }
         } else {
-            tx += (run_x * (run_x - 1)) / 2
-            txy += (run_xy * (run_xy - 1)) / 2
+            tx += pairs_u64(run_x)
+            txy += pairs_u64(run_xy)
             run_x = 1
             run_xy = 1
         }
     }
-    tx += (run_x * (run_x - 1)) / 2
-    txy += (run_xy * (run_xy - 1)) / 2
+    tx += pairs_u64(run_x)
+    txy += pairs_u64(run_xy)
 
     let ys_sorted: Vec<f64> = y.to_vec()
     std.slice.sort_f64(mut ys_sorted.view_of_mut())
@@ -217,11 +228,11 @@ priv fn kendall_unchecked(x: [f64], y: [f64], context: str) -> f64 fails { bstat
         if ys_sorted[i] == ys_sorted[i - 1] {
             run_y += 1
         } else {
-            ty += (run_y * (run_y - 1)) / 2
+            ty += pairs_u64(run_y)
             run_y = 1
         }
     }
-    ty += (run_y * (run_y - 1)) / 2
+    ty += pairs_u64(run_y)
 
     if tx >= total_pairs || ty >= total_pairs {
         fail bstats.core.StatsError.ZeroVariance { context: context.clone() }

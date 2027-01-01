@@ -340,3 +340,40 @@ test "white_test vs R lmtest::bptest and durbin_watson_bounds Savin-White" {
     let bad_a = try { bstats.tests.durbin_watson_bounds(20, 2, 1.0)? }
     match move bad_a { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
 }
+
+test "security hardening: binom_test, fisher_exact, arch_lm_test, white_test, dw_bounds" {
+    let u64_max: u64 = 18446744073709551615
+
+    // #2: binom_test TwoSided with large trials completes quickly and accurately
+    let bt_large = bstats.tests.binom_test(500000, 1000000, 0.5, .TwoSided, 0.95)?
+    assert_close(bt_large.p_value, 1.0, 1e-6, 1e-6)
+    let bt_ext = bstats.tests.binom_test(510000, 1000000, 0.5, .TwoSided, 0.95)?
+    assert bt_ext.p_value < 1e-6
+
+    // #3: fisher_exact rejects u64 overflow and huge support
+    let bad_f1 = try { bstats.tests.fisher_exact(u64_max, 1, 1, 1, .TwoSided)? }
+    match move bad_f1 { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
+    let bad_f2 = try { bstats.tests.fisher_exact(2000000, 2000000, 2000000, 2000000, .TwoSided)? }
+    match move bad_f2 { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
+
+    // #11: arch_lm_test rejects u64::MAX lags without overflow
+    let r_arch: [f64; 10] = [0.1, -0.2, 0.3, -0.1, 0.2, -0.3, 0.1, -0.2, 0.3, -0.1]
+    let bad_arch = try { bstats.tests.arch_lm_test(r_arch, u64_max)? }
+    match move bad_arch { .Ok(_) => assert false, .Err(_) => {} }
+
+    // #13: white_test rejects insufficient observations before allocating O(n*p^2)
+    let x_small = make_mat(5, 4, [
+        1.0, 2.0, 3.0, 4.0,
+        2.0, 3.0, 1.0, 5.0,
+        3.0, 1.0, 4.0, 2.0,
+        4.0, 5.0, 2.0, 1.0,
+        5.0, 4.0, 5.0, 3.0
+    ])
+    let r_small: [f64; 5] = [0.1, -0.2, 0.1, 0.2, -0.2]
+    let bad_white = try { bstats.tests.white_test(x_small, r_small, true)? }
+    match move bad_white { .Ok(_) => assert false, .Err(e) => match e { .InsufficientData { min_required: _, got: _, context: _ } => {}, _ => assert false } }
+
+    // #13: durbin_watson_bounds caps n > 5000
+    let bad_dw_n = try { bstats.tests.durbin_watson_bounds(1000000, 2, 0.05)? }
+    match move bad_dw_n { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
+}

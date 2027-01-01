@@ -202,6 +202,7 @@ priv fn rbinom_btrs_one(size: u64, p: f64, mut rng: bstats.core.Rng) -> u64 {
 }
 
 pub fn rbinom(n: u64, size: u64, prob: f64, mut rng: bstats.core.Rng) -> Vec<u64> fails { bstats.core.StatsError } {
+    bstats.core.check_sample_count(n, "n")?
     check_prob_arg(prob, "prob")?
     if size == 0 || prob == 0.0 {
         return Vec.filled(n, 0)
@@ -256,14 +257,14 @@ priv fn ppois_raw(q: u64, lambda: f64) -> f64 {
     if lambda == 0.0 {
         return 1.0
     }
-    gammainc_upper_raw((q + 1).to_f64(), lambda)
+    gammainc_upper_raw(q.to_f64() + 1.0, lambda)
 }
 
 priv fn ppois_sf_raw(q: u64, lambda: f64) -> f64 {
     if lambda == 0.0 {
         return 0.0
     }
-    gammainc_lower_raw((q + 1).to_f64(), lambda)
+    gammainc_lower_raw(q.to_f64() + 1.0, lambda)
 }
 
 priv fn qpois_satisfies(q: u64, lambda: f64, use_upper: bool, thresh: f64) -> bool {
@@ -303,25 +304,47 @@ pub fn qpois(p: f64, lambda: f64) -> u64 fails { bstats.core.StatsError } {
     let z = qnorm_std(p)
     let sigma = std.f64.sqrt(lambda)
     let cf = lambda + sigma * z + (z * z - 1.0) / 6.0
+    if cf >= 18446744073709551616.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "lambda",
+            message: "qpois quantile exceeds u64 range",
+        }
+    }
     let seed = if cf > 1.0 && std.f64.is_finite(cf) { std.f64.floor(cf).to_u64() } else { 1 }
 
     let lo: u64 = 0
     let hi: u64 = seed
+    let init_step_f = std.f64.max(1.0, sigma)
+    let init_step: u64 = if init_step_f >= 18446744073709551616.0 {
+        18446744073709551615
+    } else {
+        init_step_f.to_u64()
+    }
     if !qpois_satisfies(seed, lambda, use_upper, thresh) {
         lo = seed
-        let step: u64 = std.f64.max(1.0, sigma).to_u64()
+        let step: u64 = init_step
         loop {
-            let next = lo + step
+            let next = std.u64.checked_add(lo, step) catch {
+                std.Overflow => 18446744073709551615
+            }
             if qpois_satisfies(next, lambda, use_upper, thresh) {
                 hi = next
                 break
             }
+            if next == 18446744073709551615 {
+                fail bstats.core.StatsError.OutOfRange {
+                    param: "lambda",
+                    message: "qpois quantile exceeds u64 range",
+                }
+            }
             lo = next
-            step *= 2
+            step = std.u64.checked_mul(step, 2) catch {
+                std.Overflow => 18446744073709551615
+            }
         }
     } else {
         hi = seed
-        let step: u64 = std.f64.max(1.0, sigma).to_u64()
+        let step: u64 = init_step
         loop {
             if hi <= step {
                 lo = 0
@@ -333,7 +356,9 @@ pub fn qpois(p: f64, lambda: f64) -> u64 fails { bstats.core.StatsError } {
                 break
             }
             hi = next
-            step *= 2
+            step = std.u64.checked_mul(step, 2) catch {
+                std.Overflow => hi
+            }
         }
     }
 
@@ -380,7 +405,7 @@ priv fn rpois_ptrs_one(lambda: f64, mut rng: bstats.core.Rng) -> u64 {
             continue
         }
         let kf = std.f64.floor((2.0 * a / us + b) * u + lambda + 0.43)
-        if kf < 0.0 {
+        if kf < 0.0 || kf >= 18446744073709551616.0 {
             continue
         }
         let k = kf.to_u64()
@@ -401,7 +426,14 @@ priv fn rpois_ptrs_one(lambda: f64, mut rng: bstats.core.Rng) -> u64 {
 }
 
 pub fn rpois(n: u64, lambda: f64, mut rng: bstats.core.Rng) -> Vec<u64> fails { bstats.core.StatsError } {
+    bstats.core.check_sample_count(n, "n")?
     check_nonneg_param(lambda, "lambda", "rpois")?
+    if lambda > 1e18 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "lambda",
+            message: "rpois lambda exceeds u64 representable range",
+        }
+    }
     if lambda == 0.0 {
         return Vec.filled(n, 0)
     }

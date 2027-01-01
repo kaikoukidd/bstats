@@ -207,10 +207,30 @@ priv fn noncentral_hyper_mean(log_dc: [f64], lo: u64, eta: f64) -> f64 {
 /// Fisher's exact test for a 2 x 2 contingency table [[a, b], [c, d]]
 /// computed in log-space via lgamma, matching stats::fisher.test.
 pub fn fisher_exact(a: u64, b: u64, c: u64, d: u64, alt: Alternative) -> TestResult fails { bstats.core.StatsError } {
-    let m = a + c
-    let n = b + d
-    let k = a + b
-    let tot = m + n
+    let m = std.u64.checked_add(a, c) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "a+c",
+            message: "fisher_exact: row/col margin overflow",
+        }
+    }
+    let n = std.u64.checked_add(b, d) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "b+d",
+            message: "fisher_exact: row/col margin overflow",
+        }
+    }
+    let k = std.u64.checked_add(a, b) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "a+b",
+            message: "fisher_exact: row/col margin overflow",
+        }
+    }
+    let tot = std.u64.checked_add(m, n) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "tot",
+            message: "fisher_exact: total count overflow",
+        }
+    }
     if tot == 0 {
         fail bstats.core.StatsError.InsufficientData {
             min_required: 1,
@@ -221,7 +241,14 @@ pub fn fisher_exact(a: u64, b: u64, c: u64, d: u64, alt: Alternative) -> TestRes
 
     let lo: u64 = if k > n { k - n } else { 0 }
     let hi: u64 = if k < m { k } else { m }
-    let len = hi - lo + 1
+    let span = hi - lo
+    if span >= 1000000 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "table",
+            message: "fisher_exact support size exceeds maximum (1000000)",
+        }
+    }
+    let len = span + 1
 
     let log_denom = log_choose(tot, k)
     let log_dc: Vec<f64> = Vec.with_capacity(len)

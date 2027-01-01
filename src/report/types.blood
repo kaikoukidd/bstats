@@ -60,6 +60,29 @@ pub struct TabularDataset {
     pub n_rows: u64
 }
 
+pub fn validate_tabular_dataset(ds: TabularDataset, context: str) fails { bstats.core.StatsError } {
+    let n_cols = ds.columns.len()
+    if n_cols == 0 || ds.n_rows == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: context.clone() }
+    }
+    if ds.data.len() != n_cols {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: n_cols,
+            got: ds.data.len(),
+            context: context.clone(),
+        }
+    }
+    for c in 0..n_cols {
+        if ds.data[c].len() != ds.n_rows {
+            fail bstats.core.StatsError.InvalidLength {
+                expected: ds.n_rows,
+                got: ds.data[c].len(),
+                context: context.clone(),
+            }
+        }
+    }
+}
+
 pub fn TabularDataset.from_columns(
     name: str,
     move columns: Vec<str>,

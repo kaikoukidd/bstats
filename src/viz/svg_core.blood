@@ -1,14 +1,47 @@
 namespace bstats.viz
 
+@derive(Copy, Eq, Show)
+pub enum PlotTheme {
+    Light
+    Dark
+    Minimal
+}
+
+@derive(Copy, Eq, Show)
+pub enum ColorPalette {
+    Default
+    OkabeIto
+    Viridis
+    Monochrome
+}
+
+@derive(Copy, Eq, Show)
+pub enum LegendPos {
+    TopRight
+    TopLeft
+    BottomRight
+    BottomLeft
+    OutsideRight
+}
+
 @derive(Show)
 pub struct PlotConfig {
     pub width: f64 = 800.0
     pub height: f64 = 500.0
     pub title: str = ""
+    pub subtitle: str = ""
     pub x_label: str = ""
     pub y_label: str = ""
     pub show_grid: bool = true
     pub show_legend: bool = true
+    pub legend_pos: LegendPos = .TopRight
+    pub legend_title: str = ""
+    pub theme: PlotTheme = .Light
+    pub palette: ColorPalette = .Default
+    pub colors: Vec<str> = []
+    pub line_width: f64 = 2.0
+    pub point_radius: f64 = 3.5
+    pub fill_alpha: f64 = 0.22
     pub x_min: Option<f64> = .None
     pub x_max: Option<f64> = .None
     pub x_step: Option<f64> = .None
@@ -50,6 +83,41 @@ priv struct LegendEntry {
     kind: u64 // 0 = fill box, 1 = line, 2 = dashed line, 3 = dot, 4 = diamond
 }
 
+priv fn is_hex_digit(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+}
+
+priv fn is_ascii_alpha(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+priv fn is_valid_svg_color(s: str) -> bool {
+    let bs = std.bytes.of_str(s)
+    let len = bs.len()
+    if len == 0 || len > 32 {
+        return false
+    }
+    if bs[0] == 35 {
+        // #rgb, #rrggbb, #rrggbbaa
+        if len != 4 && len != 7 && len != 9 {
+            return false
+        }
+        for i in 1..len {
+            if !is_hex_digit(bs[i]) {
+                return false
+            }
+        }
+        return true
+    }
+    // Named CSS colors: ASCII letters only
+    for i in 0..len {
+        if !is_ascii_alpha(bs[i]) {
+            return false
+        }
+    }
+    true
+}
+
 priv fn validate_plot_config(cfg: PlotConfig) fails { bstats.core.StatsError } {
     if !std.f64.is_finite(cfg.width) || cfg.width <= 0.0 {
         fail bstats.core.StatsError.OutOfRange {
@@ -63,13 +131,99 @@ priv fn validate_plot_config(cfg: PlotConfig) fails { bstats.core.StatsError } {
             message: "plot height must be positive and finite",
         }
     }
+    if !std.f64.is_finite(cfg.line_width) || cfg.line_width <= 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "cfg.line_width",
+            message: "line_width must be positive and finite",
+        }
+    }
+    if !std.f64.is_finite(cfg.point_radius) || cfg.point_radius <= 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "cfg.point_radius",
+            message: "point_radius must be positive and finite",
+        }
+    }
+    if !std.f64.is_finite(cfg.fill_alpha) || cfg.fill_alpha < 0.0 || cfg.fill_alpha > 1.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "cfg.fill_alpha",
+            message: "fill_alpha must be in [0, 1]",
+        }
+    }
+    for c in cfg.colors {
+        if !is_valid_svg_color(c) {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "cfg.colors",
+                message: "invalid SVG color; expected hex (#rgb/#rrggbb/#rrggbbaa) or ASCII color name",
+            }
+        }
+    }
+}
+
+priv struct ThemeColors {
+    bg: str
+    title: str
+    subtitle: str
+    label: str
+    axis: str
+    tick: str
+    grid: str
+    legend_bg: str
+    legend_border: str
+    legend_text: str
+}
+
+priv fn get_theme_colors(theme: PlotTheme) -> ThemeColors {
+    match theme {
+        .Light => ThemeColors {
+            bg: "#ffffff",
+            title: "#0f172a",
+            subtitle: "#475569",
+            label: "#334155",
+            axis: "#475569",
+            tick: "#475569",
+            grid: "#e2e8f0",
+            legend_bg: "#ffffff",
+            legend_border: "#cbd5e1",
+            legend_text: "#1e293b",
+        },
+        .Dark => ThemeColors {
+            bg: "#0f172a",
+            title: "#f8fafc",
+            subtitle: "#94a3b8",
+            label: "#cbd5e1",
+            axis: "#94a3b8",
+            tick: "#cbd5e1",
+            grid: "#1e293b",
+            legend_bg: "#1e293b",
+            legend_border: "#334155",
+            legend_text: "#f1f5f9",
+        },
+        .Minimal => ThemeColors {
+            bg: "#ffffff",
+            title: "#111827",
+            subtitle: "#4b5563",
+            label: "#374151",
+            axis: "#111827",
+            tick: "#374151",
+            grid: "#f3f4f6",
+            legend_bg: "#ffffff",
+            legend_border: "#e5e7eb",
+            legend_text: "#111827",
+        },
+    }
 }
 
 priv fn compute_plot_bounds(cfg: PlotConfig) -> PlotBounds {
     let m_left = std.f64.min(72.0, cfg.width * 0.18)
-    let m_right = std.f64.min(28.0, cfg.width * 0.08)
-    let m_top = if cfg.title.is_empty() {
+    let m_right = if cfg.show_legend && (cfg.legend_pos is .OutsideRight) {
+        std.f64.min(std.f64.max(128.0, cfg.width * 0.22), cfg.width * 0.38)
+    } else {
+        std.f64.min(28.0, cfg.width * 0.08)
+    }
+    let m_top = if cfg.title.is_empty() && cfg.subtitle.is_empty() {
         std.f64.min(24.0, cfg.height * 0.08)
+    } else if !cfg.subtitle.is_empty() {
+        std.f64.min(62.0, cfg.height * 0.18)
     } else {
         std.f64.min(46.0, cfg.height * 0.14)
     }
@@ -95,6 +249,44 @@ priv fn palette_color(idx: u64) -> str {
     else if m == 7 { "#db2777" }
     else if m == 8 { "#4f46e5" }
     else { "#475569" }
+}
+
+priv fn resolve_color(cfg: PlotConfig, idx: u64) -> str {
+    if cfg.colors.len() > 0 {
+        return escape_xml(cfg.colors[idx % cfg.colors.len()].clone())
+    }
+    match cfg.palette {
+        .Default => palette_color(idx),
+        .OkabeIto => {
+            let m = idx % 8
+            if m == 0 { "#0072B2" }
+            else if m == 1 { "#D55E00" }
+            else if m == 2 { "#009E73" }
+            else if m == 3 { "#E69F00" }
+            else if m == 4 { "#CC79A7" }
+            else if m == 5 { "#56B4E9" }
+            else if m == 6 { "#F0E442" }
+            else { "#000000" }
+        },
+        .Viridis => {
+            let m = idx % 6
+            if m == 0 { "#440154" }
+            else if m == 1 { "#414487" }
+            else if m == 2 { "#2a788e" }
+            else if m == 3 { "#22a884" }
+            else if m == 4 { "#7ad151" }
+            else { "#fde725" }
+        },
+        .Monochrome => {
+            let m = idx % 6
+            if m == 0 { "#0f172a" }
+            else if m == 1 { "#334155" }
+            else if m == 2 { "#475569" }
+            else if m == 3 { "#64748b" }
+            else if m == 4 { "#94a3b8" }
+            else { "#cbd5e1" }
+        },
+    }
 }
 
 priv fn fmt_fixed(x: f64, decimals: u64, strip_trailing: bool) -> str {
@@ -316,6 +508,7 @@ priv fn map_y(val: f64, y_min: f64, y_max: f64, b: PlotBounds) -> f64 {
 }
 
 priv fn push_svg_header(mut sb: std.text.Builder, cfg: PlotConfig) {
+    let tc = get_theme_colors(cfg.theme)
     let ws = fmt_coord(cfg.width)
     let hs = fmt_coord(cfg.height)
     sb.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
@@ -332,19 +525,41 @@ priv fn push_svg_header(mut sb: std.text.Builder, cfg: PlotConfig) {
     sb.push_str(ws)
     sb.push_str("\" height=\"")
     sb.push_str(hs)
-    sb.push_str("\" fill=\"#ffffff\"/>\n")
+    sb.push_str("\" fill=\"")
+    sb.push_str(tc.bg)
+    sb.push_str("\"/>\n")
 }
 
 priv fn push_svg_title_and_labels(mut sb: std.text.Builder, cfg: PlotConfig, b: PlotBounds) {
+    let tc = get_theme_colors(cfg.theme)
     if !cfg.title.is_empty() {
         let tx = fmt_coord(cfg.width * 0.5)
-        let ty = fmt_coord(std.f64.max(16.0, b.y * 0.62))
+        let ty = if cfg.subtitle.is_empty() {
+            fmt_coord(std.f64.max(16.0, b.y * 0.62))
+        } else {
+            fmt_coord(std.f64.max(16.0, b.y * 0.42))
+        }
         sb.push_str("<text x=\"")
         sb.push_str(tx)
         sb.push_str("\" y=\"")
         sb.push_str(ty)
-        sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"16\" font-weight=\"600\" fill=\"#0f172a\">")
+        sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"16\" font-weight=\"600\" fill=\"")
+        sb.push_str(tc.title)
+        sb.push_str("\">")
         sb.push_str(escape_xml(cfg.title))
+        sb.push_str("</text>\n")
+    }
+    if !cfg.subtitle.is_empty() {
+        let sx = fmt_coord(cfg.width * 0.5)
+        let sy = fmt_coord(std.f64.max(32.0, b.y * 0.76))
+        sb.push_str("<text x=\"")
+        sb.push_str(sx)
+        sb.push_str("\" y=\"")
+        sb.push_str(sy)
+        sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"12\" fill=\"")
+        sb.push_str(tc.subtitle)
+        sb.push_str("\">")
+        sb.push_str(escape_xml(cfg.subtitle))
         sb.push_str("</text>\n")
     }
     if !cfg.x_label.is_empty() {
@@ -354,7 +569,9 @@ priv fn push_svg_title_and_labels(mut sb: std.text.Builder, cfg: PlotConfig, b: 
         sb.push_str(lx)
         sb.push_str("\" y=\"")
         sb.push_str(ly)
-        sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"12\" fill=\"#334155\">")
+        sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"12\" fill=\"")
+        sb.push_str(tc.label)
+        sb.push_str("\">")
         sb.push_str(escape_xml(cfg.x_label))
         sb.push_str("</text>\n")
     }
@@ -365,7 +582,9 @@ priv fn push_svg_title_and_labels(mut sb: std.text.Builder, cfg: PlotConfig, b: 
         sb.push_str(yx)
         sb.push_str("\" y=\"")
         sb.push_str(yy)
-        sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"12\" fill=\"#334155\" transform=\"rotate(-90 ")
+        sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"12\" fill=\"")
+        sb.push_str(tc.label)
+        sb.push_str("\" transform=\"rotate(-90 ")
         sb.push_str(yx)
         sb.push_str(" ")
         sb.push_str(yy)
@@ -383,13 +602,39 @@ priv fn push_xy_grid_and_axes(
     show_grid: bool,
     draw_x_ticks: bool,
 ) {
+    push_xy_grid_and_axes_themed(mut sb, b, xs, ys, show_grid, draw_x_ticks, .Light)
+}
+
+priv fn push_xy_grid_and_axes_cfg(
+    mut sb: std.text.Builder,
+    cfg: PlotConfig,
+    b: PlotBounds,
+    xs: NiceScale,
+    ys: NiceScale,
+    draw_x_ticks: bool,
+) {
+    push_xy_grid_and_axes_themed(mut sb, b, xs, ys, cfg.show_grid, draw_x_ticks, cfg.theme)
+}
+
+priv fn push_xy_grid_and_axes_themed(
+    mut sb: std.text.Builder,
+    b: PlotBounds,
+    xs: NiceScale,
+    ys: NiceScale,
+    show_grid: bool,
+    draw_x_ticks: bool,
+    theme: PlotTheme,
+) {
+    let tc = get_theme_colors(theme)
     let x0 = fmt_coord(b.x)
     let x1 = fmt_coord(b.x + b.w)
     let y0 = fmt_coord(b.y)
     let y1 = fmt_coord(b.y + b.h)
 
     if show_grid {
-        sb.push_str("<g class=\"grid\" stroke=\"#e2e8f0\" stroke-width=\"1\">\n")
+        sb.push_str("<g class=\"grid\" stroke=\"")
+        sb.push_str(tc.grid)
+        sb.push_str("\" stroke-width=\"1\">\n")
         for tv in ys.ticks {
             let py = fmt_coord(map_y(tv, ys.min, ys.max, b))
             sb.push_str("<line x1=\"")
@@ -428,7 +673,9 @@ priv fn push_xy_grid_and_axes(
     sb.push_str(x1)
     sb.push_str("\" y2=\"")
     sb.push_str(y1)
-    sb.push_str("\" stroke=\"#475569\" stroke-width=\"1.2\"/>\n")
+    sb.push_str("\" stroke=\"")
+    sb.push_str(tc.axis)
+    sb.push_str("\" stroke-width=\"1.2\"/>\n")
     sb.push_str("<line x1=\"")
     sb.push_str(x0)
     sb.push_str("\" y1=\"")
@@ -437,7 +684,9 @@ priv fn push_xy_grid_and_axes(
     sb.push_str(x0)
     sb.push_str("\" y2=\"")
     sb.push_str(y1)
-    sb.push_str("\" stroke=\"#475569\" stroke-width=\"1.2\"/>\n")
+    sb.push_str("\" stroke=\"")
+    sb.push_str(tc.axis)
+    sb.push_str("\" stroke-width=\"1.2\"/>\n")
 
     let tick_x_left = fmt_coord(b.x - 4.0)
     let label_x = fmt_coord(b.x - 8.0)
@@ -453,12 +702,16 @@ priv fn push_xy_grid_and_axes(
         sb.push_str(x0)
         sb.push_str("\" y2=\"")
         sb.push_str(pys)
-        sb.push_str("\" stroke=\"#475569\" stroke-width=\"1\"/>\n")
+        sb.push_str("\" stroke=\"")
+        sb.push_str(tc.axis)
+        sb.push_str("\" stroke-width=\"1\"/>\n")
         sb.push_str("<text x=\"")
         sb.push_str(label_x)
         sb.push_str("\" y=\"")
         sb.push_str(ty)
-        sb.push_str("\" text-anchor=\"end\" font-family=\"sans-serif\" font-size=\"10\" fill=\"#475569\">")
+        sb.push_str("\" text-anchor=\"end\" font-family=\"sans-serif\" font-size=\"10\" fill=\"")
+        sb.push_str(tc.tick)
+        sb.push_str("\">")
         sb.push_str(fmt_tick(tv))
         sb.push_str("</text>\n")
     }
@@ -476,12 +729,16 @@ priv fn push_xy_grid_and_axes(
             sb.push_str(px)
             sb.push_str("\" y2=\"")
             sb.push_str(tick_y_bot)
-            sb.push_str("\" stroke=\"#475569\" stroke-width=\"1\"/>\n")
+            sb.push_str("\" stroke=\"")
+            sb.push_str(tc.axis)
+            sb.push_str("\" stroke-width=\"1\"/>\n")
             sb.push_str("<text x=\"")
             sb.push_str(px)
             sb.push_str("\" y=\"")
             sb.push_str(label_y)
-            sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"10\" fill=\"#475569\">")
+            sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"10\" fill=\"")
+            sb.push_str(tc.tick)
+            sb.push_str("\">")
             sb.push_str(fmt_tick(tv))
             sb.push_str("</text>\n")
         }
@@ -490,10 +747,16 @@ priv fn push_xy_grid_and_axes(
 }
 
 priv fn push_legend(mut sb: std.text.Builder, b: PlotBounds, entries: [LegendEntry]) {
+    let default_cfg = PlotConfig {}
+    push_legend_cfg(mut sb, default_cfg, b, entries)
+}
+
+priv fn push_legend_cfg(mut sb: std.text.Builder, cfg: PlotConfig, b: PlotBounds, entries: [LegendEntry]) {
     if entries.len() == 0 {
         return
     }
-    let max_chars: u64 = 0
+    let tc = get_theme_colors(cfg.theme)
+    let max_chars = cfg.legend_title.len()
     for e in entries {
         if e.label.len() > max_chars {
             max_chars = e.label.len()
@@ -501,9 +764,23 @@ priv fn push_legend(mut sb: std.text.Builder, b: PlotBounds, entries: [LegendEnt
     }
     let box_w = std.f64.clamp(38.0 + max_chars.to_f64() * 6.5, 96.0, std.f64.max(96.0, b.w * 0.45))
     let row_h: f64 = 18.0
-    let box_h = 10.0 + entries.len().to_f64() * row_h
-    let lx = std.f64.max(b.x + 6.0, b.x + b.w - box_w - 8.0)
-    let ly = b.y + 8.0
+    let title_offset: f64 = if cfg.legend_title.is_empty() { 0.0 } else { 18.0 }
+    let box_h = 10.0 + title_offset + entries.len().to_f64() * row_h
+
+    let lx = match cfg.legend_pos {
+        .TopRight => std.f64.max(b.x + 6.0, b.x + b.w - box_w - 8.0),
+        .BottomRight => std.f64.max(b.x + 6.0, b.x + b.w - box_w - 8.0),
+        .TopLeft => b.x + 8.0,
+        .BottomLeft => b.x + 8.0,
+        .OutsideRight => b.x + b.w + 10.0,
+    }
+    let ly = match cfg.legend_pos {
+        .TopRight => b.y + 8.0,
+        .TopLeft => b.y + 8.0,
+        .OutsideRight => b.y + 8.0,
+        .BottomRight => std.f64.max(b.y + 6.0, b.y + b.h - box_h - 8.0),
+        .BottomLeft => std.f64.max(b.y + 6.0, b.y + b.h - box_h - 8.0),
+    }
 
     sb.push_str("<g class=\"legend\">\n")
     sb.push_str("<rect x=\"")
@@ -514,21 +791,38 @@ priv fn push_legend(mut sb: std.text.Builder, b: PlotBounds, entries: [LegendEnt
     sb.push_str(fmt_coord(box_w))
     sb.push_str("\" height=\"")
     sb.push_str(fmt_coord(box_h))
-    sb.push_str("\" rx=\"4\" fill=\"#ffffff\" fill-opacity=\"0.9\" stroke=\"#cbd5e1\" stroke-width=\"1\"/>\n")
+    sb.push_str("\" rx=\"4\" fill=\"")
+    sb.push_str(tc.legend_bg)
+    sb.push_str("\" fill-opacity=\"0.92\" stroke=\"")
+    sb.push_str(tc.legend_border)
+    sb.push_str("\" stroke-width=\"1\"/>\n")
+
+    if !cfg.legend_title.is_empty() {
+        sb.push_str("<text x=\"")
+        sb.push_str(fmt_coord(lx + 10.0))
+        sb.push_str("\" y=\"")
+        sb.push_str(fmt_coord(ly + 15.0))
+        sb.push_str("\" font-family=\"sans-serif\" font-size=\"11\" font-weight=\"600\" fill=\"")
+        sb.push_str(tc.legend_text)
+        sb.push_str("\">")
+        sb.push_str(escape_xml(cfg.legend_title))
+        sb.push_str("</text>\n")
+    }
 
     for i in 0..entries.len() {
-        let ry = ly + 14.0 + i.to_f64() * row_h
+        let ry = ly + 14.0 + title_offset + i.to_f64() * row_h
         let sw_x = lx + 10.0
         let kind = entries[i].kind
+        let safe_color = escape_xml(entries[i].color)
         if kind == 0 {
             sb.push_str("<rect x=\"")
             sb.push_str(fmt_coord(sw_x))
             sb.push_str("\" y=\"")
             sb.push_str(fmt_coord(ry - 8.0))
             sb.push_str("\" width=\"12\" height=\"10\" fill=\"")
-            sb.push_str(entries[i].color)
+            sb.push_str(safe_color)
             sb.push_str("\" fill-opacity=\"0.65\" stroke=\"")
-            sb.push_str(entries[i].color)
+            sb.push_str(safe_color)
             sb.push_str("\" stroke-width=\"1\"/>\n")
         } else if kind == 1 {
             sb.push_str("<line x1=\"")
@@ -540,7 +834,7 @@ priv fn push_legend(mut sb: std.text.Builder, b: PlotBounds, entries: [LegendEnt
             sb.push_str("\" y2=\"")
             sb.push_str(fmt_coord(ry - 3.0))
             sb.push_str("\" stroke=\"")
-            sb.push_str(entries[i].color)
+            sb.push_str(safe_color)
             sb.push_str("\" stroke-width=\"2.2\"/>\n")
         } else if kind == 2 {
             sb.push_str("<line x1=\"")
@@ -552,7 +846,7 @@ priv fn push_legend(mut sb: std.text.Builder, b: PlotBounds, entries: [LegendEnt
             sb.push_str("\" y2=\"")
             sb.push_str(fmt_coord(ry - 3.0))
             sb.push_str("\" stroke=\"")
-            sb.push_str(entries[i].color)
+            sb.push_str(safe_color)
             sb.push_str("\" stroke-width=\"1.8\" stroke-dasharray=\"4,2\"/>\n")
         } else if kind == 3 {
             sb.push_str("<circle cx=\"")
@@ -560,7 +854,7 @@ priv fn push_legend(mut sb: std.text.Builder, b: PlotBounds, entries: [LegendEnt
             sb.push_str("\" cy=\"")
             sb.push_str(fmt_coord(ry - 3.0))
             sb.push_str("\" r=\"3.5\" fill=\"")
-            sb.push_str(entries[i].color)
+            sb.push_str(safe_color)
             sb.push_str("\"/>\n")
         } else {
             let cx = sw_x + 7.0
@@ -582,14 +876,16 @@ priv fn push_legend(mut sb: std.text.Builder, b: PlotBounds, entries: [LegendEnt
             sb.push_str(",")
             sb.push_str(fmt_coord(cy))
             sb.push_str("\" fill=\"")
-            sb.push_str(entries[i].color)
+            sb.push_str(safe_color)
             sb.push_str("\" stroke=\"#0f172a\" stroke-width=\"1\"/>\n")
         }
         sb.push_str("<text x=\"")
         sb.push_str(fmt_coord(sw_x + 20.0))
         sb.push_str("\" y=\"")
         sb.push_str(fmt_coord(ry))
-        sb.push_str("\" font-family=\"sans-serif\" font-size=\"11\" fill=\"#1e293b\">")
+        sb.push_str("\" font-family=\"sans-serif\" font-size=\"11\" fill=\"")
+        sb.push_str(tc.legend_text)
+        sb.push_str("\">")
         sb.push_str(escape_xml(entries[i].label))
         sb.push_str("</text>\n")
     }

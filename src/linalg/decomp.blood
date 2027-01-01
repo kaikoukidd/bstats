@@ -346,15 +346,22 @@ pub fn solve_cholesky_factor(chol: CholeskyResult, b: [f64]) -> Vec<f64> fails {
             cols_b: 1,
         }
     }
+    bstats.core.check_matrix_finite(chol.l, "solve_cholesky_factor")?
     bstats.core.check_finite(b, "solve_cholesky_factor")?
     let y: Vec<f64> = Vec.filled(n, 0.0)
     for i in 0..n {
-        let acc = b[i]
         let row_off = i * n
+        let diag = chol.l.data[row_off + i]
+        if diag <= 0.0 {
+            fail bstats.core.StatsError.NotPositiveDefinite {
+                context: "solve_cholesky_factor",
+            }
+        }
+        let acc = b[i]
         for j in 0..i {
             acc -= chol.l.data[row_off + j] * y[j]
         }
-        y[i] = acc / chol.l.data[row_off + i]
+        y[i] = acc / diag
     }
     let x: Vec<f64> = Vec.filled(n, 0.0)
     loop (step: u64 = n) {

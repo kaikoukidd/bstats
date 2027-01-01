@@ -8,9 +8,7 @@ priv struct ForecastCandidate {
 }
 
 priv fn validate_config(dataset: TabularDataset, cfg: AutoEdaConfig) fails { bstats.core.StatsError } {
-    if dataset.columns.len() == 0 || dataset.n_rows == 0 {
-        fail bstats.core.StatsError.EmptyInput { context: "auto_eda" }
-    }
+    validate_tabular_dataset(dataset, "auto_eda")?
     if cfg.target_col >= dataset.columns.len() {
         fail bstats.core.StatsError.OutOfRange {
             param: "target_col",
@@ -811,7 +809,7 @@ priv fn build_executive_summary(
     sb.push_str(" registros, ")
     sb.push_u64(n_cols)
     sb.push_str(" columnas numéricas). Para la variable objetivo **`")
-    sb.push_str(target_audit.name)
+    sb.push_str(md_escape_text(target_audit.name))
     sb.push_str("`**, se detectaron ")
     sb.push_u64(target_audit.n_missing)
     sb.push_str(" valores faltantes (")
@@ -836,13 +834,13 @@ priv fn build_executive_summary(
         .None => {}
     }
     sb.push_str(" En series temporales: ")
-    sb.push_str(ts.stationarity_summary)
+    sb.push_str(md_escape_text(ts.stationarity_summary))
     sb.push_str(" Para pronóstico a ")
     sb.push_u64(fc.horizon)
     sb.push_str(" pasos, el mejor modelo según ")
-    sb.push_str(fc.criterion_name)
+    sb.push_str(md_escape_text(fc.criterion_name))
     sb.push_str(" fue **`")
-    sb.push_str(fc.selected_model)
+    sb.push_str(md_escape_text(fc.selected_model))
     sb.push_str("`** entre ")
     sb.push_u64(fc.candidates.len())
     sb.push_str(" candidatos evaluados.")

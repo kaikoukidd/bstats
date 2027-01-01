@@ -236,3 +236,23 @@ test "QA preprocess: impute, outliers, filter, scale, transform, boxcox (25 fns)
     match try { bstats.preprocess.boxcox_auto([2.0, 2.0])? } { .Err(.ZeroVariance { .. }) => {}, _ => assert false }
     match try { bstats.preprocess.boxcox_auto([0.0, 2.0])? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
 }
+
+test "qa security fixes metrics and preprocess" {
+    // rmse overflow-safe scaling
+    let r = bstats.metrics.rmse([1e200, -1e200], [0.0, 0.0])?
+    assert bstats.core.is_finite(r) && bstats.core.approx_eq(r, 1e200, 0.0, 1e-12)
+
+    // aicc u64 overflow guard on k + 2
+    match try { bstats.metrics.aicc(-10.0, 18446744073709551614, 5)? } { .Err(.InsufficientData { .. }) => {}, _ => assert false }
+
+    // scale_minmax_range huge span
+    let scaled = bstats.preprocess.scale_minmax_range([-1e308, 0.0, 1e308], -1.0, 1.0)?
+    assert close(scaled[0], -1.0, 1e-12) && close(scaled[1], 0.0, 1e-12) && close(scaled[2], 1.0, 1e-12)
+
+    // outliers_zscore overflow-safe
+    let zmask = bstats.preprocess.outliers_zscore([1e200, -1e200, 0.0], 1.5)?
+    assert zmask.len() == 3
+
+    // filter_by_mask rejects NaN
+    match try { bstats.preprocess.filter_by_mask([1.0, std.f64.NAN], [false, false])? } { .Err(.ContainsNan { .. }) => {}, _ => assert false }
+}

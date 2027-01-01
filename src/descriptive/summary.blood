@@ -1,31 +1,51 @@
 namespace bstats.descriptive
 
 priv fn mean_unchecked(xs: [f64]) -> f64 {
+    let scale: f64 = 0.0
+    for x in xs {
+        let ax = std.f64.abs(x)
+        if ax > scale {
+            scale = ax
+        }
+    }
+    if scale == 0.0 {
+        return 0.0
+    }
     let n = xs.len()
     let nf = n.to_f64()
     let sum: f64 = 0.0
     for x in xs {
-        sum += x
+        sum += x / scale
     }
-    let m0 = sum / nf
+    let m_scaled = sum / nf
     let corr: f64 = 0.0
     for x in xs {
-        corr += x - m0
+        corr += (x / scale) - m_scaled
     }
-    m0 + corr / nf
+    scale * (m_scaled + corr / nf)
 }
 
 priv fn sum_sq_dev_unchecked(xs: [f64], m: f64) -> f64 {
+    let scale: f64 = 0.0
+    for x in xs {
+        let ad = std.f64.abs(0.5 * x - 0.5 * m)
+        if ad > scale {
+            scale = ad
+        }
+    }
+    if scale == 0.0 {
+        return 0.0
+    }
     let s2: f64 = 0.0
     let s1: f64 = 0.0
     for x in xs {
-        let d = x - m
+        let d = (0.5 * x - 0.5 * m) / scale
         s2 += d * d
         s1 += d
     }
     let nf = xs.len().to_f64()
     let ss = s2 - (s1 * s1) / nf
-    if ss < 0.0 { 0.0 } else { ss }
+    if ss <= 0.0 { 0.0 } else { 4.0 * scale * scale * ss }
 }
 
 priv fn all_equal(xs: [f64]) -> bool {
@@ -337,12 +357,22 @@ priv fn central_moments(xs: [f64], context: str) -> (f64, f64, f64) fails { bsta
         fail bstats.core.StatsError.ZeroVariance { context: context.clone() }
     }
     let m = mean_unchecked(xs)
+    let scale: f64 = 0.0
+    for x in xs {
+        let ad = std.f64.abs(0.5 * x - 0.5 * m)
+        if ad > scale {
+            scale = ad
+        }
+    }
+    if scale <= 0.0 {
+        fail bstats.core.StatsError.ZeroVariance { context: context.clone() }
+    }
     let nf = xs.len().to_f64()
     let s2: f64 = 0.0
     let s3: f64 = 0.0
     let s4: f64 = 0.0
     for x in xs {
-        let d = x - m
+        let d = (0.5 * x - 0.5 * m) / scale
         let d2 = d * d
         s2 += d2
         s3 += d2 * d

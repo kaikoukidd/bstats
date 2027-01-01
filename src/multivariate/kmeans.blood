@@ -32,7 +32,8 @@ priv fn kmeans_pp_init(
 ) -> Vec<f64> fails { bstats.core.StatsError } {
     let n = x.rows
     let p = x.cols
-    let centroids: Vec<f64> = Vec.filled(k * p, 0.0)
+    let kp = bstats.core.checked_mul_u64(k, p, "kmeans_pp_init: k * p overflow")?
+    let centroids: Vec<f64> = Vec.filled(kp, 0.0)
 
     let first = rng.next_below(n)?
     for j in 0..p {

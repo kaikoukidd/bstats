@@ -475,3 +475,173 @@ test "svg_line_series renders valid SVG with zero line, markers, single-point, a
     let e_len = try { bstats.viz.svg_line_series([1.0, 2.0], [3.0], cfg)? }
     match move e_len { .Ok(_) => assert false, .Err(e) => match e { .InvalidLength { expected: _, got: _, context: _ } => {}, _ => assert false } }
 }
+
+test "security: PlotConfig.colors rejects XSS/attribute injection and accepts valid colors" {
+    let x: [f64; 3] = [1.0, 2.0, 3.0]
+    let y: [f64; 3] = [2.0, 4.0, 6.0]
+
+    let bad_colors = [
+        "\" onclick=\"alert(1)",
+        "#12345",
+        "url(#evil)",
+        "rgb(1,2,3);fill:red",
+        "",
+    ]
+    for bc in bad_colors {
+        let cfg_bad = bstats.viz.PlotConfig {
+            colors: [bc.clone()],
+        }
+        let res = try { bstats.viz.svg_line_series(x, y, cfg_bad)? }
+        match move res {
+            .Ok(_) => assert false
+            .Err(e) => match e {
+                .OutOfRange { param: _, message: _ } => {}
+                _ => assert false
+            }
+        }
+    }
+
+    let cfg_ok = bstats.viz.PlotConfig {
+        colors: ["#f00", "#112233", "#11223344", "steelblue"],
+    }
+    let svg = bstats.viz.svg_line_series(x, y, cfg_ok)?
+    assert_valid_svg(svg)
+}
+
+test "security: svg_lm_diagnostics guards mismatched fitted and empty r_finite" {
+    let x = bstats.core.Matrix {
+        rows: 4,
+        cols: 1,
+        data: [1.0, 2.0, 3.0, 4.0],
+    }
+    let y: [f64; 4] = [2.1, 3.9, 6.2, 7.8]
+    let model = bstats.regression.ols(x, y, true)?
+    let cfg = bstats.viz.PlotConfig {}
+
+    // Valid fit
+    let svg_ok = bstats.viz.svg_lm_diagnostics(x, model, cfg)?
+    assert_valid_svg(svg_ok)
+
+    // All-NaN residuals -> rstandard/validate_influence_inputs rejects with NonFinite
+    let nan_res_model = bstats.regression.OlsResult {
+        coefficients: model.coefficients.clone(),
+        se: model.se.clone(),
+        t_stats: model.t_stats.clone(),
+        p_values: model.p_values.clone(),
+        r_squared: model.r_squared,
+        adj_r_squared: model.adj_r_squared,
+        f_stat: model.f_stat,
+        f_p_value: model.f_p_value,
+        residuals: [std.f64.NAN, std.f64.NAN, std.f64.NAN, std.f64.NAN],
+        fitted: model.fitted.clone(),
+        sigma: model.sigma,
+        df_resid: model.df_resid,
+        aic: model.aic,
+        bic: model.bic,
+        has_intercept: true,
+        xtx_inv: bstats.core.Matrix {
+            rows: model.xtx_inv.rows,
+            cols: model.xtx_inv.cols,
+            data: model.xtx_inv.data.clone(),
+        },
+    }
+    let res_nan = try { bstats.viz.svg_lm_diagnostics(x, nan_res_model, cfg)? }
+    match move res_nan {
+        .Ok(_) => assert false
+        .Err(_) => {}
+    }
+
+    // Saturated design (n=3, p_eff=3 -> h_ii=1.0 -> rstd all non-finite -> nf==0) must not panic
+    let x_sat = bstats.core.Matrix {
+        rows: 3,
+        cols: 2,
+        data: [1.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+    }
+    let sat_model = bstats.regression.OlsResult {
+        coefficients: [0.0, 1.0, 2.0],
+        se: [1.0, 1.0, 1.0],
+        t_stats: [0.0, 1.0, 2.0],
+        p_values: [1.0, 0.4, 0.2],
+        r_squared: 1.0,
+        adj_r_squared: 1.0,
+        f_stat: 1.0,
+        f_p_value: 0.5,
+        residuals: [0.1, -0.2, 0.1],
+        fitted: [1.0, 2.0, 3.0],
+        sigma: 1.0,
+        df_resid: 1,
+        aic: 0.0,
+        bic: 0.0,
+        has_intercept: true,
+        xtx_inv: bstats.core.Matrix.identity(3),
+    }
+    let svg_sat = bstats.viz.svg_lm_diagnostics(x_sat, sat_model, cfg)?
+    assert_valid_svg(svg_sat)
+
+    // Mismatched fitted length must fail with InvalidLength
+    let bad_fitted = bstats.regression.OlsResult {
+        coefficients: model.coefficients.clone(),
+        se: model.se.clone(),
+        t_stats: model.t_stats.clone(),
+        p_values: model.p_values.clone(),
+        r_squared: model.r_squared,
+        adj_r_squared: model.adj_r_squared,
+        f_stat: model.f_stat,
+        f_p_value: model.f_p_value,
+        residuals: model.residuals.clone(),
+        fitted: [2.0, 4.0],
+        sigma: model.sigma,
+        df_resid: model.df_resid,
+        aic: model.aic,
+        bic: model.bic,
+        has_intercept: true,
+        xtx_inv: bstats.core.Matrix {
+            rows: model.xtx_inv.rows,
+            cols: model.xtx_inv.cols,
+            data: model.xtx_inv.data.clone(),
+        },
+    }
+    let res_len = try { bstats.viz.svg_lm_diagnostics(x, bad_fitted, cfg)? }
+    match move res_len {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .InvalidLength { expected: _, got: _, context: _ } => {}
+            _ => assert false
+        }
+    }
+}
+
+test "security: svg_scatter_matrix caps dimensions and subsamples large datasets" {
+    let cfg = bstats.viz.PlotConfig { show_legend: false }
+
+    // > 12 dimensions rejected
+    let many_cols: Vec<Vec<f64>> = Vec.new()
+    let many_lbls: Vec<str> = Vec.new()
+    for i in 0..13 {
+        many_cols.push([1.0, 2.0, 3.0])
+        many_lbls.push("C${std.text.show(i)}")
+    }
+    let res_k = try { bstats.viz.svg_scatter_matrix(many_cols, many_lbls, cfg)? }
+    match move res_k {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .OutOfRange { param: _, message: _ } => {}
+            _ => assert false
+        }
+    }
+
+    // 4 columns x 2000 rows: 12 off-diagonal panels * 2000 = 24000 > 20000 -> subsampled <= 20000
+    let big_cols: Vec<Vec<f64>> = Vec.new()
+    for c in 0..4 {
+        let col: Vec<f64> = Vec.with_capacity(2000)
+        for r in 0..2000 {
+            col.push((r + c).to_f64() * 0.1)
+        }
+        big_cols.push(col)
+    }
+    let svg_big = bstats.viz.svg_scatter_matrix(big_cols, ["A", "B", "C", "D"], cfg)?
+    assert_valid_svg(svg_big)
+    let circles = count_occurrences(svg_big, "<circle ")
+    assert circles <= 20_000
+    assert circles >= 600
+}

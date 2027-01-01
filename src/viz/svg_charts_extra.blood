@@ -82,7 +82,7 @@ pub fn svg_bar_chart(
 
     let sb = std.text.Builder.new()
     push_svg_header(mut sb, cfg)
-    push_xy_grid_and_axes(mut sb, b, x_dummy, y_scale, cfg.show_grid, false)
+    push_xy_grid_and_axes_cfg(mut sb, cfg, b, x_dummy, y_scale, false)
 
     let baseline_val = std.f64.clamp(0.0, y_scale.min, y_scale.max)
     let py_zero = map_y(baseline_val, y_scale.min, y_scale.max, b)
@@ -181,7 +181,7 @@ pub fn svg_bar_chart(
         let entries: Vec<LegendEntry> = [
             LegendEntry { label: "Reference", color: "#ea580c", kind: 2 },
         ]
-        push_legend(mut sb, b, entries)
+        push_legend_cfg(mut sb, cfg, b, entries)
     }
     sb.push_str("</svg>\n")
     sb.finish()
@@ -246,7 +246,7 @@ pub fn svg_multi_line(
 
     let sb = std.text.Builder.new()
     push_svg_header(mut sb, cfg)
-    push_xy_grid_and_axes(mut sb, b, x_scale, y_scale, cfg.show_grid, true)
+    push_xy_grid_and_axes_cfg(mut sb, cfg, b, x_scale, y_scale, true)
 
     let has_zero = y_scale.min < 0.0 && y_scale.max > 0.0
     if has_zero {
@@ -255,7 +255,7 @@ pub fn svg_multi_line(
 
     sb.push_str("<g class=\"series\">\n")
     for si in 0..k {
-        let color = palette_color(si)
+        let color = resolve_color(cfg, si)
         if n >= 2 {
             sb.push_str("<polyline class=\"series-line\" fill=\"none\" stroke=\"")
             sb.push_str(color)
@@ -285,11 +285,11 @@ pub fn svg_multi_line(
         for si in 0..k {
             entries.push(LegendEntry {
                 label: labels[si].clone(),
-                color: palette_color(si),
+                color: resolve_color(cfg, si),
                 kind: 1,
             })
         }
-        push_legend(mut sb, b, entries)
+        push_legend_cfg(mut sb, cfg, b, entries)
     }
     sb.push_str("</svg>\n")
     sb.finish()
@@ -543,7 +543,7 @@ pub fn svg_coef_plot(
             LegendEntry { label: "CI", color: "#2563eb", kind: 1 },
             LegendEntry { label: "x = 0", color: "#dc2626", kind: 2 },
         ]
-        push_legend(mut sb, b, entries)
+        push_legend_cfg(mut sb, cfg, b, entries)
     }
     sb.push_str("</svg>\n")
     sb.finish()
@@ -587,7 +587,7 @@ pub fn svg_scree_plot(
 
     let sb = std.text.Builder.new()
     push_svg_header(mut sb, cfg)
-    push_xy_grid_and_axes(mut sb, b, x_dummy, y_scale, cfg.show_grid, false)
+    push_xy_grid_and_axes_cfg(mut sb, cfg, b, x_dummy, y_scale, false)
 
     let slot_w = b.w / n.to_f64()
     let bar_w = std.f64.clamp(slot_w * 0.56, 6.0, 60.0)
@@ -661,7 +661,7 @@ pub fn svg_scree_plot(
             LegendEntry { label: "Individual (%)", color: "#3b82f6", kind: 0 },
             LegendEntry { label: "Cumulative (%)", color: "#dc2626", kind: 1 },
         ]
-        push_legend(mut sb, b, entries)
+        push_legend_cfg(mut sb, cfg, b, entries)
     }
     sb.push_str("</svg>\n")
     sb.finish()

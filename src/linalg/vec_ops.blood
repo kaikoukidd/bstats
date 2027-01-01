@@ -79,9 +79,11 @@ pub fn vec_sub(a: [f64], b: [f64]) -> Vec<f64> fails { bstats.core.StatsError } 
 }
 
 pub fn vec_scale(a: [f64], s: f64) -> Vec<f64> {
+    assert std.f64.is_finite(s)
     let n = a.len()
     let out: Vec<f64> = Vec.with_capacity(n)
     for i in 0..n {
+        assert std.f64.is_finite(a[i])
         out.push(a[i] * s)
     }
     out
@@ -90,10 +92,13 @@ pub fn vec_scale(a: [f64], s: f64) -> Vec<f64> {
 pub fn outer(a: [f64], b: [f64]) -> bstats.core.Matrix {
     let m = a.len()
     let n = b.len()
-    let data: Vec<f64> = Vec.with_capacity(m * n)
+    let total = bstats.core.mul_u64_or_abort(m, n)
+    let data: Vec<f64> = Vec.with_capacity(total)
     for i in 0..m {
         let ai = a[i]
+        assert std.f64.is_finite(ai)
         for j in 0..n {
+            assert std.f64.is_finite(b[j])
             data.push(ai * b[j])
         }
     }

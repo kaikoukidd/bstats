@@ -375,3 +375,107 @@ test "auto_eda and arima_fit_no_se_with_profile support Strict (default) and Fas
     assert std.f64.abs(m_strict.loglik - m_fast.loglik) < 1e-2
     assert std.f64.is_finite(m_fast.aicc)
 }
+
+test "security: markdown escaping, URI sanitization, dataset validation, and path traversal" {
+    let ds = build_seasonal_dataset()?
+    let cfg = bstats.report.AutoEdaConfig {
+        target_col: 0,
+        impute: .Linear,
+        outlier_method: .Iqr { k: 1.5 },
+        alpha: 0.05,
+        seasonal_period: .Some(12),
+        forecast_horizon: 4,
+        criterion: .Aicc,
+        confidence_levels: [80.0, 95.0],
+    }
+
+    // Malicious dataset_name & column name
+    let evil_ds = bstats.report.TabularDataset.from_columns(
+        "<script>alert(1)</script> [x](y)",
+        ["col|<img src=x>", ds.columns[1].clone()],
+        ds.data.clone(),
+    )?
+    let rep = bstats.report.auto_eda(evil_ds, cfg)?
+    let md_bad_uri = bstats.report.render_markdown(rep, "javascript:alert(1)")
+    assert !md_bad_uri.contains("<script>")
+    assert !md_bad_uri.contains("<img")
+    assert !md_bad_uri.contains("javascript:")
+    assert md_bad_uri.contains("&lt;script&gt;")
+    assert md_bad_uri.contains("(./pronostico.svg)")
+
+    let md_trav_uri = bstats.report.render_markdown(rep, "../evil")
+    assert !md_trav_uri.contains("../evil")
+    assert md_trav_uri.contains("(./pronostico.svg)")
+
+    // Unvalidated TabularDataset struct literal mismatch fails cleanly
+    let bad_ds_cols = bstats.report.TabularDataset {
+        name: "bad",
+        columns: ["a", "b"],
+        data: [[1.0, 2.0, 3.0]],
+        n_rows: 3,
+    }
+    let res_cols = try { bstats.report.auto_eda(bad_ds_cols, cfg)? }
+    match move res_cols {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .InvalidLength { expected: _, got: _, context: _ } => {}
+            _ => assert false
+        }
+    }
+
+    let bad_ds_rows = bstats.report.TabularDataset {
+        name: "bad2",
+        columns: ["a", "b"],
+        data: [[1.0, 2.0, 3.0], [1.0]],
+        n_rows: 3,
+    }
+    let res_rows = try { bstats.report.auto_eda(bad_ds_rows, cfg)? }
+    match move res_rows {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .InvalidLength { expected: _, got: _, context: _ } => {}
+            _ => assert false
+        }
+    }
+
+    // Path traversal in export_report
+    provide { std.sys.MemFs() } {
+        let res_exp1 = try { bstats.report.export_report(rep, "../escape")? }
+        match move res_exp1 {
+            .Ok(_) => assert false
+            .Err(std.sys.IoError { .. }) => {}
+        }
+        let res_exp2 = try { bstats.report.export_report(rep, "out/../escape")? }
+        match move res_exp2 {
+            .Ok(_) => assert false
+            .Err(std.sys.IoError { .. }) => {}
+        }
+    }
+}
+
+test "security: load_sqlite_query enforces read-only query validation" {
+    provide { std.sys.MemFs() } {
+        let db = bsqlite.Database.open_rw("ro_check.db")?
+        let setup_res: Result<(), bstats.report.ReportError> = try {
+            let _ = db.exec("CREATE TABLE t (x REAL);") catch {
+                err => fail bstats.report.ReportError.DataFormat { source: "sqlite", message: bsqlite.error_text(err) }
+            }
+            let _ = db.exec("INSERT INTO t VALUES (1.0), (2.0), (3.0);") catch {
+                err => fail bstats.report.ReportError.DataFormat { source: "sqlite", message: bsqlite.error_text(err) }
+            }
+            ()
+        }
+        db.close()
+        setup_res?
+
+        let ds = bstats.report.load_sqlite_query("ro_check.db", "SELECT x FROM t;", "t")?
+        assert ds.n_rows == 3
+
+        let res_write = try { bstats.report.load_sqlite_query("ro_check.db", "CREATE TABLE evil (y REAL);", "evil")? }
+        match move res_write {
+            .Ok(_) => assert false
+            .Err(.DataFormat { source: _, message: _ }) => {}
+            .Err(_) => assert false
+        }
+    }
+}

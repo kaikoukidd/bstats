@@ -1,6 +1,16 @@
 namespace bstats.core
 
 pub const EPS: f64 = 2.220446049250313e-16
+pub const MAX_SAMPLE_ALLOC: u64 = 10000000
+
+pub fn check_sample_count(n: u64, param: str) fails { StatsError } {
+    if n > MAX_SAMPLE_ALLOC {
+        fail StatsError.OutOfRange {
+            param: param.clone(),
+            message: "requested sample count exceeds maximum allowed allocation",
+        }
+    }
+}
 
 @derive(Eq, Show)
 pub enum StatsError {
@@ -24,24 +34,59 @@ pub struct Matrix {
     pub data: Vec<f64>
 }
 
+pub fn checked_mul_u64(a: u64, b: u64, context: str) -> u64 fails { StatsError } {
+    std.u64.checked_mul(a, b) catch {
+        std.Overflow => fail StatsError.OutOfRange { param: "dimensions", message: context.clone() }
+    }
+}
+
+pub fn mul_u64_or_abort(a: u64, b: u64) -> u64 {
+    std.u64.checked_mul(a, b) catch {
+        std.Overflow => {
+            assert false
+            0
+        }
+    }
+}
+
+priv fn validate_matrix_or_abort(m: Matrix) -> u64 {
+    let expected = mul_u64_or_abort(m.rows, m.cols)
+    assert m.data.len() == expected
+    expected
+}
+
+pub fn Matrix.validate(m: Matrix) fails { StatsError } {
+    let expected = checked_mul_u64(m.rows, m.cols, "matrix size overflow")?
+    if m.data.len() != expected {
+        fail StatsError.InvalidLength {
+            expected,
+            got: m.data.len(),
+            context: "Matrix.validate",
+        }
+    }
+}
+
 pub fn Matrix.zeros(rows: u64, cols: u64) -> Matrix {
+    let total = mul_u64_or_abort(rows, cols)
     Matrix {
         rows,
         cols,
-        data: Vec.filled(rows * cols, 0.0),
+        data: Vec.filled(total, 0.0),
     }
 }
 
 pub fn Matrix.filled(rows: u64, cols: u64, val: f64) -> Matrix {
+    let total = mul_u64_or_abort(rows, cols)
     Matrix {
         rows,
         cols,
-        data: Vec.filled(rows * cols, val),
+        data: Vec.filled(total, val),
     }
 }
 
 pub fn Matrix.identity(n: u64) -> Matrix {
-    let data: Vec<f64> = Vec.filled(n * n, 0.0)
+    let total = mul_u64_or_abort(n, n)
+    let data: Vec<f64> = Vec.filled(total, 0.0)
     for i in 0..n {
         data[i * n + i] = 1.0
     }
@@ -93,7 +138,8 @@ pub fn Matrix.from_rows(rows_data: [Vec<f64>]) -> Matrix fails { StatsError } {
 
 pub fn Matrix.from_diag(diag: [f64]) -> Matrix {
     let n = diag.len()
-    let data: Vec<f64> = Vec.filled(n * n, 0.0)
+    let total = mul_u64_or_abort(n, n)
+    let data: Vec<f64> = Vec.filled(total, 0.0)
     for i in 0..n {
         data[i * n + i] = diag[i]
     }
@@ -101,11 +147,13 @@ pub fn Matrix.from_diag(diag: [f64]) -> Matrix {
 }
 
 pub fn Matrix.get(m: Matrix, r: u64, c: u64) -> f64 {
+    let _ = validate_matrix_or_abort(m)
     assert r < m.rows && c < m.cols
     m.data[r * m.cols + c]
 }
 
 pub fn Matrix.get_checked(m: Matrix, r: u64, c: u64) -> f64 fails { StatsError } {
+    Matrix.validate(m)?
     if r >= m.rows {
         fail StatsError.OutOfRange { param: "r", message: "row index out of bounds" }
     }
@@ -116,11 +164,13 @@ pub fn Matrix.get_checked(m: Matrix, r: u64, c: u64) -> f64 fails { StatsError }
 }
 
 pub fn Matrix.set(mut m: Matrix, r: u64, c: u64, val: f64) {
+    let _ = validate_matrix_or_abort(m)
     assert r < m.rows && c < m.cols
     m.data[r * m.cols + c] = val
 }
 
 pub fn Matrix.row(m: Matrix, r: u64) -> Vec<f64> fails { StatsError } {
+    Matrix.validate(m)?
     if r >= m.rows {
         fail StatsError.OutOfRange { param: "r", message: "row index out of bounds" }
     }
@@ -133,6 +183,7 @@ pub fn Matrix.row(m: Matrix, r: u64) -> Vec<f64> fails { StatsError } {
 }
 
 pub fn Matrix.col(m: Matrix, c: u64) -> Vec<f64> fails { StatsError } {
+    Matrix.validate(m)?
     if c >= m.cols {
         fail StatsError.OutOfRange { param: "c", message: "col index out of bounds" }
     }
@@ -144,6 +195,7 @@ pub fn Matrix.col(m: Matrix, c: u64) -> Vec<f64> fails { StatsError } {
 }
 
 pub fn Matrix.diag(m: Matrix) -> Vec<f64> {
+    let _ = validate_matrix_or_abort(m)
     let n = if m.rows < m.cols { m.rows } else { m.cols }
     let out: Vec<f64> = Vec.with_capacity(n)
     for i in 0..n {
@@ -207,6 +259,7 @@ pub fn check_min_len(xs: [f64], min_len: u64, context: str) fails { StatsError }
 }
 
 pub fn check_matrix_finite(m: Matrix, context: str) fails { StatsError } {
+    Matrix.validate(m)?
     check_finite(m.data, context)?
 }
 

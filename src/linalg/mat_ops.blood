@@ -3,7 +3,9 @@ namespace bstats.linalg
 pub fn transpose(a: bstats.core.Matrix) -> bstats.core.Matrix {
     let r = a.rows
     let c = a.cols
-    let data: Vec<f64> = Vec.filled(r * c, 0.0)
+    let total = bstats.core.mul_u64_or_abort(r, c)
+    assert a.data.len() == total
+    let data: Vec<f64> = Vec.filled(total, 0.0)
     for i in 0..r {
         for j in 0..c {
             data[j * r + i] = a.data[i * c + j]
@@ -26,7 +28,8 @@ pub fn matmul(a: bstats.core.Matrix, b: bstats.core.Matrix) -> bstats.core.Matri
     let m = a.rows
     let k_dim = a.cols
     let n = b.cols
-    let data: Vec<f64> = Vec.filled(m * n, 0.0)
+    let total = bstats.core.checked_mul_u64(m, n, "matmul output size overflow")?
+    let data: Vec<f64> = Vec.filled(total, 0.0)
     for i in 0..m {
         let a_row = i * k_dim
         let c_row = i * n
@@ -105,9 +108,13 @@ pub fn mat_sub(a: bstats.core.Matrix, b: bstats.core.Matrix) -> bstats.core.Matr
 }
 
 pub fn mat_scale(a: bstats.core.Matrix, s: f64) -> bstats.core.Matrix {
+    let total = bstats.core.mul_u64_or_abort(a.rows, a.cols)
+    assert a.data.len() == total
+    assert std.f64.is_finite(s)
     let n = a.data.len()
     let data: Vec<f64> = Vec.with_capacity(n)
     for i in 0..n {
+        assert std.f64.is_finite(a.data[i])
         data.push(a.data[i] * s)
     }
     bstats.core.Matrix { rows: a.rows, cols: a.cols, data }
@@ -131,12 +138,20 @@ pub fn trace(a: bstats.core.Matrix) -> f64 fails { bstats.core.StatsError } {
 }
 
 pub fn frobenius_norm(a: bstats.core.Matrix) -> f64 {
+    let total = bstats.core.mul_u64_or_abort(a.rows, a.cols)
+    assert a.data.len() == total
     let scale: f64 = 0.0
     for x in a.data {
+        if std.f64.is_nan(x) {
+            return std.f64.NAN
+        }
         let ax = std.f64.abs(x)
         if ax > scale {
             scale = ax
         }
+    }
+    if !std.f64.is_finite(scale) {
+        return scale
     }
     if scale == 0.0 {
         return 0.0
@@ -152,7 +167,10 @@ pub fn frobenius_norm(a: bstats.core.Matrix) -> f64 {
 pub fn xtx(x: bstats.core.Matrix) -> bstats.core.Matrix {
     let n = x.rows
     let p = x.cols
-    let data: Vec<f64> = Vec.filled(p * p, 0.0)
+    let total = bstats.core.mul_u64_or_abort(n, p)
+    assert x.data.len() == total
+    let pp = bstats.core.mul_u64_or_abort(p, p)
+    let data: Vec<f64> = Vec.filled(pp, 0.0)
     for r in 0..n {
         let row_base = r * p
         for i in 0..p {

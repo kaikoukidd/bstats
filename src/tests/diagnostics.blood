@@ -514,9 +514,21 @@ pub fn durbin_watson_bounds(n: u64, k: u64, alpha: f64) -> DwBounds fails { bsta
             message: "k (regressors excluding intercept) must be >= 1",
         }
     }
-    if n <= k + 2 {
+    if n > 5000 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "n",
+            message: "durbin_watson_bounds: n exceeds maximum supported exact bound size (5000)",
+        }
+    }
+    let min_req = std.u64.checked_add(k, 3) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "k",
+            message: "durbin_watson_bounds: k overflow",
+        }
+    }
+    if n < min_req {
         fail bstats.core.StatsError.InsufficientData {
-            min_required: k + 3,
+            min_required: min_req,
             got: n,
             context: "durbin_watson_bounds",
         }
@@ -623,12 +635,49 @@ pub fn white_test(
     }
 
     let n_cross = if include_cross_products && p >= 2 {
-        (p * (p - 1)) / 2
+        let pm1 = p - 1
+        let prod = std.u64.checked_mul(p, pm1) catch {
+            std.Overflow => fail bstats.core.StatsError.OutOfRange {
+                param: "x",
+                message: "white_test: cross-product count overflow",
+            }
+        }
+        prod / 2
     } else {
         0
     }
-    let z_cols = p + p + n_cross
-    let z_data: Vec<f64> = Vec.with_capacity(n * z_cols)
+    let p2 = std.u64.checked_mul(2, p) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "x",
+            message: "white_test: regressor count overflow",
+        }
+    }
+    let z_cols = std.u64.checked_add(p2, n_cross) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "x",
+            message: "white_test: regressor count overflow",
+        }
+    }
+    let min_obs = std.u64.checked_add(z_cols, 2) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "x",
+            message: "white_test: regressor count overflow",
+        }
+    }
+    if n < min_obs {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: min_obs,
+            got: n,
+            context: "white_test",
+        }
+    }
+    let total_z = std.u64.checked_mul(n, z_cols) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "x",
+            message: "white_test: matrix size overflow",
+        }
+    }
+    let z_data: Vec<f64> = Vec.with_capacity(total_z)
     for r in 0..n {
         for i in 0..p {
             z_data.push(x.get(r, active_cols[i]))

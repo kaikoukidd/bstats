@@ -704,20 +704,36 @@ pub fn auto_arima(
             if !improved { break }
         }
     } else {
-        for cp in 0..=cfg.max_p {
-            for cq in 0..=cfg.max_q {
-                for csp in 0..=eff_max_sp {
-                    for csq in 0..=eff_max_sq {
-                        if cp + cq + csp + csq <= cfg.max_order {
-                            if auto_arima_try_fit(x, cp, d, cq, csp, sd, csq, eff_period, allow_mean, cfg.tol_profile) is .Some(m) {
-                                if m.aicc < best_aicc {
-                                    best_aicc = m.aicc
-                                    best_p = cp
-                                    best_q = cq
-                                    best_sp = csp
-                                    best_sq = csq
-                                    found = true
-                                }
+        let lim_p = if cfg.max_p < cfg.max_order { cfg.max_p } else { cfg.max_order }
+        let lim_q = if cfg.max_q < cfg.max_order { cfg.max_q } else { cfg.max_order }
+        let lim_sp = if eff_max_sp < cfg.max_order { eff_max_sp } else { cfg.max_order }
+        let lim_sq = if eff_max_sq < cfg.max_order { eff_max_sq } else { cfg.max_order }
+        let max_evals: u64 = 1024
+        let evals: u64 = 0
+        let limit_hit = false
+        for cp in 0..=lim_p {
+            if limit_hit { break }
+            for cq in 0..=lim_q {
+                if limit_hit { break }
+                if cp + cq > cfg.max_order { break }
+                for csp in 0..=lim_sp {
+                    if limit_hit { break }
+                    if cp + cq + csp > cfg.max_order { break }
+                    for csq in 0..=lim_sq {
+                        if cp + cq + csp + csq > cfg.max_order { break }
+                        if evals >= max_evals {
+                            limit_hit = true
+                            break
+                        }
+                        evals += 1
+                        if auto_arima_try_fit(x, cp, d, cq, csp, sd, csq, eff_period, allow_mean, cfg.tol_profile) is .Some(m) {
+                            if m.aicc < best_aicc {
+                                best_aicc = m.aicc
+                                best_p = cp
+                                best_q = cq
+                                best_sp = csp
+                                best_sq = csq
+                                found = true
                             }
                         }
                     }

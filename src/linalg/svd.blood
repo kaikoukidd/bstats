@@ -58,22 +58,31 @@ pub fn svd(a: bstats.core.Matrix) -> SvdResult fails { bstats.core.StatsError } 
 
     // One-sided Jacobi SVD on m x n matrix (m >= n), stored column-major
     // so every dot product and Givens rotation is unit-stride contiguous.
-    let u_t: Vec<f64> = Vec.filled(n * m, 0.0)
+    let nm = bstats.core.checked_mul_u64(n, m, "svd: dimension overflow")?
+    let nn = bstats.core.checked_mul_u64(n, n, "svd: dimension overflow")?
+    let s_norm: f64 = 0.0
+    for x in a.data {
+        let ax = std.f64.abs(x)
+        if ax > s_norm {
+            s_norm = ax
+        }
+    }
+    let u_t: Vec<f64> = Vec.filled(nm, 0.0)
     for i in 0..m {
         let row_off = i * n
         for j in 0..n {
-            u_t[j * m + i] = a.data[row_off + j]
+            u_t[j * m + i] = if s_norm > 0.0 { a.data[row_off + j] / s_norm } else { 0.0 }
         }
     }
-    let v_t: Vec<f64> = Vec.filled(n * n, 0.0)
+    let v_t: Vec<f64> = Vec.filled(nn, 0.0)
     for i in 0..n {
         v_t[i * n + i] = 1.0
     }
 
-    let scale = frobenius_norm(a)
-    if scale > 0.0 && n > 1 {
+    if s_norm > 0.0 && n > 1 {
         let max_sweeps: u64 = 60
         let tol = 1e-15
+        let converged = false
         for _ in 0..max_sweeps {
             let rotated = false
             for p in 0..n {
@@ -118,7 +127,14 @@ pub fn svd(a: bstats.core.Matrix) -> SvdResult fails { bstats.core.StatsError } 
                 }
             }
             if !rotated {
+                converged = true
                 break
+            }
+        }
+        if !converged {
+            fail bstats.core.StatsError.ConvergenceFailed {
+                method: "svd",
+                iterations: max_sweeps,
             }
         }
     }
@@ -160,7 +176,7 @@ pub fn svd(a: bstats.core.Matrix) -> SvdResult fails { bstats.core.StatsError } 
     for col in 0..n {
         let src = order[col]
         let sv = raw_s[src]
-        s_sorted.push(sv)
+        s_sorted.push(s_norm * sv)
         if sv > 0.0 {
             let src_off = src * m
             let inv_sv = 1.0 / sv

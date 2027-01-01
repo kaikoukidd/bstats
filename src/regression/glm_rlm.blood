@@ -317,6 +317,10 @@ pub fn glm_poisson_predict(
     }
     bstats.core.check_matrix_finite(x_new, "glm_poisson_predict")?
     let n_coefs = model.coefficients.len()
+    if n_coefs == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "glm_poisson_predict: coefficients" }
+    }
+    bstats.core.check_finite(model.coefficients, "glm_poisson_predict: coefficients")?
     let exp_cols = if model.has_intercept { n_coefs - 1 } else { n_coefs }
     if x_new.cols != exp_cols {
         fail bstats.core.StatsError.DimensionMismatch {
@@ -420,6 +424,18 @@ pub fn rlm(
         }
         let xw = bstats.core.Matrix { rows: n, cols: p, data: xw_data }
         let qr_w = bstats.linalg.qr(xw)?
+        let max_d: f64 = 0.0
+        let min_d: f64 = std.f64.INFINITY
+        for j in 0..p {
+            let d = std.f64.abs(qr_w.r.data[j * p + j])
+            if d > max_d { max_d = d }
+            if d < min_d { min_d = d }
+        }
+        if max_d == 0.0 || !std.f64.is_finite(max_d) || min_d <= 1e-12 * max_d {
+            fail bstats.core.StatsError.SingularMatrix {
+                context: "rlm: weighted design matrix is singular",
+            }
+        }
         let qty: Vec<f64> = Vec.with_capacity(p)
         for j in 0..p {
             let acc: f64 = 0.0

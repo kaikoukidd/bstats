@@ -207,6 +207,9 @@ priv fn kalman_arima_eval_with_tol(
     let nf = n.to_f64()
     let p_star = phi_star.len()
     let q_star = theta_star.len()
+    if p_star > 128 || q_star > 127 {
+        return (false, std.f64.NEG_INFINITY, 1.0, Vec.new())
+    }
     let r = if p_star > q_star + 1 { p_star } else { q_star + 1 }
 
     if r == 0 {
@@ -822,10 +825,38 @@ priv fn sarima_fit_impl(
 
     let n_used = diffed.len()
     let has_mean = include_mean && (order.d + seasonal.d == 0)
+    let sp_term = std.u64.checked_mul(seasonal.p, eff_period) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "seasonal.p",
+            message: "SARIMA AR polynomial order overflow",
+        }
+    }
+    let p_star = std.u64.checked_add(order.p, sp_term) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "order.p",
+            message: "SARIMA AR polynomial order overflow",
+        }
+    }
+    let sq_term = std.u64.checked_mul(seasonal.q, eff_period) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "seasonal.q",
+            message: "SARIMA MA polynomial order overflow",
+        }
+    }
+    let q_star = std.u64.checked_add(order.q, sq_term) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "order.q",
+            message: "SARIMA MA polynomial order overflow",
+        }
+    }
+    if p_star > 128 || q_star > 127 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "order",
+            message: "SARIMA state-space dimension exceeds maximum (128)",
+        }
+    }
     let n_params = order.p + order.q + seasonal.p + seasonal.q + (if has_mean { 1 } else { 0 })
     let k_aic = n_params + 1
-    let p_star = order.p + seasonal.p * eff_period
-    let q_star = order.q + seasonal.q * eff_period
     let min_req = if k_aic + 2 > p_star + q_star + 2 { k_aic + 2 } else { p_star + q_star + 2 }
     if n_used < min_req {
         fail bstats.core.StatsError.InsufficientData {
@@ -1033,10 +1064,47 @@ pub fn arima_forecast(
     h: u64,
     levels: [f64],
 ) -> ArimaForecast fails { bstats.core.StatsError } {
-    if h == 0 {
+    if h == 0 || h > 10000 {
         fail bstats.core.StatsError.OutOfRange {
             param: "h",
-            message: "forecast horizon h must be >= 1",
+            message: "forecast horizon h must be in [1, 10000]",
+        }
+    }
+    bstats.core.check_non_empty(model.x_orig, "arima_forecast: x_orig")?
+    bstats.core.check_finite(model.x_orig, "arima_forecast: x_orig")?
+    bstats.core.check_finite(model.ar, "arima_forecast: ar")?
+    bstats.core.check_finite(model.ma, "arima_forecast: ma")?
+    bstats.core.check_finite(model.sar, "arima_forecast: sar")?
+    bstats.core.check_finite(model.sma, "arima_forecast: sma")?
+    bstats.core.check_finite(model.residuals, "arima_forecast: residuals")?
+    if !std.f64.is_finite(model.intercept) {
+        fail bstats.core.StatsError.NonFinite { context: "arima_forecast: intercept" }
+    }
+    if !std.f64.is_finite(model.sigma2) || model.sigma2 < 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "sigma2",
+            message: "model sigma2 must be finite and non-negative",
+        }
+    }
+    if model.n_used == 0 || model.n_used > model.x_orig.len() {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: model.x_orig.len(),
+            got: model.n_used,
+            context: "arima_forecast: n_used",
+        }
+    }
+    if model.residuals.len() != model.x_orig.len() {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: model.x_orig.len(),
+            got: model.residuals.len(),
+            context: "arima_forecast: residuals",
+        }
+    }
+    let has_seas = model.seasonal.p > 0 || model.seasonal.d > 0 || model.seasonal.q > 0 || model.sar.len() > 0 || model.sma.len() > 0
+    if has_seas && model.seasonal.period < 2 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "seasonal.period",
+            message: "seasonal period must be >= 2 when seasonal terms are present",
         }
     }
     if levels.len() == 0 {
@@ -1053,6 +1121,24 @@ pub fn arima_forecast(
     }
 
     let eff_period = if model.seasonal.period >= 2 { model.seasonal.period } else { 1 }
+    let sp_term = std.u64.checked_mul(model.sar.len(), eff_period) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange { param: "sar", message: "SAR polynomial order overflow" }
+    }
+    let p_chk = std.u64.checked_add(model.ar.len(), sp_term) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange { param: "ar", message: "AR polynomial order overflow" }
+    }
+    let sq_term = std.u64.checked_mul(model.sma.len(), eff_period) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange { param: "sma", message: "SMA polynomial order overflow" }
+    }
+    let q_chk = std.u64.checked_add(model.ma.len(), sq_term) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange { param: "ma", message: "MA polynomial order overflow" }
+    }
+    if p_chk > 128 || q_chk > 127 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "order",
+            message: "ARIMA state-space dimension exceeds maximum (128)",
+        }
+    }
     let phi_star = expand_ar_poly(model.ar, model.sar, eff_period)
     let theta_star = expand_ma_poly(model.ma, model.sma, eff_period)
     let p_star = phi_star.len()
@@ -1075,6 +1161,20 @@ pub fn arima_forecast(
     let n_w = w_hist.len()
     let n_orig = model.x_orig.len()
     let offset = n_orig - model.n_used
+    if n_w < p_star {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: p_star,
+            got: n_w,
+            context: "arima_forecast: insufficient history for AR order",
+        }
+    }
+    if model.n_used < q_star {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: q_star,
+            got: model.n_used,
+            context: "arima_forecast: insufficient residuals for MA order",
+        }
+    }
 
     let w_hat: Vec<f64> = Vec.with_capacity(h)
     for k in 0..h {

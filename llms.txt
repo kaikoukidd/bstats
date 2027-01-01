@@ -395,11 +395,16 @@ pub fn kfold_splits(n: u64, k: u64, shuffle: bool, mut rng: Rng) -> Vec<CvFold> 
 pub fn cross_validate(x: Matrix, y: [f64], k: u64, shuffle: bool, mut rng: Rng, eval_fn: (Matrix, [f64], Matrix, [f64]) -> Result<f64, StatsError>) -> Vec<f64> fails { StatsError }
 
 ## bstats.viz
-pub struct PlotConfig { pub width: f64 = 800.0, pub height: f64 = 500.0, pub title: str = "", pub x_label: str = "", pub y_label: str = "", pub show_grid: bool = true, pub show_legend: bool = true, pub x_min: Option<f64> = .None, pub x_max: Option<f64> = .None, pub x_step: Option<f64> = .None, pub y_min: Option<f64> = .None, pub y_max: Option<f64> = .None, pub y_step: Option<f64> = .None }
+pub enum PlotTheme { Light, Dark, Minimal }
+pub enum ColorPalette { Default, OkabeIto, Viridis, Monochrome }
+pub enum LegendPos { TopRight, TopLeft, BottomRight, BottomLeft, OutsideRight }
+pub struct PlotConfig { pub width: f64 = 800.0, pub height: f64 = 500.0, pub title: str = "", pub subtitle: str = "", pub x_label: str = "", pub y_label: str = "", pub show_grid: bool = true, pub show_legend: bool = true, pub legend_pos: LegendPos = .TopRight, pub legend_title: str = "", pub theme: PlotTheme = .Light, pub palette: ColorPalette = .Default, pub colors: Vec<str> = [], pub line_width: f64 = 2.0, pub point_radius: f64 = 3.5, pub fill_alpha: f64 = 0.22, pub x_min: Option<f64> = .None, pub x_max: Option<f64> = .None, pub x_step: Option<f64> = .None, pub y_min: Option<f64> = .None, pub y_max: Option<f64> = .None, pub y_step: Option<f64> = .None }
 pub fn escape_xml(s: str) -> str
 pub fn write_svg(path: str, svg: str) needs { std.sys.Fs } fails { std.sys.IoError }
 pub fn svg_histogram_kde(data: [f64], bins: u64, cfg: PlotConfig) -> str fails { StatsError }
 pub fn svg_boxplot(groups: [Vec<f64>], group_labels: [str], cfg: PlotConfig) -> str fails { StatsError }
+pub fn svg_violin_plot(groups: [Vec<f64>], group_labels: [str], cfg: PlotConfig) -> str fails { StatsError }
+pub fn svg_ecdf(groups: [Vec<f64>], group_labels: [str], cfg: PlotConfig) -> str fails { StatsError }
 pub fn svg_qq_plot(data: [f64], cfg: PlotConfig) -> str fails { StatsError }
 pub fn svg_forecast(history: [f64], forecast: [f64], lower_bands: [Vec<f64>], upper_bands: [Vec<f64>], band_labels: [str], cfg: PlotConfig) -> str fails { StatsError }
 pub fn svg_forecast_xy(x_hist: [f64], history: [f64], x_fc: [f64], forecast: [f64], lower_bands: [Vec<f64>], upper_bands: [Vec<f64>], band_labels: [str], cfg: PlotConfig) -> str fails { StatsError }
@@ -407,6 +412,9 @@ pub fn svg_arima_forecast(history: [f64], fc: bstats.timeseries.ArimaForecast, c
 pub fn svg_arima_forecast_xy(x_hist: [f64], history: [f64], x_fc: [f64], fc: bstats.timeseries.ArimaForecast, cfg: PlotConfig) -> str fails { StatsError }
 pub fn svg_garch_forecast(history: [f64], fc: bstats.timeseries.GarchForecast, cfg: PlotConfig) -> str fails { StatsError }
 pub fn svg_garch_volatility(history_vol: [f64], fc: bstats.timeseries.GarchForecast, cfg: PlotConfig) -> str fails { StatsError }
+pub fn svg_irf(irf_res: bstats.timeseries.IrfResult, impulse_idx: u64, response_idx: u64, var_names: [str], cfg: PlotConfig) -> str fails { StatsError }
+pub fn svg_fevd(fevd_res: bstats.timeseries.FevdResult, target_idx: u64, var_names: [str], cfg: PlotConfig) -> str fails { StatsError }
+pub fn svg_roc_curve(y_true: [u64], y_score: [f64], cfg: PlotConfig) -> str fails { StatsError }
 pub fn svg_correlogram(values: [f64], n_obs: u64, include_lag0: bool, cfg: PlotConfig) -> str fails { StatsError }
 pub fn svg_decomposition(decomp: bstats.timeseries.DecomposeResult, cfg: PlotConfig) -> str fails { StatsError }
 pub fn svg_scatter_regression(x: [f64], y: [f64], slope: f64, intercept: f64, cfg: PlotConfig) -> str fails { StatsError }

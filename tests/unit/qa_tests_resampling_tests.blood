@@ -186,3 +186,10 @@ test "QA resampling: all 6 functions, edge cases, and error paths" {
     match try { bstats.resampling.cross_validate(x_cv, [1.0], 2, false, mut rng, { _, _, _, _ => .Ok(0.0) })? } { .Err(.DimensionMismatch { .. }) => {}, _ => assert false }
     match try { bstats.resampling.cross_validate(x_cv, y_cv, 2, false, mut rng, { _, _, _, _ => .Ok(std.f64.INFINITY) })? } { .Err(.NonFinite { .. }) => {}, _ => assert false }
 }
+
+test "qa security fixes resampling" {
+    let rng = bstats.core.Rng.from_seed(7)
+    match try { bstats.resampling.sample_indices(10, 100000000, true, mut rng)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.resampling.stratified_sample_indices([0, 1], 1e20, true, mut rng)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.resampling.bootstrap([1.0, 2.0], 100000000, 0.95, mut rng, { s => try { bstats.descriptive.mean(s)? } })? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+}

@@ -170,13 +170,26 @@ priv fn push_panel_frame(
 }
 
 priv fn lm_bounds(vals: [f64], pad_frac: f64) -> (f64, f64) {
-    let lo = vals[0]
-    let hi = vals[0]
+    if vals.len() == 0 {
+        return (-1.0, 1.0)
+    }
+    let found = false
+    let lo = 0.0
+    let hi = 0.0
     for v in vals {
         if std.f64.is_finite(v) {
-            if v < lo { lo = v }
-            if v > hi { hi = v }
+            if !found {
+                lo = v
+                hi = v
+                found = true
+            } else {
+                if v < lo { lo = v }
+                if v > hi { hi = v }
+            }
         }
+    }
+    if !found {
+        return (-1.0, 1.0)
     }
     if hi <= lo {
         (lo - 1.0, hi + 1.0)
@@ -239,6 +252,13 @@ pub fn svg_lm_diagnostics(
             context: "svg_lm_diagnostics",
         }
     }
+    if model.fitted.len() != n {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: n,
+            got: model.fitted.len(),
+            context: "svg_lm_diagnostics: model.fitted length must match residuals",
+        }
+    }
     let h = bstats.regression.hatvalues(x, model.has_intercept)?
     let rstd = bstats.regression.rstandard(x, model)?
     let p_eff = model.coefficients.len().to_f64()
@@ -297,32 +317,50 @@ pub fn svg_lm_diagnostics(
         if std.f64.is_finite(rv) { r_finite.push(rv) }
     }
     let nf = r_finite.len()
-    let r_sorted = bstats.core.sort_f64(r_finite)?
-    let th_q: Vec<f64> = Vec.with_capacity(nf)
-    for i in 0..nf {
-        let p_prob = (i.to_f64() + 0.5) / nf.to_f64()
-        th_q.push(bstats.distributions.qnorm(p_prob, 0.0, 1.0)?)
+    if nf == 0 {
+        let qx_lo: f64 = -1.0
+        let qx_hi: f64 = 1.0
+        let qy_lo: f64 = -1.0
+        let qy_hi: f64 = 1.0
+        push_panel_frame(mut sb, p2, "Normal Q-Q", "Theoretical Quantiles", "Std. Residuals", qx_lo, qx_hi, qy_lo, qy_hi, cfg.show_grid)
+        sb.push_str("<line x1=\"")
+        sb.push_str(fmt_coord(map_x(qx_lo, qx_lo, qx_hi, p2)))
+        sb.push_str("\" y1=\"")
+        sb.push_str(fmt_coord(map_y(qx_lo, qy_lo, qy_hi, p2)))
+        sb.push_str("\" x2=\"")
+        sb.push_str(fmt_coord(map_x(qx_hi, qx_lo, qx_hi, p2)))
+        sb.push_str("\" y2=\"")
+        sb.push_str(fmt_coord(map_y(qx_hi, qy_lo, qy_hi, p2)))
+        sb.push_str("\" stroke=\"#94a3b8\" stroke-width=\"1.1\" stroke-dasharray=\"4,3\"/>\n")
+        sb.push_str("</g>\n")
+    } else {
+        let r_sorted = bstats.core.sort_f64(r_finite)?
+        let th_q: Vec<f64> = Vec.with_capacity(nf)
+        for i in 0..nf {
+            let p_prob = (i.to_f64() + 0.5) / nf.to_f64()
+            th_q.push(bstats.distributions.qnorm(p_prob, 0.0, 1.0)?)
+        }
+        let (qx_lo, qx_hi) = lm_bounds(th_q, 0.08)
+        let (qy_lo, qy_hi) = lm_bounds(r_sorted, 0.08)
+        push_panel_frame(mut sb, p2, "Normal Q-Q", "Theoretical Quantiles", "Std. Residuals", qx_lo, qx_hi, qy_lo, qy_hi, cfg.show_grid)
+        sb.push_str("<line x1=\"")
+        sb.push_str(fmt_coord(map_x(qx_lo, qx_lo, qx_hi, p2)))
+        sb.push_str("\" y1=\"")
+        sb.push_str(fmt_coord(map_y(qx_lo, qy_lo, qy_hi, p2)))
+        sb.push_str("\" x2=\"")
+        sb.push_str(fmt_coord(map_x(qx_hi, qx_lo, qx_hi, p2)))
+        sb.push_str("\" y2=\"")
+        sb.push_str(fmt_coord(map_y(qx_hi, qy_lo, qy_hi, p2)))
+        sb.push_str("\" stroke=\"#94a3b8\" stroke-width=\"1.1\" stroke-dasharray=\"4,3\"/>\n")
+        for i in 0..nf {
+            sb.push_str("<circle cx=\"")
+            sb.push_str(fmt_coord(map_x(th_q[i], qx_lo, qx_hi, p2)))
+            sb.push_str("\" cy=\"")
+            sb.push_str(fmt_coord(map_y(r_sorted[i], qy_lo, qy_hi, p2)))
+            sb.push_str("\" r=\"2.6\" fill=\"#2563eb\" fill-opacity=\"0.78\"/>\n")
+        }
+        sb.push_str("</g>\n")
     }
-    let (qx_lo, qx_hi) = lm_bounds(th_q, 0.08)
-    let (qy_lo, qy_hi) = lm_bounds(r_sorted, 0.08)
-    push_panel_frame(mut sb, p2, "Normal Q-Q", "Theoretical Quantiles", "Std. Residuals", qx_lo, qx_hi, qy_lo, qy_hi, cfg.show_grid)
-    sb.push_str("<line x1=\"")
-    sb.push_str(fmt_coord(map_x(qx_lo, qx_lo, qx_hi, p2)))
-    sb.push_str("\" y1=\"")
-    sb.push_str(fmt_coord(map_y(qx_lo, qy_lo, qy_hi, p2)))
-    sb.push_str("\" x2=\"")
-    sb.push_str(fmt_coord(map_x(qx_hi, qx_lo, qx_hi, p2)))
-    sb.push_str("\" y2=\"")
-    sb.push_str(fmt_coord(map_y(qx_hi, qy_lo, qy_hi, p2)))
-    sb.push_str("\" stroke=\"#94a3b8\" stroke-width=\"1.1\" stroke-dasharray=\"4,3\"/>\n")
-    for i in 0..nf {
-        sb.push_str("<circle cx=\"")
-        sb.push_str(fmt_coord(map_x(th_q[i], qx_lo, qx_hi, p2)))
-        sb.push_str("\" cy=\"")
-        sb.push_str(fmt_coord(map_y(r_sorted[i], qy_lo, qy_hi, p2)))
-        sb.push_str("\" r=\"2.6\" fill=\"#2563eb\" fill-opacity=\"0.78\"/>\n")
-    }
-    sb.push_str("</g>\n")
 
     // Panel 3: Scale-Location (sqrt(|rstd|) vs Fitted)
     let p3 = PlotBounds { x: pad_l, y: top_pad + ph + gap_y, w: pw, h: ph }

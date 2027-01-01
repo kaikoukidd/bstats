@@ -394,6 +394,13 @@ pub fn poly_fit(x: [f64], y: [f64], degree: u64) -> OlsResult fails { bstats.cor
             context: "poly_fit",
         }
     }
+    if degree >= x.len() {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: x.len() + 1,
+            got: x.len(),
+            context: "poly_fit: need at least degree + 1 observations",
+        }
+    }
     bstats.core.check_finite(x, "poly_fit")?
     bstats.core.check_finite(y, "poly_fit")?
     let vmat = build_vandermonde_no_intercept(x, degree)
@@ -406,6 +413,23 @@ pub fn poly_predict(model: OlsResult, x_new: [f64], degree: u64) -> Vec<f64> fai
         fail bstats.core.StatsError.OutOfRange {
             param: "degree",
             message: "polynomial degree must be >= 1",
+        }
+    }
+    let n_coefs = model.coefficients.len()
+    if n_coefs == 0 || (model.has_intercept && n_coefs < 2) {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: if model.has_intercept { 2 } else { 1 },
+            got: n_coefs,
+            context: "poly_predict",
+        }
+    }
+    let exp_cols = if model.has_intercept { n_coefs - 1 } else { n_coefs }
+    if degree != exp_cols {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: x_new.len(),
+            cols_a: degree,
+            rows_b: exp_cols,
+            cols_b: 1,
         }
     }
     bstats.core.check_finite(x_new, "poly_predict")?

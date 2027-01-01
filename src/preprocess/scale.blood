@@ -31,15 +31,16 @@ pub fn scale_minmax_range(xs: [f64], lo: f64, hi: f64) -> Vec<f64> fails { bstat
             max_v = x
         }
     }
-    let span = max_v - min_v
-    if span <= 0.0 {
+    let half_span = 0.5 * max_v - 0.5 * min_v
+    if half_span <= 0.0 {
         fail bstats.core.StatsError.ZeroVariance { context: "scale_minmax_range" }
     }
 
-    let target_span = hi - lo
     let out: Vec<f64> = Vec.with_capacity(xs.len())
     for x in xs {
-        out.push(lo + ((x - min_v) / span) * target_span)
+        let t_raw = (0.5 * x - 0.5 * min_v) / half_span
+        let t = if t_raw < 0.0 { 0.0 } else if t_raw > 1.0 { 1.0 } else { t_raw }
+        out.push((1.0 - t) * lo + t * hi)
     }
     out
 }

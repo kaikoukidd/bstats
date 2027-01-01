@@ -164,6 +164,7 @@ pub fn qnorm(p: f64, mean: f64, sd: f64) -> f64 fails { bstats.core.StatsError }
 }
 
 pub fn rnorm(n: u64, mean: f64, sd: f64, mut rng: bstats.core.Rng) -> Vec<f64> fails { bstats.core.StatsError } {
+    bstats.core.check_sample_count(n, "n")?
     check_finite_param(mean, "mean", "rnorm")?
     check_pos_param(sd, "sd", "rnorm")?
     let out: Vec<f64> = Vec.with_capacity(n)
@@ -478,9 +479,14 @@ priv fn qgamma_unit(p: f64, alpha: f64) -> f64 {
         let cand = x0
         loop (s: u64 = 0) {
             if s >= 200 {
+                hi = cand
                 break
             }
             let next = cand * 2.0
+            if !std.f64.is_finite(next) {
+                hi = cand
+                break
+            }
             let e = if use_upper {
                 target - gammainc_upper_raw(alpha, next)
             } else {
@@ -499,6 +505,7 @@ priv fn qgamma_unit(p: f64, alpha: f64) -> f64 {
         let cand = x0
         loop (s: u64 = 0) {
             if s >= 300 {
+                lo = 0.0
                 break
             }
             let next = cand * 0.1
@@ -646,6 +653,7 @@ priv fn rgamma_unit(shape: f64, mut rng: bstats.core.Rng) -> f64 {
 }
 
 pub fn rgamma(n: u64, shape: f64, rate: f64, mut rng: bstats.core.Rng) -> Vec<f64> fails { bstats.core.StatsError } {
+    bstats.core.check_sample_count(n, "n")?
     check_pos_param(shape, "shape", "rgamma")?
     check_pos_param(rate, "rate", "rgamma")?
     let out: Vec<f64> = Vec.with_capacity(n)
@@ -656,6 +664,7 @@ pub fn rgamma(n: u64, shape: f64, rate: f64, mut rng: bstats.core.Rng) -> Vec<f6
 }
 
 pub fn rbeta(n: u64, shape1: f64, shape2: f64, mut rng: bstats.core.Rng) -> Vec<f64> fails { bstats.core.StatsError } {
+    bstats.core.check_sample_count(n, "n")?
     check_pos_param(shape1, "shape1", "rbeta")?
     check_pos_param(shape2, "shape2", "rbeta")?
     let out: Vec<f64> = Vec.with_capacity(n)
@@ -760,6 +769,7 @@ pub fn qt(p: f64, df: f64) -> f64 fails { bstats.core.StatsError } {
 }
 
 pub fn rt(n: u64, df: f64, mut rng: bstats.core.Rng) -> Vec<f64> fails { bstats.core.StatsError } {
+    bstats.core.check_sample_count(n, "n")?
     check_pos_param(df, "df", "rt")?
     let out: Vec<f64> = Vec.with_capacity(n)
     let half_df = 0.5 * df
@@ -893,6 +903,7 @@ pub fn qf(p: f64, df1: f64, df2: f64) -> f64 fails { bstats.core.StatsError } {
 }
 
 pub fn rf(n: u64, df1: f64, df2: f64, mut rng: bstats.core.Rng) -> Vec<f64> fails { bstats.core.StatsError } {
+    bstats.core.check_sample_count(n, "n")?
     check_pos_param(df1, "df1", "rf")?
     check_pos_param(df2, "df2", "rf")?
     let out: Vec<f64> = Vec.with_capacity(n)
@@ -957,6 +968,7 @@ pub fn qexp(p: f64, rate: f64) -> f64 fails { bstats.core.StatsError } {
 }
 
 pub fn rexp(n: u64, rate: f64, mut rng: bstats.core.Rng) -> Vec<f64> fails { bstats.core.StatsError } {
+    bstats.core.check_sample_count(n, "n")?
     check_pos_param(rate, "rate", "rexp")?
     let out: Vec<f64> = Vec.with_capacity(n)
     for _ in 0..n {
@@ -984,7 +996,8 @@ pub fn dunif(x: f64, min: f64, max: f64) -> f64 fails { bstats.core.StatsError }
     if x < min || x > max {
         0.0
     } else {
-        1.0 / (max - min)
+        let half_span = 0.5 * max - 0.5 * min
+        0.5 / half_span
     }
 }
 
@@ -1006,7 +1019,10 @@ pub fn punif(q: f64, min: f64, max: f64) -> f64 fails { bstats.core.StatsError }
     if q >= max {
         return 1.0
     }
-    (q - min) / (max - min)
+    let half_span = 0.5 * max - 0.5 * min
+    let num = 0.5 * q - 0.5 * min
+    let res = num / half_span
+    if res < 0.0 { 0.0 } else if res > 1.0 { 1.0 } else { res }
 }
 
 pub fn qunif(p: f64, min: f64, max: f64) -> f64 fails { bstats.core.StatsError } {
@@ -1025,10 +1041,11 @@ pub fn qunif(p: f64, min: f64, max: f64) -> f64 fails { bstats.core.StatsError }
     if p == 1.0 {
         return max
     }
-    min + p * (max - min)
+    (1.0 - p) * min + p * max
 }
 
 pub fn runif(n: u64, min: f64, max: f64, mut rng: bstats.core.Rng) -> Vec<f64> fails { bstats.core.StatsError } {
+    bstats.core.check_sample_count(n, "n")?
     check_finite_param(min, "min", "runif")?
     check_finite_param(max, "max", "runif")?
     if min >= max {
@@ -1037,10 +1054,10 @@ pub fn runif(n: u64, min: f64, max: f64, mut rng: bstats.core.Rng) -> Vec<f64> f
             message: "min must be < max",
         }
     }
-    let span = max - min
     let out: Vec<f64> = Vec.with_capacity(n)
     for _ in 0..n {
-        out.push(min + span * rng.next_f64())
+        let u = rng.next_f64()
+        out.push((1.0 - u) * min + u * max)
     }
     out
 }

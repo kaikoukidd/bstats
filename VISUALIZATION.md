@@ -1,6 +1,6 @@
 # Visualization Guide (`bstats.viz`)
 
-`bstats.viz` provides **21 standalone SVG chart families** written 100% in pure Blood with zero external graphics dependencies.
+`bstats.viz` provides **26 standalone SVG chart families** written 100% in pure Blood with zero external graphics dependencies.
 
 Every rendering function is **pure** (`caps: []`): it takes numeric arrays or fitted model structs plus a `PlotConfig` and returns an SVG XML `str`. Only `write_svg` performs filesystem I/O (`needs { std.sys.Fs }`).
 
@@ -9,14 +9,27 @@ Every rendering function is **pure** (`caps: []`): it takes numeric arrays or fi
 ## Configuration & I/O (`src/viz/svg_core.blood`)
 
 ```blood
+pub enum PlotTheme { Light, Dark, Minimal }
+pub enum ColorPalette { Default, OkabeIto, Viridis, Monochrome }
+pub enum LegendPos { TopRight, TopLeft, BottomRight, BottomLeft, OutsideRight }
+
 pub struct PlotConfig {
     pub width: f64 = 800.0
     pub height: f64 = 500.0
     pub title: str = ""
+    pub subtitle: str = ""
     pub x_label: str = ""
     pub y_label: str = ""
     pub show_grid: bool = true
     pub show_legend: bool = true
+    pub legend_pos: LegendPos = .TopRight
+    pub legend_title: str = ""
+    pub theme: PlotTheme = .Light
+    pub palette: ColorPalette = .Default
+    pub colors: Vec<str> = []
+    pub line_width: f64 = 2.0
+    pub point_radius: f64 = 3.5
+    pub fill_alpha: f64 = 0.22
     pub x_min: Option<f64> = .None
     pub x_max: Option<f64> = .None
     pub x_step: Option<f64> = .None
@@ -39,6 +52,8 @@ pub struct PlotConfig {
 |---|---|---|---|
 | `svg_histogram_kde` | `hist()` + `density()` | `svg_histogram_kde(data: [f64], bins: u64, cfg: PlotConfig) -> str fails { StatsError }` | [diag_hist_kde.svg](./examples/output/diag_hist_kde.svg) |
 | `svg_boxplot` | `boxplot()` | `svg_boxplot(groups: [Vec<f64>], group_labels: [str], cfg: PlotConfig) -> str fails { StatsError }` | [diag_boxplot.svg](./examples/output/diag_boxplot.svg) |
+| `svg_violin_plot` | `vioplot()` | `svg_violin_plot(groups: [Vec<f64>], group_labels: [str], cfg: PlotConfig) -> str fails { StatsError }` | — |
+| `svg_ecdf` | `plot(ecdf(...))` | `svg_ecdf(groups: [Vec<f64>], group_labels: [str], cfg: PlotConfig) -> str fails { StatsError }` | — |
 | `svg_qq_plot` | `qqnorm()` + `qqline()` | `svg_qq_plot(data: [f64], cfg: PlotConfig) -> str fails { StatsError }` | [diag_qq.svg](./examples/output/diag_qq.svg) |
 
 | Histogram + KDE | Boxplot | Q-Q Plot |
@@ -61,6 +76,8 @@ pub struct PlotConfig {
 | `svg_arima_forecast_xy` | `plot(forecast(Arima(...)))` (custom X axis) | `svg_arima_forecast_xy(x_history: [f64], history: [f64], x_forecast: [f64], fc: ArimaForecast, cfg: PlotConfig) -> str fails { StatsError }` | — |
 | `svg_garch_forecast` | `plot(ugarchforecast(...))` | `svg_garch_forecast(history: [f64], fc: GarchForecast, cfg: PlotConfig) -> str fails { StatsError }` | — |
 | `svg_garch_volatility` | `plot(sigma(...))` | `svg_garch_volatility(history_vol: [f64], fc: GarchForecast, cfg: PlotConfig) -> str fails { StatsError }` | [ts_garch_volatility.svg](./examples/output/ts_garch_volatility.svg) |
+| `svg_irf` | `plot(irf(...))` | `svg_irf(irf_res: IrfResult, impulse_idx: u64, response_idx: u64, var_names: [str], cfg: PlotConfig) -> str fails { StatsError }` | — |
+| `svg_fevd` | `plot(fevd(...))` | `svg_fevd(fevd_res: FevdResult, target_idx: u64, var_names: [str], cfg: PlotConfig) -> str fails { StatsError }` | — |
 
 | Correlogram (ACF/PACF) | STL Decomposition |
 |---|---|
@@ -80,6 +97,7 @@ pub struct PlotConfig {
 | `svg_residuals_fitted` | `plot(lm, which=1)` | `svg_residuals_fitted(fitted: [f64], residuals: [f64], cfg: PlotConfig) -> str fails { StatsError }` | [reg_residuals.svg](./examples/output/reg_residuals.svg) |
 | `svg_lm_diagnostics` | `par(mfrow=c(2,2)); plot(lm)` | `svg_lm_diagnostics(x: Matrix, model: OlsResult, cfg: PlotConfig) -> str fails { StatsError }` | — |
 | `svg_coef_plot` | `coefplot()` / forest plot | `svg_coef_plot(labels: [str], estimates: [f64], ci_lower: [f64], ci_upper: [f64], cfg: PlotConfig) -> str fails { StatsError }` | — |
+| `svg_roc_curve` | `pROC::roc()` | `svg_roc_curve(y_true: [u64], y_score: [f64], cfg: PlotConfig) -> str fails { StatsError }` | — |
 
 | Scatter + OLS Fit | Residuals vs. Fitted |
 |---|---|

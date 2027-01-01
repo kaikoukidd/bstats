@@ -76,10 +76,33 @@ pub fn var_fit(
     }
     let n_obs = y.rows
     let k = y.cols
-    let m_cols = lags * k + (if include_const { 1 } else { 0 })
-    if n_obs <= lags + m_cols {
+    let lk = std.u64.checked_mul(lags, k) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "lags",
+            message: "var_fit: lags * k overflow",
+        }
+    }
+    let m_cols = std.u64.checked_add(lk, if include_const { 1 } else { 0 }) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "lags",
+            message: "var_fit: parameter count overflow",
+        }
+    }
+    let lm = std.u64.checked_add(lags, m_cols) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "lags",
+            message: "var_fit: minimum observations overflow",
+        }
+    }
+    let min_req = std.u64.checked_add(lm, 1) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "lags",
+            message: "var_fit: minimum observations overflow",
+        }
+    }
+    if n_obs < min_req {
         fail bstats.core.StatsError.InsufficientData {
-            min_required: lags + m_cols + 1,
+            min_required: min_req,
             got: n_obs,
             context: "var_fit",
         }
@@ -164,7 +187,7 @@ pub fn var_fit(
 
     let log_det_s = bstats.linalg.log_det_spd(sigma_mle)?
     let tf = n_eff.to_f64()
-    let n_params = (lags * k * k).to_f64()
+    let n_params = lags.to_f64() * k.to_f64() * k.to_f64()
     let aic = log_det_s + 2.0 * n_params / tf
     let bic = log_det_s + std.f64.ln(tf) * n_params / tf
     let hq = log_det_s + 2.0 * std.f64.ln(std.f64.ln(tf)) * n_params / tf
@@ -223,14 +246,61 @@ pub fn var_forecast(
     model: VarModel,
     h: u64,
 ) -> bstats.core.Matrix fails { bstats.core.StatsError } {
-    if h == 0 {
+    if h == 0 || h > 10000 {
         fail bstats.core.StatsError.OutOfRange {
             param: "h",
-            message: "forecast horizon h must be >= 1",
+            message: "forecast horizon h must be in [1, 10000]",
         }
     }
     let k = model.k
     let p = model.lags
+    if k == 0 || p == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "model",
+            message: "var_forecast: k and lags must be >= 1",
+        }
+    }
+    if model.a_mats.len() != p {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: p,
+            got: model.a_mats.len(),
+            context: "var_forecast: a_mats",
+        }
+    }
+    if model.intercept.len() != k {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: k,
+            got: model.intercept.len(),
+            context: "var_forecast: intercept",
+        }
+    }
+    if model.y_tail.rows < p || model.y_tail.cols != k {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: model.y_tail.rows,
+            cols_a: model.y_tail.cols,
+            rows_b: p,
+            cols_b: k,
+        }
+    }
+    bstats.core.check_finite(model.intercept, "var_forecast: intercept")?
+    bstats.core.check_matrix_finite(model.y_tail, "var_forecast: y_tail")?
+    for a_l in model.a_mats {
+        if a_l.rows != k || a_l.cols != k {
+            fail bstats.core.StatsError.DimensionMismatch {
+                rows_a: a_l.rows,
+                cols_a: a_l.cols,
+                rows_b: k,
+                cols_b: k,
+            }
+        }
+        bstats.core.check_matrix_finite(a_l, "var_forecast: a_mats")?
+    }
+    let _ = std.u64.checked_mul(h, k) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "h",
+            message: "var_forecast: output size overflow",
+        }
+    }
     let hist: Vec<Vec<f64>> = Vec.with_capacity(p + h)
     for r in 0..p {
         hist.push(model.y_tail.row(r)?)
@@ -263,8 +333,47 @@ pub fn irf(
     horizon: u64,
     orthogonalized: bool,
 ) -> IrfResult fails { bstats.core.StatsError } {
+    if horizon > 10000 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "horizon",
+            message: "irf horizon must be <= 10000",
+        }
+    }
     let k = model.k
     let p = model.lags
+    if k == 0 || p == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "model",
+            message: "irf: k and lags must be >= 1",
+        }
+    }
+    if model.a_mats.len() != p {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: p,
+            got: model.a_mats.len(),
+            context: "irf: a_mats",
+        }
+    }
+    for a_l in model.a_mats {
+        if a_l.rows != k || a_l.cols != k {
+            fail bstats.core.StatsError.DimensionMismatch {
+                rows_a: a_l.rows,
+                cols_a: a_l.cols,
+                rows_b: k,
+                cols_b: k,
+            }
+        }
+        bstats.core.check_matrix_finite(a_l, "irf: a_mats")?
+    }
+    if model.sigma.rows != k || model.sigma.cols != k {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: model.sigma.rows,
+            cols_a: model.sigma.cols,
+            rows_b: k,
+            cols_b: k,
+        }
+    }
+    bstats.core.check_matrix_finite(model.sigma, "irf: sigma")?
     let phi: Vec<bstats.core.Matrix> = Vec.with_capacity(horizon + 1)
     phi.push(bstats.core.Matrix.identity(k))
     for s in 1..=horizon {

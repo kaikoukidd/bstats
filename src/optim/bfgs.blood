@@ -1,11 +1,13 @@
 namespace bstats.optim
 
 pub fn grad_fd(x: [f64], eps: f64, f: [f64] -> f64) -> Vec<f64> {
+    assert std.f64.is_finite(eps) && eps > 0.0
     let n = x.len()
     let work: Vec<f64> = x.to_vec()
     let g: Vec<f64> = Vec.with_capacity(n)
     for i in 0..n {
         let xi = work[i]
+        assert std.f64.is_finite(xi)
         let h = eps * std.f64.max(1.0, std.f64.abs(xi))
         work[i] = xi + h
         let fp = f(work)
@@ -18,14 +20,17 @@ pub fn grad_fd(x: [f64], eps: f64, f: [f64] -> f64) -> Vec<f64> {
 }
 
 pub fn hessian_fd(x: [f64], eps: f64, f: [f64] -> f64) -> bstats.core.Matrix {
+    assert std.f64.is_finite(eps) && eps > 0.0
     let n = x.len()
+    let nn = bstats.core.mul_u64_or_abort(n, n)
     let work: Vec<f64> = x.to_vec()
     let f0 = f(work)
     let h_vec: Vec<f64> = Vec.with_capacity(n)
     for i in 0..n {
+        assert std.f64.is_finite(work[i])
         h_vec.push(eps * std.f64.max(1.0, std.f64.abs(work[i])))
     }
-    let data: Vec<f64> = Vec.filled(n * n, 0.0)
+    let data: Vec<f64> = Vec.filled(nn, 0.0)
     for i in 0..n {
         let xi = work[i]
         let hi = h_vec[i]
@@ -177,7 +182,8 @@ priv fn bfgs_core(
         }
     }
 
-    let h_inv: Vec<f64> = Vec.filled(n * n, 0.0)
+    let nn = bstats.core.checked_mul_u64(n, n, "bfgs: dimension overflow")?
+    let h_inv: Vec<f64> = Vec.filled(nn, 0.0)
     for i in 0..n {
         h_inv[i * n + i] = 1.0
     }

@@ -55,10 +55,10 @@ pub fn ses(
     bstats.core.check_non_empty(x, "ses")?
     bstats.core.check_finite(x, "ses")?
     bstats.core.check_min_len(x, 2, "ses")?
-    if h == 0 {
+    if h == 0 || h > 10000 {
         fail bstats.core.StatsError.OutOfRange {
             param: "h",
-            message: "forecast horizon h must be >= 1",
+            message: "forecast horizon h must be in [1, 10000]",
         }
     }
     if alpha is .Some(a) {
@@ -273,10 +273,10 @@ pub fn holt(
     bstats.core.check_non_empty(x, "holt")?
     bstats.core.check_finite(x, "holt")?
     bstats.core.check_min_len(x, 3, "holt")?
-    if h == 0 {
+    if h == 0 || h > 10000 {
         fail bstats.core.StatsError.OutOfRange {
             param: "h",
-            message: "forecast horizon h must be >= 1",
+            message: "forecast horizon h must be in [1, 10000]",
         }
     }
     if alpha is .Some(a) {
@@ -611,22 +611,28 @@ pub fn holt_winters(
 ) -> SmoothingForecast fails { bstats.core.StatsError } {
     bstats.core.check_non_empty(x, "holt_winters")?
     bstats.core.check_finite(x, "holt_winters")?
+    if h == 0 || h > 10000 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "h",
+            message: "forecast horizon h must be in [1, 10000]",
+        }
+    }
     if period < 2 {
         fail bstats.core.StatsError.OutOfRange {
             param: "period",
             message: "period must be >= 2",
         }
     }
-    if h == 0 {
-        fail bstats.core.StatsError.OutOfRange {
-            param: "h",
-            message: "forecast horizon h must be >= 1",
+    let n = x.len()
+    let min_n = std.u64.checked_mul(2, period) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "period",
+            message: "holt_winters: 2 * period overflow",
         }
     }
-    let n = x.len()
-    if n < 2 * period {
+    if n < min_n {
         fail bstats.core.StatsError.InsufficientData {
-            min_required: 2 * period,
+            min_required: min_n,
             got: n,
             context: "holt_winters requires at least 2 periods",
         }
@@ -826,8 +832,23 @@ pub fn holt_winters(
     let lower_95: Vec<f64> = Vec.with_capacity(h)
     let upper_95: Vec<f64> = Vec.with_capacity(h)
 
+    let add_var_mult: f64 = 1.0
+    let inv_s: Vec<f64> = Vec.with_capacity(period)
+    for r in 0..period {
+        let sr = s_last[r]
+        inv_s.push(if std.f64.abs(sr) > 1e-12 { 1.0 / sr } else { 0.0 })
+    }
+    let t0: f64 = 0.0
+    let t1: f64 = 0.0
+    let t2: f64 = 0.0
+    let b0: Vec<f64> = Vec.filled(period, 0.0)
+    let b1: Vec<f64> = Vec.filled(period, 0.0)
+    let d_hw = best_a * best_b
+    let g_imp = best_g * (1.0 - best_a)
+
     for k in 1..=h {
-        let s_idx = (k - 1) % period
+        let u = k - 1
+        let s_idx = u % period
         let seas = s_last[s_idx]
         let lvl_tr = l_last + k.to_f64() * b_last
         let fc_k = match kind {
@@ -835,33 +856,28 @@ pub fn holt_winters(
             .Multiplicative => lvl_tr * seas,
         }
 
-        let var_mult: f64 = 0.0
-        match kind {
+        let var_mult: f64 = match kind {
             .Additive => {
-                var_mult = 1.0
-                for j in 1..k {
-                    let psi_j = best_a * (1.0 + j.to_f64() * best_b) +
-                        if (j % period) == 0 { best_g * (1.0 - best_a) } else { 0.0 }
-                    var_mult += psi_j * psi_j
-                }
+                let vm = add_var_mult
+                let psi_k = best_a * (1.0 + k.to_f64() * best_b) +
+                    if (k % period) == 0 { g_imp } else { 0.0 }
+                add_var_mult += psi_k * psi_k
+                vm
             }
             .Multiplicative => {
-                for j in 0..k {
-                    let psi_j = if j == 0 {
-                        1.0
-                    } else {
-                        best_a * (1.0 + j.to_f64() * best_b) +
-                            if (j % period) == 0 { best_g * (1.0 - best_a) } else { 0.0 }
-                    }
-                    let back_idx = (s_idx + period - (j % period)) % period
-                    let ratio = if std.f64.abs(s_last[back_idx]) > 1e-12 {
-                        seas / s_last[back_idx]
-                    } else {
-                        1.0
-                    }
-                    let term = psi_j * ratio
-                    var_mult += term * term
-                }
+                let uf = u.to_f64()
+                let c_hw = best_a + d_hw * uf
+                let sum_all = c_hw * c_hw * t0 - 2.0 * c_hw * d_hw * t1 + d_hw * d_hw * t2 +
+                    (2.0 * c_hw * g_imp + g_imp * g_imp) * b0[s_idx] - 2.0 * d_hw * g_imp * b1[s_idx]
+                let sum_safe = if sum_all > 0.0 { sum_all } else { 0.0 }
+                let vm = 1.0 + seas * seas * sum_safe
+                let wt = inv_s[s_idx] * inv_s[s_idx]
+                t0 += wt
+                t1 += uf * wt
+                t2 += uf * uf * wt
+                b0[s_idx] += wt
+                b1[s_idx] += uf * wt
+                vm
             }
         }
         let se_k = sigma * std.f64.sqrt(var_mult)

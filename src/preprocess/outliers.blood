@@ -14,29 +14,49 @@ priv fn pp_all_equal(xs: [f64]) -> bool {
 }
 
 priv fn pp_mean(xs: [f64]) -> f64 {
+    let scale: f64 = 0.0
+    for x in xs {
+        let ax = std.f64.abs(x)
+        if ax > scale {
+            scale = ax
+        }
+    }
+    if scale == 0.0 {
+        return 0.0
+    }
     let nf = xs.len().to_f64()
     let sum: f64 = 0.0
     for x in xs {
-        sum += x
+        sum += x / scale
     }
-    let m0 = sum / nf
+    let m_scaled = sum / nf
     let corr: f64 = 0.0
     for x in xs {
-        corr += x - m0
+        corr += (x / scale) - m_scaled
     }
-    m0 + corr / nf
+    scale * (m_scaled + corr / nf)
 }
 
 priv fn pp_sum_sq_dev(xs: [f64], m: f64) -> f64 {
+    let scale: f64 = 0.0
+    for x in xs {
+        let ad = std.f64.abs(0.5 * x - 0.5 * m)
+        if ad > scale {
+            scale = ad
+        }
+    }
+    if scale == 0.0 {
+        return 0.0
+    }
     let s2: f64 = 0.0
     let s1: f64 = 0.0
     for x in xs {
-        let d = x - m
+        let d = (0.5 * x - 0.5 * m) / scale
         s2 += d * d
         s1 += d
     }
     let ss = s2 - (s1 * s1) / xs.len().to_f64()
-    if ss < 0.0 { 0.0 } else { ss }
+    if ss <= 0.0 { 0.0 } else { 4.0 * scale * scale * ss }
 }
 
 priv fn pp_median_sorted(sorted: [f64]) -> f64 {
@@ -118,15 +138,32 @@ pub fn outliers_zscore(xs: [f64], threshold: f64) -> Vec<bool> fails { bstats.co
         fail bstats.core.StatsError.ZeroVariance { context: "outliers_zscore" }
     }
     let m = pp_mean(xs)
-    let ss = pp_sum_sq_dev(xs, m)
-    let sd_val = std.f64.sqrt(ss / (xs.len() - 1).to_f64())
-    if sd_val <= 0.0 {
+    let scale: f64 = 0.0
+    for x in xs {
+        let ad = std.f64.abs(0.5 * x - 0.5 * m)
+        if ad > scale {
+            scale = ad
+        }
+    }
+    if scale <= 0.0 {
         fail bstats.core.StatsError.ZeroVariance { context: "outliers_zscore" }
     }
+    let s2: f64 = 0.0
+    let s1: f64 = 0.0
+    for x in xs {
+        let d = (0.5 * x - 0.5 * m) / scale
+        s2 += d * d
+        s1 += d
+    }
+    let ss = s2 - (s1 * s1) / xs.len().to_f64()
+    if ss <= 0.0 {
+        fail bstats.core.StatsError.ZeroVariance { context: "outliers_zscore" }
+    }
+    let sd_scaled = scale * std.f64.sqrt(ss / (xs.len() - 1).to_f64())
 
     let mask: Vec<bool> = Vec.with_capacity(xs.len())
     for x in xs {
-        let z = std.f64.abs((x - m) / sd_val)
+        let z = std.f64.abs((0.5 * x - 0.5 * m) / sd_scaled)
         mask.push(z > threshold)
     }
     mask
@@ -173,6 +210,7 @@ pub fn filter_by_mask(xs: [f64], mask_remove: [bool]) -> Vec<f64> fails { bstats
             context: "filter_by_mask",
         }
     }
+    bstats.core.check_finite(xs, "filter_by_mask")?
     let out: Vec<f64> = Vec.new()
     for i in 0..xs.len() {
         if !mask_remove[i] {

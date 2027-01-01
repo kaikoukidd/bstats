@@ -25,11 +25,15 @@ pub fn sample_indices(
     if n == 0 {
         fail bstats.core.StatsError.EmptyInput { context: "sample_indices" }
     }
-    if !replace && k > n {
-        fail bstats.core.StatsError.OutOfRange {
-            param: "k",
-            message: "sample size k cannot exceed n when replace is false",
+    bstats.core.check_sample_count(k, "k")?
+    if !replace {
+        if k > n {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "k",
+                message: "sample size k cannot exceed n when replace is false",
+            }
         }
+        bstats.core.check_sample_count(n, "n")?
     }
     if k == 0 {
         return []
@@ -125,7 +129,14 @@ pub fn stratified_sample_indices(
             continue(j + 1)
         }
         let group_len = end - start
-        let k_raw = std.f64.round(frac * group_len.to_f64()).to_u64()
+        let k_raw_f = std.f64.round(frac * group_len.to_f64())
+        if !std.f64.is_finite(k_raw_f) || k_raw_f < 0.0 || k_raw_f > (bstats.core.MAX_SAMPLE_ALLOC).to_f64() {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "frac",
+                message: "stratified sample size exceeds maximum allowed allocation",
+            }
+        }
+        let k_raw = k_raw_f.to_u64()
         let k_s = if !replace && k_raw > group_len { group_len } else { k_raw }
         let sub = sample_indices(group_len, k_s, replace, mut rng)?
         for si in sub {
@@ -151,6 +162,7 @@ pub fn bootstrap(
             message: "n_boot must be >= 2",
         }
     }
+    bstats.core.check_sample_count(n_boot, "n_boot")?
     if !std.f64.is_finite(conf_level) || conf_level <= 0.0 || conf_level >= 1.0 {
         fail bstats.core.StatsError.OutOfRange {
             param: "conf_level",

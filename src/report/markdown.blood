@@ -66,9 +66,46 @@ priv fn md_fmt_pval(p: f64) -> str {
     }
 }
 
-priv fn md_escape_cell(s: str) -> str {
-    let out = s.replace("|", "\\|")
+priv fn md_escape_html(s: str) -> str {
+    let out = s.replace("&", "&amp;")
+    out = out.replace("<", "&lt;")
+    out.replace(">", "&gt;")
+}
+
+priv fn md_escape_text(s: str) -> str {
+    let out = md_escape_html(s)
+    out = out.replace("`", "\\`")
+    out = out.replace("[", "\\[")
+    out = out.replace("]", "\\]")
+    out = out.replace("\r", " ")
     out.replace("\n", " ")
+}
+
+priv fn md_escape_cell(s: str) -> str {
+    let out = md_escape_text(s)
+    out.replace("|", "\\|")
+}
+
+priv fn sanitize_svg_dir_rel(svg_dir_rel: str) -> str {
+    let t = svg_dir_rel.trim()
+    if t.is_empty() {
+        return "."
+    }
+    let bs = std.bytes.of_str(t)
+    if bs[0] == 47 || bs[0] == 92 {
+        return "."
+    }
+    for i in 0..bs.len() {
+        let b = bs[i]
+        // Reject ':', '<', '>', '"', '\'', '(', ')', '\n', '\r', '\0', whitespace
+        if b == 58 || b == 60 || b == 62 || b == 34 || b == 39 || b == 40 || b == 41 || b == 10 || b == 13 || b == 0 || b == 32 || b == 9 {
+            return "."
+        }
+    }
+    if t == ".." || t.contains("../") || t.contains("..\\") || t.ends_with("/..") || t.ends_with("\\..") {
+        return "."
+    }
+    t.clone()
 }
 
 priv fn push_matrix_table(mut sb: std.text.Builder, cols: [str], m: bstats.core.Matrix) {
@@ -97,17 +134,17 @@ priv fn push_matrix_table(mut sb: std.text.Builder, cols: [str], m: bstats.core.
 }
 
 pub fn render_markdown(report: AutoEdaReport, svg_dir_rel: str) -> str {
-    let dir = if svg_dir_rel.is_empty() { "." } else { svg_dir_rel }
+    let dir = sanitize_svg_dir_rel(svg_dir_rel)
     let sb = std.text.Builder.new()
 
     sb.push_str("# Informe Automático de Análisis Estadístico — ")
-    sb.push_str(report.dataset_name)
+    sb.push_str(md_escape_text(report.dataset_name))
     sb.push_str("\n\n")
     sb.push_str("> Generado automáticamente por **Blood_Stats** (`bstats.report`).\n\n")
 
     // 1. Resumen Ejecutivo
     sb.push_str("## 1. Resumen Ejecutivo\n\n")
-    sb.push_str(report.executive_summary)
+    sb.push_str(md_escape_html(report.executive_summary))
     sb.push_str("\n\n")
 
     // 2. Auditoría y Limpieza
@@ -220,7 +257,7 @@ pub fn render_markdown(report: AutoEdaReport, svg_dir_rel: str) -> str {
                     sb.push_str(" | ")
                     sb.push_str(md_fmt_pval(pair.spearman_p))
                     sb.push_str(" | ")
-                    sb.push_str(pair.strength)
+                    sb.push_str(md_escape_cell(pair.strength))
                     sb.push_str(" |\n")
                 }
                 sb.push_str("\n")
@@ -235,7 +272,7 @@ pub fn render_markdown(report: AutoEdaReport, svg_dir_rel: str) -> str {
     let ts = report.timeseries
     sb.push_str("## 5. Series Temporales y Desestacionalización\n\n")
     sb.push_str("- **Serie objetivo:** `")
-    sb.push_str(ts.target_name)
+    sb.push_str(md_escape_text(ts.target_name))
     sb.push_str("`\n")
     sb.push_str("- **Periodo estacional detectado/configurado:** ")
     match ts.period {
@@ -244,7 +281,7 @@ pub fn render_markdown(report: AutoEdaReport, svg_dir_rel: str) -> str {
     }
     sb.push_str("\n")
     sb.push_str("- **Diagnóstico de estacionariedad:** ")
-    sb.push_str(ts.stationarity_summary)
+    sb.push_str(md_escape_text(ts.stationarity_summary))
     sb.push_str("\n\n")
 
     sb.push_str("| Prueba | Estadístico | p-valor |\n")
@@ -291,10 +328,10 @@ pub fn render_markdown(report: AutoEdaReport, svg_dir_rel: str) -> str {
     let fc = report.forecast
     sb.push_str("## 6. Auto-Selección de Modelo y Pronóstico\n\n")
     sb.push_str("- **Modelo seleccionado:** `")
-    sb.push_str(fc.selected_model)
+    sb.push_str(md_escape_text(fc.selected_model))
     sb.push_str("`\n")
     sb.push_str("- **Criterio de selección:** ")
-    sb.push_str(fc.criterion_name)
+    sb.push_str(md_escape_text(fc.criterion_name))
     sb.push_str("\n")
     sb.push_str("- **Horizonte:** ")
     sb.push_u64(fc.horizon)

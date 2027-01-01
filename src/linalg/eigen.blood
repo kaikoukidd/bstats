@@ -45,7 +45,8 @@ pub fn eigen_sym(a: bstats.core.Matrix) -> EigenSymResult fails { bstats.core.St
         }
     }
 
-    let w: Vec<f64> = Vec.filled(n * n, 0.0)
+    let nn = bstats.core.checked_mul_u64(n, n, "eigen_sym: dimension overflow")?
+    let w: Vec<f64> = Vec.filled(nn, 0.0)
     for i in 0..n {
         w[i * n + i] = a.data[i * n + i]
         for j in (i + 1)..n {
@@ -54,7 +55,7 @@ pub fn eigen_sym(a: bstats.core.Matrix) -> EigenSymResult fails { bstats.core.St
             w[j * n + i] = avg
         }
     }
-    let v: Vec<f64> = Vec.filled(n * n, 0.0)
+    let v: Vec<f64> = Vec.filled(nn, 0.0)
     for i in 0..n {
         v[i * n + i] = 1.0
     }
@@ -62,9 +63,10 @@ pub fn eigen_sym(a: bstats.core.Matrix) -> EigenSymResult fails { bstats.core.St
     let max_sweeps: u64 = 100
     let tol = 1e-15 * scale
     let rot_count: u64 = 0
-    let max_rot = 100 * n * n
+    let max_rot = bstats.core.checked_mul_u64(100, nn, "eigen_sym: max_rot overflow")?
 
     if scale > 0.0 {
+        let converged = false
         for sweep in 0..max_sweeps {
             let off_ssq: f64 = 0.0
             for p in 0..n {
@@ -74,6 +76,7 @@ pub fn eigen_sym(a: bstats.core.Matrix) -> EigenSymResult fails { bstats.core.St
                 }
             }
             if std.f64.sqrt(off_ssq) <= tol {
+                converged = true
                 break
             }
             let thresh = if sweep < 4 { 0.2 * std.f64.sqrt(off_ssq) / (n * n).to_f64() } else { 0.0 }
@@ -123,6 +126,21 @@ pub fn eigen_sym(a: bstats.core.Matrix) -> EigenSymResult fails { bstats.core.St
                         }
                         rot_count += 1
                     }
+                }
+            }
+        }
+        if !converged {
+            let off_ssq: f64 = 0.0
+            for p in 0..n {
+                for q in (p + 1)..n {
+                    let wpq = w[p * n + q]
+                    off_ssq += 2.0 * wpq * wpq
+                }
+            }
+            if std.f64.sqrt(off_ssq) > tol {
+                fail bstats.core.StatsError.ConvergenceFailed {
+                    method: "eigen_sym",
+                    iterations: max_sweeps,
                 }
             }
         }

@@ -223,3 +223,33 @@ test "QA distributions: all 34 continuous and 8 discrete functions + tails & err
     match try { bstats.distributions.qpois(1.0, 1.0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
     match try { bstats.distributions.rpois(1, std.f64.NAN, mut rng)? } { .Err(.NonFinite { .. }) => {}, _ => assert false }
 }
+
+test "qa security fixes descriptive and distributions" {
+    // Overflow-safe descriptive stats
+    let big_xs = [1e200f64, -1e200, 0.0]
+    let m = bstats.descriptive.mean(big_xs)?
+    assert bstats.core.is_finite(m)
+    let sk = bstats.descriptive.skewness(big_xs)?
+    assert bstats.core.is_finite(sk)
+    let ku = bstats.descriptive.kurtosis(big_xs)?
+    assert bstats.core.is_finite(ku)
+
+    // Poisson u64::MAX cdf must not overflow q + 1
+    let p_max = bstats.distributions.ppois(18446744073709551615, 1.0)?
+    assert close(p_max, 1.0, 1e-12)
+
+    // Uniform huge span must not produce NaN/Inf
+    let pu = bstats.distributions.punif(0.0, -1e308, 1e308)?
+    assert close(pu, 0.5, 1e-12)
+    let qu = bstats.distributions.qunif(0.5, -1e308, 1e308)?
+    assert close(qu, 0.0, 1e-12)
+    let du = bstats.distributions.dunif(0.0, -1e308, 1e308)?
+    assert bstats.core.is_finite(du) && du > 0.0
+
+    // Bounded sample counts and huge lambda
+    let rng = bstats.core.Rng.from_seed(42)
+    match try { bstats.distributions.rnorm(100000000, 0.0, 1.0, mut rng)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.distributions.rpois(100000000, 1.0, mut rng)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.distributions.rpois(5, 1e20, mut rng)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.distributions.rbinom(100000000, 10, 0.5, mut rng)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+}

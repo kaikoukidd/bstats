@@ -112,6 +112,12 @@ pub fn parse_csv(
             message: "CSV content is empty",
         }
     }
+    if data_bytes.len() > 67_108_864 {
+        fail ReportError.DataFormat {
+            source: "csv",
+            message: "CSV content exceeds 64 MiB limit",
+        }
+    }
 
     let csv_opts = csv.Options {
         delimiter: opts.delimiter,
@@ -181,6 +187,12 @@ pub fn parse_csv(
                         fail ReportError.DataFormat {
                             source: "csv",
                             message: "inconsistent column count in CSV row",
+                        }
+                    }
+                    if n_rows >= 1_000_000 || (n_rows + 1) * n_cols > 10_000_000 {
+                        fail ReportError.DataFormat {
+                            source: "csv",
+                            message: "CSV exceeds maximum allowed row/cell limit",
                         }
                     }
                     for c in 0..n_cols {
@@ -316,11 +328,52 @@ pub fn load_sqlite_from_db(
     select_numeric_columns("sqlite", dataset_name, col_names, col_data, is_numeric, has_value, n_rows)?
 }
 
+priv fn to_ascii_upper_byte(b: u8) -> u8 {
+    if b >= 97 && b <= 122 { b - 32 } else { b }
+}
+
+priv fn starts_with_ci(s: str, prefix_upper: str) -> bool {
+    let sb = std.bytes.of_str(s)
+    let pb = std.bytes.of_str(prefix_upper)
+    if sb.len() < pb.len() {
+        return false
+    }
+    for i in 0..pb.len() {
+        if to_ascii_upper_byte(sb[i]) != pb[i] {
+            return false
+        }
+    }
+    if sb.len() > pb.len() {
+        let next = sb[pb.len()]
+        // Must be followed by whitespace or '('
+        return next == 32 || next == 9 || next == 10 || next == 13 || next == 40
+    }
+    true
+}
+
+priv fn validate_readonly_sql(query: str) fails { ReportError } {
+    let q = query.trim()
+    if q.is_empty() {
+        fail ReportError.DataFormat {
+            source: "sqlite",
+            message: "SQL query is empty",
+        }
+    }
+    if !starts_with_ci(q, "SELECT") && !starts_with_ci(q, "WITH") {
+        fail ReportError.DataFormat {
+            source: "sqlite",
+            message: "load_sqlite_query only permits read-only SELECT/WITH queries",
+        }
+    }
+}
+
+/// Open a SQLite database in read-only mode (`bsqlite.Database.open`) and execute a read-only query.
 pub fn load_sqlite_query(
     db_path: str,
     query: str,
     dataset_name: str,
 ) -> TabularDataset needs { std.sys.Fs } fails { ReportError } {
+    validate_readonly_sql(query)?
     let db = bsqlite.Database.open(db_path) catch {
         err => fail ReportError.DataFormat {
             source: "sqlite",

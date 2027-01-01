@@ -302,3 +302,113 @@ test "svg_scree_plot renders bars and cumulative polyline, handles single PC, an
     let e_empty = try { bstats.viz.svg_scree_plot(empty_r, cfg)? }
     match move e_empty { .Ok(_) => assert false, .Err(e) => match e { .EmptyInput { context: _ } => {}, _ => assert false } }
 }
+
+
+test "PlotConfig themes, palettes, custom colors, subtitle, and legend options" {
+    let g1: Vec<f64> = [1.0, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0]
+    let g2: Vec<f64> = [2.0, 3.0, 4.0, 4.5, 5.0, 6.0, 7.0]
+    let cfg_dark = bstats.viz.PlotConfig {
+        width: 820.0,
+        height: 500.0,
+        title: "Dark Theme ECDF",
+        subtitle: "Okabe-Ito + OutsideRight Legend",
+        x_label: "Value",
+        y_label: "F(x)",
+        show_grid: true,
+        show_legend: true,
+        legend_pos: .OutsideRight,
+        legend_title: "Groups",
+        theme: .Dark,
+        palette: .OkabeIto,
+        line_width: 2.5,
+    }
+    let svg_dark = bstats.viz.svg_ecdf([g1.clone(), g2.clone()], ["Control", "Treatment"], cfg_dark)?
+    assert_valid_svg(svg_dark)
+    assert svg_dark.contains("#0f172a")
+    assert svg_dark.contains("#0072B2")
+    assert svg_dark.contains("#D55E00")
+    assert svg_dark.contains("Okabe-Ito + OutsideRight Legend")
+    assert svg_dark.contains("Groups")
+
+    let cfg_custom = bstats.viz.PlotConfig {
+        title: "Custom Colors",
+        theme: .Minimal,
+        colors: ["#ff00aa", "#00bb88"],
+        legend_pos: .BottomLeft,
+        point_radius: 4.5,
+        fill_alpha: 0.35,
+    }
+    let svg_v = bstats.viz.svg_violin_plot([g1, g2], ["A", "B"], cfg_custom)?
+    assert_valid_svg(svg_v)
+    assert svg_v.contains("#ff00aa")
+    assert svg_v.contains("#00bb88")
+    assert svg_v.contains("class=\"violin-group\"")
+
+    // Invalid line_width and fill_alpha
+    let bad_lw = bstats.viz.PlotConfig { line_width: 0.0 }
+    let e_lw = try { bstats.viz.svg_scree_plot([0.6, 0.4], bad_lw)? }
+    match move e_lw { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
+
+    let bad_fa = bstats.viz.PlotConfig { fill_alpha: 1.5 }
+    let e_fa = try { bstats.viz.svg_scree_plot([0.6, 0.4], bad_fa)? }
+    match move e_fa { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
+}
+
+test "svg_roc_curve, svg_irf, and svg_fevd produce valid SVGs and handle errors" {
+    let cfg = bstats.viz.PlotConfig {
+        width: 760.0,
+        height: 460.0,
+        title: "Model Diagnostics",
+        x_label: "X",
+        y_label: "Y",
+        show_grid: true,
+        show_legend: true,
+    }
+
+    let y_true: [u64; 8] = [1, 1, 0, 1, 0, 0, 1, 0]
+    let y_score: [f64; 8] = [0.95, 0.85, 0.70, 0.65, 0.40, 0.30, 0.25, 0.10]
+    let roc_svg = bstats.viz.svg_roc_curve(y_true, y_score, cfg)?
+    assert_valid_svg(roc_svg)
+    assert roc_svg.contains("class=\"roc-curve\"")
+    assert roc_svg.contains("class=\"roc-baseline\"")
+    assert roc_svg.contains("ROC (AUC =")
+
+    // Error: degenerate y_true (all 1s)
+    let all_ones: [u64; 4] = [1, 1, 1, 1]
+    let scores4: [f64; 4] = [0.9, 0.7, 0.4, 0.1]
+    let e_deg = try { bstats.viz.svg_roc_curve(all_ones, scores4, cfg)? }
+    match move e_deg { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
+
+    // VAR -> IRF & FEVD SVGs
+    let rng = bstats.core.Rng.from_seed(77)
+    let t_obs: u64 = 40
+    let mat = bstats.core.Matrix.zeros(t_obs, 2)
+    let x0: f64 = 0.0
+    let x1: f64 = 0.0
+    for t in 0..t_obs {
+        let e0 = bstats.distributions.rnorm(1, 0.0, 0.5, mut rng)?[0]
+        let e1 = bstats.distributions.rnorm(1, 0.0, 0.5, mut rng)?[0]
+        x0 = 0.5 * x0 + 0.1 * x1 + e0
+        x1 = 0.2 * x0 + 0.4 * x1 + e1
+        mat.set(t, 0, x0)
+        mat.set(t, 1, x1)
+    }
+    let var_m = bstats.timeseries.var_fit(mat, 1, true)?
+    let irf_r = bstats.timeseries.irf(var_m, 8, true)?
+    let fevd_r = bstats.timeseries.fevd(var_m, 8)?
+
+    let irf_svg = bstats.viz.svg_irf(irf_r, 0, 1, ["GDP", "CPI"], cfg)?
+    assert_valid_svg(irf_svg)
+    assert irf_svg.contains("class=\"irf-line\"")
+    assert irf_svg.contains("GDP -&gt; CPI")
+
+    let fevd_svg = bstats.viz.svg_fevd(fevd_r, 0, ["GDP", "CPI"], cfg)?
+    assert_valid_svg(fevd_svg)
+    assert fevd_svg.contains("class=\"fevd-bars\"")
+    assert fevd_svg.contains("GDP")
+    assert fevd_svg.contains("CPI")
+
+    // Error: impulse_idx out of range
+    let e_irf = try { bstats.viz.svg_irf(irf_r, 5, 0, ["GDP", "CPI"], cfg)? }
+    match move e_irf { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
+}

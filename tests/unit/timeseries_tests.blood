@@ -504,3 +504,79 @@ test "box_pierce matches R stats::Box.test(type = Box-Pierce) and validates args
     let bad_fit = try { bstats.timeseries.box_pierce(resid, 2, 2)? }
     match move bad_fit { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
 }
+
+test "security hardening: timeseries overflows, caps, and model invariants" {
+    let u64_max: u64 = 18446744073709551615
+    let xs: [f64; 24] = [
+        1.0, 2.1, 1.8, 3.2, 2.5, 3.7, 3.1, 4.4, 3.9, 5.0, 4.6, 5.8,
+        5.2, 6.3, 5.9, 7.1, 6.5, 7.8, 7.2, 8.4, 7.9, 9.1, 8.5, 9.7
+    ]
+
+    // #1: auto_arima non-stepwise bounded by max_order even when max_p/max_q are huge
+    let cfg = bstats.timeseries.AutoArimaConfig {
+        max_p: 1000,
+        max_q: 1000,
+        max_d: 1,
+        max_sp: 0,
+        max_sq: 0,
+        max_sd: 0,
+        max_order: 2,
+        period: 1,
+        stepwise: false,
+        tol_profile: .Fast,
+    }
+    let aa = bstats.timeseries.auto_arima(xs, cfg)?
+    assert aa.order.p + aa.order.q <= 2
+
+    // #4: sarima_fit rejects u64 overflow in seasonal.p * period
+    let bad_sarima = try {
+        bstats.timeseries.sarima_fit(
+            xs,
+            bstats.timeseries.ArimaOrder { p: 1, d: 0, q: 0 },
+            bstats.timeseries.SeasonalOrder { p: u64_max / 2 + 1, d: 0, q: 0, period: 2 },
+            true,
+        )?
+    }
+    match move bad_sarima { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
+
+    // #5: garch_fit rejects u64::MAX p/q without overflow
+    let bad_garch = try { bstats.timeseries.garch_fit(xs, u64_max, 1, false)? }
+    match move bad_garch { .Ok(_) => assert false, .Err(e) => match e { .InsufficientData { min_required: _, got: _, context: _ } => {}, _ => assert false } }
+
+    // #6: var_fit & irf reject u64 overflow and oversized horizon
+    let y_var = bstats.core.Matrix.from_vec(12, 2, xs.to_vec())?
+    let bad_var = try { bstats.timeseries.var_fit(y_var, u64_max, true)? }
+    match move bad_var { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
+    let v_ok = bstats.timeseries.var_fit(y_var, 1, true)?
+    let bad_irf = try { bstats.timeseries.irf(v_ok, u64_max, false)? }
+    match move bad_irf { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
+
+    // #9: forecast horizon caps and model invariant checks
+    let lvls: [f64; 1] = [95.0]
+    let bad_af = try { bstats.timeseries.arima_forecast(aa, 10001, lvls)? }
+    match move bad_af { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
+    let bad_vf = try { bstats.timeseries.var_forecast(v_ok, 10001)? }
+    match move bad_vf { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
+    let bad_ses = try { bstats.timeseries.ses(xs, 10001, .None)? }
+    match move bad_ses { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
+    let bad_holt = try { bstats.timeseries.holt(xs, 10001, false, .None, .None)? }
+    match move bad_holt { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
+    let hw_ok = bstats.timeseries.holt_winters(xs, 4, 8, .Additive)?
+    assert hw_ok.mean.len() == 8
+    let bad_hw_h = try { bstats.timeseries.holt_winters(xs, 4, 10001, .Additive)? }
+    match move bad_hw_h { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
+
+    // #10: 2*period & s_window u64 overflow in decompose_classical, stl, holt_winters
+    let bad_dec = try { bstats.timeseries.decompose_classical(xs, u64_max, .Additive)? }
+    match move bad_dec { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
+    let bad_stl = try { bstats.timeseries.stl(xs, 4, u64_max, .None, false)? }
+    match move bad_stl { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
+    let bad_hw_p = try { bstats.timeseries.holt_winters(xs, u64_max, 2, .Additive)? }
+    match move bad_hw_p { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
+
+    // #11: adf_test_with and granger_test lag overflow
+    let bad_adf = try { bstats.timeseries.adf_test_with(xs, .Drift, .Some(u64_max))? }
+    match move bad_adf { .Ok(_) => assert false, .Err(e) => match e { .InsufficientData { min_required: _, got: _, context: _ } => {}, _ => assert false } }
+    let bad_granger = try { bstats.timeseries.granger_test(xs, xs, u64_max)? }
+    match move bad_granger { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
+}

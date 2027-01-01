@@ -294,7 +294,18 @@ pub fn granger_test(
         }
     }
     let n = x.len()
-    let min_req = 3 * order + 2
+    let ord3 = std.u64.checked_mul(3, order) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "order",
+            message: "granger_test: order overflow",
+        }
+    }
+    let min_req = std.u64.checked_add(ord3, 2) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "order",
+            message: "granger_test: order overflow",
+        }
+    }
     if n < min_req {
         fail bstats.core.StatsError.InsufficientData {
             min_required: min_req,

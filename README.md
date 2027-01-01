@@ -100,7 +100,7 @@ blood run blood_stats_examples.main
 | `bstats.regression` | `src/regression/{ols,logistic,regularized,econometrics,diagnostics,wls_gls_iv,glm_rlm}.blood` | OLS, WLS, GLS, polynomial, logistic, Poisson GLM, Huber `rlm`, Ridge, Lasso, 2SLS (`iv_2sls`), VIF, condition number, influence (`hatvalues`/`cooks_distance`/etc.), Wald/ANOVA, HC/HAC, PW/CO | None (pure) |
 | `bstats.multivariate` | `src/multivariate/{pca,kmeans}.blood` | SVD-based PCA, `pca_transform`, K-Means++ | None (pure) |
 | `bstats.resampling` | `src/resampling/resampling.blood` | Simple & stratified sampling, `bootstrap`, `kfold_splits`, `cross_validate` | None (pure) |
-| `bstats.viz` | `src/viz/{svg_core,svg_charts,svg_charts_extra,svg_lm_diagnostics}.blood` | 21 pure SVG chart families (incl. `svg_forecast_xy`, `svg_arima_forecast_xy`, `svg_lm_diagnostics`, `svg_scatter_matrix`, heatmap; axis bounds in `PlotConfig`); isolated `write_svg` | Pure except `write_svg` (`std.sys.Fs`) |
+| `bstats.viz` | `src/viz/{svg_core,svg_charts,svg_charts_extra,svg_charts_stat,svg_lm_diagnostics}.blood` | 26 pure SVG chart families (incl. `svg_violin_plot`, `svg_ecdf`, `svg_roc_curve`, `svg_irf`, `svg_fevd`, themes/palettes/legend positioning in `PlotConfig`); isolated `write_svg` | Pure except `write_svg` (`std.sys.Fs`) |
 | `bstats.report` | `src/report/{types,loaders,pipeline,markdown,export,regression_report}.blood` | **R7 Auto-EDA** & **R9 Auto-Regression**: `parse_csv`, CSV/SQLite loaders, `auto_eda`, `auto_regression_report`, `render_*`, `export_*` | Pure except disk/SQLite loaders & exporters (`std.sys.Fs`) |
 
 ## Available Functions & Validated Tolerances vs. R / Python
@@ -237,7 +237,7 @@ Any additional reference library or algorithm added to `tests/compare/` or docum
 ## Documentation
 
 - [API_REFERENCE.md](./API_REFERENCE.md) — full human API reference (types, signatures, errors, effects, and tolerances).
-- [VISUALIZATION.md](./VISUALIZATION.md) — catalog of all 21 SVG chart families with previews.
+- [VISUALIZATION.md](./VISUALIZATION.md) — catalog of all 26 SVG chart families with previews.
 - [DOCUMENTATION.md](./DOCUMENTATION.md) — complete technical usage guide (266 public functions, 53 types/constants).
 - [BENCHMARK.md](./BENCHMARK.md) — multi-language benchmark report (Blood vs C vs R vs Python).
 - [llms.txt](./llms.txt) — compact exact-signature index and recipes optimized for AI agents.

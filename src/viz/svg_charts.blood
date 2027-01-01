@@ -81,7 +81,7 @@ pub fn svg_histogram_kde(
 
     let sb = std.text.Builder.new()
     push_svg_header(mut sb, cfg)
-    push_xy_grid_and_axes(mut sb, b, x_scale, y_scale, cfg.show_grid, true)
+    push_xy_grid_and_axes_cfg(mut sb, cfg, b, x_scale, y_scale, true)
 
     sb.push_str("<g class=\"histogram\">\n")
     let y_base = map_y(0.0, y_scale.min, y_scale.max, b)
@@ -122,7 +122,7 @@ pub fn svg_histogram_kde(
             LegendEntry { label: "Histogram", color: "#3b82f6", kind: 0 },
             LegendEntry { label: "Gaussian KDE", color: "#dc2626", kind: 1 },
         ]
-        push_legend(mut sb, b, entries)
+        push_legend_cfg(mut sb, cfg, b, entries)
     }
     sb.push_str("</svg>\n")
     sb.finish()
@@ -167,7 +167,7 @@ pub fn svg_boxplot(
 
     let sb = std.text.Builder.new()
     push_svg_header(mut sb, cfg)
-    push_xy_grid_and_axes(mut sb, b, x_dummy, y_scale, cfg.show_grid, false)
+    push_xy_grid_and_axes_cfg(mut sb, cfg, b, x_dummy, y_scale, false)
 
     let slot_w = b.w / k.to_f64()
     let box_w = std.f64.min(64.0, slot_w * 0.52)
@@ -212,7 +212,7 @@ pub fn svg_boxplot(
         let py_med = map_y(med, y_scale.min, y_scale.max, b)
         let py_wlo = map_y(w_lo, y_scale.min, y_scale.max, b)
         let py_whi = map_y(w_hi, y_scale.min, y_scale.max, b)
-        let color = palette_color(i)
+        let color = resolve_color(cfg, i)
 
         // Whisker stems
         sb.push_str("<line x1=\"")
@@ -322,7 +322,7 @@ pub fn svg_boxplot(
             LegendEntry { label: "IQR (Q1-Q3)", color: "#2563eb", kind: 0 },
             LegendEntry { label: "Median", color: "#0f172a", kind: 1 },
         ]
-        push_legend(mut sb, b, entries)
+        push_legend_cfg(mut sb, cfg, b, entries)
     }
     sb.push_str("</svg>\n")
     sb.finish()
@@ -369,7 +369,7 @@ pub fn svg_qq_plot(
     let b = compute_plot_bounds(cfg)
     let sb = std.text.Builder.new()
     push_svg_header(mut sb, cfg)
-    push_xy_grid_and_axes(mut sb, b, x_scale, y_scale, cfg.show_grid, true)
+    push_xy_grid_and_axes_cfg(mut sb, cfg, b, x_scale, y_scale, true)
 
     sb.push_str("<line class=\"qq-line\" x1=\"")
     sb.push_str(fmt_coord(map_x(x_scale.min, x_scale.min, x_scale.max, b)))
@@ -397,7 +397,7 @@ pub fn svg_qq_plot(
             LegendEntry { label: "Sample Quantiles", color: "#2563eb", kind: 3 },
             LegendEntry { label: "Q1-Q3 Reference", color: "#dc2626", kind: 2 },
         ]
-        push_legend(mut sb, b, entries)
+        push_legend_cfg(mut sb, cfg, b, entries)
     }
     sb.push_str("</svg>\n")
     sb.finish()
@@ -517,7 +517,7 @@ pub fn svg_forecast_xy(
 
     let sb = std.text.Builder.new()
     push_svg_header(mut sb, cfg)
-    push_xy_grid_and_axes(mut sb, b, x_scale, y_scale, cfg.show_grid, true)
+    push_xy_grid_and_axes_cfg(mut sb, cfg, b, x_scale, y_scale, true)
 
     // Confidence bands drawn outer-to-inner (reverse order)
     if n_bands > 0 {
@@ -599,7 +599,7 @@ pub fn svg_forecast_xy(
                 kind: 0,
             })
         }
-        push_legend(mut sb, b, entries)
+        push_legend_cfg(mut sb, cfg, b, entries)
     }
     sb.push_str("</svg>\n")
     sb.finish()
@@ -718,7 +718,7 @@ pub fn svg_correlogram(
 
     let sb = std.text.Builder.new()
     push_svg_header(mut sb, cfg)
-    push_xy_grid_and_axes(mut sb, b, x_scale, y_scale, cfg.show_grid, true)
+    push_xy_grid_and_axes_cfg(mut sb, cfg, b, x_scale, y_scale, true)
 
     let x0_s = fmt_coord(b.x)
     let x1_s = fmt_coord(b.x + b.w)
@@ -785,7 +785,7 @@ pub fn svg_correlogram(
             LegendEntry { label: "Autocorrelation", color: "#0f172a", kind: 0 },
             LegendEntry { label: "95% CI", color: "#2563eb", kind: 2 },
         ]
-        push_legend(mut sb, b, entries)
+        push_legend_cfg(mut sb, cfg, b, entries)
     }
     sb.push_str("</svg>\n")
     sb.finish()
@@ -983,7 +983,7 @@ pub fn svg_scatter_regression(
     let b = compute_plot_bounds(cfg)
     let sb = std.text.Builder.new()
     push_svg_header(mut sb, cfg)
-    push_xy_grid_and_axes(mut sb, b, x_scale, y_scale, cfg.show_grid, true)
+    push_xy_grid_and_axes_cfg(mut sb, cfg, b, x_scale, y_scale, true)
 
     sb.push_str("<g class=\"scatter\">\n")
     for i in 0..n {
@@ -1011,7 +1011,7 @@ pub fn svg_scatter_regression(
             LegendEntry { label: "Observations", color: "#2563eb", kind: 3 },
             LegendEntry { label: "Fitted Line", color: "#dc2626", kind: 1 },
         ]
-        push_legend(mut sb, b, entries)
+        push_legend_cfg(mut sb, cfg, b, entries)
     }
     sb.push_str("</svg>\n")
     sb.finish()
@@ -1056,7 +1056,7 @@ pub fn svg_residuals_fitted(
 
     let sb = std.text.Builder.new()
     push_svg_header(mut sb, cfg)
-    push_xy_grid_and_axes(mut sb, b, x_scale, y_scale, cfg.show_grid, true)
+    push_xy_grid_and_axes_cfg(mut sb, cfg, b, x_scale, y_scale, true)
 
     if y_scale.min <= 0.0 && y_scale.max >= 0.0 {
         let py0 = fmt_coord(map_y(0.0, y_scale.min, y_scale.max, b))
@@ -1087,7 +1087,7 @@ pub fn svg_residuals_fitted(
             LegendEntry { label: "Residuals", color: "#2563eb", kind: 3 },
             LegendEntry { label: "y = 0", color: "#dc2626", kind: 2 },
         ]
-        push_legend(mut sb, b, entries)
+        push_legend_cfg(mut sb, cfg, b, entries)
     }
     sb.push_str("</svg>\n")
     sb.finish()
@@ -1169,11 +1169,11 @@ pub fn svg_cluster_2d(
 
     let sb = std.text.Builder.new()
     push_svg_header(mut sb, cfg)
-    push_xy_grid_and_axes(mut sb, b, x_scale, y_scale, cfg.show_grid, true)
+    push_xy_grid_and_axes_cfg(mut sb, cfg, b, x_scale, y_scale, true)
 
     sb.push_str("<g class=\"clusters\">\n")
     for i in 0..n {
-        let col = palette_color(labels[i])
+        let col = resolve_color(cfg, labels[i])
         sb.push_str("<circle cx=\"")
         sb.push_str(fmt_coord(map_x(xs[i], x_scale.min, x_scale.max, b)))
         sb.push_str("\" cy=\"")
@@ -1189,7 +1189,7 @@ pub fn svg_cluster_2d(
         for c in 0..nc {
             let cx = map_x(centroids_x[c], x_scale.min, x_scale.max, b)
             let cy = map_y(centroids_y[c], y_scale.min, y_scale.max, b)
-            let col = palette_color(c)
+            let col = resolve_color(cfg, c)
             sb.push_str("<polygon points=\"")
             sb.push_str(fmt_coord(cx))
             sb.push_str(",")
@@ -1222,7 +1222,7 @@ pub fn svg_cluster_2d(
             lb.push_u64(lbl)
             entries.push(LegendEntry {
                 label: lb.finish(),
-                color: palette_color(lbl),
+                color: resolve_color(cfg, lbl),
                 kind: 3,
             })
         }
@@ -1233,7 +1233,7 @@ pub fn svg_cluster_2d(
                 kind: 4,
             })
         }
-        push_legend(mut sb, b, entries)
+        push_legend_cfg(mut sb, cfg, b, entries)
     }
     sb.push_str("</svg>\n")
     sb.finish()
@@ -1523,6 +1523,12 @@ pub fn svg_scatter_matrix(
             context: "svg_scatter_matrix requires at least 2 columns",
         }
     }
+    if k > 12 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "columns",
+            message: "svg_scatter_matrix supports at most 12 dimensions",
+        }
+    }
     if labels.len() != k {
         fail bstats.core.StatsError.InvalidLength {
             expected: k,
@@ -1651,7 +1657,11 @@ pub fn svg_scatter_matrix(
 
                 let xs = columns[col]
                 let ys = columns[row]
-                for t in 0..n {
+                let n_panels = k * (k - 1)
+                let max_pts_per_panel = if 20_000 / n_panels < 50 { 50 } else { 20_000 / n_panels }
+                let m = if n <= max_pts_per_panel { n } else { max_pts_per_panel }
+                for idx_pt in 0..m {
+                    let t = if m == n { idx_pt } else { (idx_pt * (n - 1)) / (m - 1) }
                     let px = map_x(xs[t], mins[col], maxs[col], cb)
                     let py = map_y(ys[t], mins[row], maxs[row], cb)
                     sb.push_str("<circle cx=\"")
@@ -1728,7 +1738,7 @@ pub fn svg_line_series(
     let sb = std.text.Builder.new()
     push_svg_header(mut sb, cfg)
     push_svg_title_and_labels(mut sb, cfg, b)
-    push_xy_grid_and_axes(mut sb, b, x_scale, y_scale, cfg.show_grid, true)
+    push_xy_grid_and_axes_cfg(mut sb, cfg, b, x_scale, y_scale, true)
 
     let has_zero = y_scale.min < 0.0 && y_scale.max > 0.0
     if has_zero {
@@ -1775,7 +1785,7 @@ pub fn svg_line_series(
         if has_zero {
             entries.push(LegendEntry { label: "y = 0", color: "#94a3b8", kind: 2 })
         }
-        push_legend(mut sb, b, entries)
+        push_legend_cfg(mut sb, cfg, b, entries)
     }
 
     sb.push_str("</svg>\n")

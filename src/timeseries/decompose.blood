@@ -30,9 +30,15 @@ pub fn decompose_classical(
         }
     }
     let n = x.len()
-    if n < 2 * period {
+    let min_n = std.u64.checked_mul(2, period) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "period",
+            message: "decompose_classical: 2 * period overflow",
+        }
+    }
+    if n < min_n {
         fail bstats.core.StatsError.InsufficientData {
-            min_required: 2 * period,
+            min_required: min_n,
             got: n,
             context: "decompose_classical requires at least 2 periods",
         }
@@ -145,7 +151,11 @@ pub fn decompose_classical(
 }
 
 priv fn next_odd(v: u64) -> u64 {
-    if (v % 2) == 0 { v + 1 } else { v }
+    if (v % 2) == 0 {
+        if v == 18446744073709551615 { v } else { v + 1 }
+    } else {
+        v
+    }
 }
 
 priv fn stl_est(
@@ -461,17 +471,23 @@ pub fn stl(
         }
     }
     let n = x.len()
-    if n < 2 * period {
+    let min_n = std.u64.checked_mul(2, period) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "period",
+            message: "stl: 2 * period overflow",
+        }
+    }
+    if n < min_n {
         fail bstats.core.StatsError.InsufficientData {
-            min_required: 2 * period,
+            min_required: min_n,
             got: n,
             context: "stl requires at least 2 periods",
         }
     }
-    if s_window < 3 {
+    if s_window < 3 || s_window > 18446744073709551605 {
         fail bstats.core.StatsError.OutOfRange {
             param: "s_window",
-            message: "s_window must be >= 3",
+            message: "s_window must be >= 3 and within u64 bounds",
         }
     }
 
@@ -479,10 +495,10 @@ pub fn stl(
     let lw = next_odd(period)
     let tw = match t_window {
         .Some(w) => {
-            if w < 3 {
+            if w < 3 || w > 18446744073709551605 {
                 fail bstats.core.StatsError.OutOfRange {
                     param: "t_window",
-                    message: "t_window must be >= 3",
+                    message: "t_window must be >= 3 and within u64 bounds",
                 }
             }
             next_odd(w)

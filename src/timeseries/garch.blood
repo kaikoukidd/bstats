@@ -417,7 +417,25 @@ pub fn garch_fit(
         }
     }
     let n = x.len()
-    let min_req = p + q + 5
+    if p > n || q > n {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: n + 1,
+            got: n,
+            context: "garch_fit",
+        }
+    }
+    let pq = std.u64.checked_add(p, q) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "p/q",
+            message: "GARCH order overflow",
+        }
+    }
+    let min_req = std.u64.checked_add(pq, 5) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "p/q",
+            message: "GARCH order overflow",
+        }
+    }
     if n < min_req {
         fail bstats.core.StatsError.InsufficientData {
             min_required: min_req,
@@ -600,12 +618,39 @@ pub fn garch_forecast(
     model: GarchModel,
     h: u64,
 ) -> GarchForecast fails { bstats.core.StatsError } {
-    if h == 0 {
+    if h == 0 || h > 10000 {
         fail bstats.core.StatsError.OutOfRange {
             param: "h",
-            message: "forecast horizon h must be >= 1",
+            message: "forecast horizon h must be in [1, 10000]",
         }
     }
+    if model.alpha.len() != model.q {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: model.q,
+            got: model.alpha.len(),
+            context: "garch_forecast: alpha",
+        }
+    }
+    if model.beta.len() != model.p {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: model.p,
+            got: model.beta.len(),
+            context: "garch_forecast: beta",
+        }
+    }
+    if !std.f64.is_finite(model.mean) {
+        fail bstats.core.StatsError.NonFinite { context: "garch_forecast: mean" }
+    }
+    if !std.f64.is_finite(model.omega) || model.omega < 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "omega",
+            message: "GARCH omega must be finite and non-negative",
+        }
+    }
+    bstats.core.check_finite(model.alpha, "garch_forecast: alpha")?
+    bstats.core.check_finite(model.beta, "garch_forecast: beta")?
+    bstats.core.check_finite(model.residuals, "garch_forecast: residuals")?
+    bstats.core.check_finite(model.sigma_t, "garch_forecast: sigma_t")?
     let n = model.residuals.len()
     if n == 0 || model.sigma_t.len() != n {
         fail bstats.core.StatsError.InvalidLength {
@@ -652,8 +697,9 @@ pub fn garch_forecast(
             }
             v += model.beta[j - 1] * s2_lag
         }
-        let vol = std.f64.sqrt(v)
-        variance.push(v)
+        let v_safe = if v > 0.0 { v } else { 0.0 }
+        let vol = std.f64.sqrt(v_safe)
+        variance.push(v_safe)
         volatility.push(vol)
         lower_95.push(model.mean - z95 * vol)
         upper_95.push(model.mean + z95 * vol)

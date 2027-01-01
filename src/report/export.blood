@@ -1,9 +1,20 @@
 namespace bstats.report
 
+priv fn validate_output_dir(output_dir: str) fails { std.sys.IoError } {
+    let t = output_dir.trim()
+    if t.is_empty() || output_dir.contains("\0") {
+        fail std.sys.IoError { kind: .Denied, path: output_dir.clone() }
+    }
+    if t == ".." || t.starts_with("../") || t.starts_with("..\\") || t.ends_with("/..") || t.ends_with("\\..") || t.contains("/../") || t.contains("\\..\\") || t.contains("/..\\") || t.contains("\\../") {
+        fail std.sys.IoError { kind: .Denied, path: output_dir.clone() }
+    }
+}
+
 pub fn export_report(
     report: AutoEdaReport,
     output_dir: str,
 ) -> ExportedReport needs { std.sys.Fs } fails { std.sys.IoError } {
+    validate_output_dir(output_dir)?
     let charts_dir = "${output_dir}/charts"
     std.sys.Fs.make_dir_all(charts_dir)?
 

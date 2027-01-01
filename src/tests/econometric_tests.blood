@@ -266,9 +266,21 @@ pub fn arch_lm_test(residuals: [f64], lags: u64) -> TestResult fails { bstats.co
         }
     }
     let n = residuals.len()
-    if n <= 2 * lags + 2 {
+    let lags2 = std.u64.checked_mul(2, lags) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "lags",
+            message: "arch_lm_test: lags overflow",
+        }
+    }
+    let min_req = std.u64.checked_add(lags2, 3) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "lags",
+            message: "arch_lm_test: lags overflow",
+        }
+    }
+    if n < min_req {
         fail bstats.core.StatsError.InsufficientData {
-            min_required: 2 * lags + 3,
+            min_required: min_req,
             got: n,
             context: "arch_lm_test",
         }

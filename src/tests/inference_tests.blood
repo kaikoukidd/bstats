@@ -587,16 +587,27 @@ pub fn binom_test(
             if successes == 0 { 1.0 } else { 1.0 - bstats.distributions.pbinom(successes - 1, trials, p0)? }
         },
         .TwoSided => {
-            let d_obs = bstats.distributions.dbinom(successes, trials, p0)?
-            let rel_err = 1.0 + 1e-7
-            let p_sum: f64 = 0.0
-            for k in 0..=trials {
-                let dk = bstats.distributions.dbinom(k, trials, p0)?
-                if dk <= d_obs * rel_err {
-                    p_sum += dk
+            if trials <= 100000 {
+                let d_obs = bstats.distributions.dbinom(successes, trials, p0)?
+                let rel_err = 1.0 + 1e-7
+                let p_sum: f64 = 0.0
+                for k in 0..=trials {
+                    let dk = bstats.distributions.dbinom(k, trials, p0)?
+                    if dk <= d_obs * rel_err {
+                        p_sum += dk
+                    }
                 }
+                p_sum
+            } else {
+                let p_less = bstats.distributions.pbinom(successes, trials, p0)?
+                let p_greater = if successes == 0 {
+                    1.0
+                } else {
+                    1.0 - bstats.distributions.pbinom(successes - 1, trials, p0)?
+                }
+                let two_tail = 2.0 * std.f64.min(p_less, p_greater)
+                std.f64.min(1.0, two_tail)
             }
-            p_sum
         },
     }
 

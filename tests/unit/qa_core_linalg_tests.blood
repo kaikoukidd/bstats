@@ -304,3 +304,30 @@ test "QA linalg: decompositions, solvers, eigen, svd, pinv edge & error paths" {
     match try { bstats.linalg.pinv(m11, -0.1)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
     match try { bstats.linalg.pinv(m11, std.f64.NAN)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
 }
+
+test "qa security fixes core and linalg" {
+    // Malformed Matrix data length vs dims
+    let bad_m = bstats.core.Matrix { rows: 10, cols: 10, data: [1.0, 2.0] }
+    match try { bstats.core.Matrix.validate(bad_m)? } { .Err(.InvalidLength { .. }) => {}, _ => assert false }
+    match try { bstats.core.Matrix.get_checked(bad_m, 0, 0)? } { .Err(.InvalidLength { .. }) => {}, _ => assert false }
+    match try { bstats.core.Matrix.row(bad_m, 0)? } { .Err(.InvalidLength { .. }) => {}, _ => assert false }
+    match try { bstats.core.Matrix.col(bad_m, 0)? } { .Err(.InvalidLength { .. }) => {}, _ => assert false }
+
+    // Matrix dimension overflow
+    let big = 1u64 << 33
+    match try { bstats.core.Matrix.from_vec(big, big, [])? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+
+    // frobenius_norm must propagate NaN
+    let nan_m = bstats.core.Matrix { rows: 1, cols: 2, data: [3.0, std.f64.NAN] }
+    assert std.f64.is_nan(bstats.linalg.frobenius_norm(nan_m))
+
+    // svd must not bypass diagonalization on large entries (>= 1e155)
+    let large_m = bstats.core.Matrix { rows: 2, cols: 2, data: [3e160, 0.0, 0.0, 4e160] }
+    let svd_res = bstats.linalg.svd(large_m)?
+    assert bstats.core.approx_eq(svd_res.s[0], 4e160, 0.0, 1e-12)
+    assert bstats.core.approx_eq(svd_res.s[1], 3e160, 0.0, 1e-12)
+
+    // solve_cholesky_factor must reject zero diagonal
+    let zero_chol = bstats.linalg.CholeskyResult { l: bstats.core.Matrix.zeros(2, 2) }
+    match try { bstats.linalg.solve_cholesky_factor(zero_chol, [1.0, 2.0])? } { .Err(.NotPositiveDefinite { .. }) => {}, _ => assert false }
+}

@@ -53,6 +53,7 @@ pub fn auto_regression_report(
     ds: TabularDataset,
     cfg: AutoRegressionConfig,
 ) -> RegressionReport fails { bstats.core.StatsError } {
+    validate_tabular_dataset(ds, "auto_regression_report")?
     let n_cols = ds.columns.len()
     if n_cols < 2 {
         fail bstats.core.StatsError.InsufficientData {
@@ -282,13 +283,13 @@ pub fn auto_regression_report(
 
 /// Pure Markdown rendering of a RegressionReport.
 pub fn render_regression_markdown(report: RegressionReport, svg_dir_rel: str) -> str {
-    let dir = if svg_dir_rel.is_empty() { "." } else { svg_dir_rel }
+    let dir = sanitize_svg_dir_rel(svg_dir_rel)
     let sb = std.text.Builder.new()
     sb.push_str("# Informe de Diagnóstico Econométrico — ")
-    sb.push_str(report.dataset_name)
+    sb.push_str(md_escape_text(report.dataset_name))
     sb.push_str("\n\n")
     sb.push_str("## 1. Resumen Ejecutivo\n\n")
-    sb.push_str(report.executive_summary)
+    sb.push_str(md_escape_html(report.executive_summary))
     sb.push_str("\n\n")
 
     sb.push_str("## 2. Coeficientes OLS e Inferencia Robusta (HC1 / HC3 / HAC)\n\n")
@@ -373,6 +374,7 @@ pub fn export_regression_report(
     report: RegressionReport,
     output_dir: str,
 ) -> ExportedReport needs { std.sys.Fs } fails { std.sys.IoError } {
+    validate_output_dir(output_dir)?
     let charts_dir = "${output_dir}/charts"
     std.sys.Fs.make_dir_all(charts_dir)?
 

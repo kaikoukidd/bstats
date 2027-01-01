@@ -134,8 +134,31 @@ pub fn adf_test_with(
         .None => std.f64.floor(std.f64.pow((n - 1).to_f64(), 1.0 / 3.0)).to_u64(),
     }
 
-    let p_reg = 1 + n_det + k
-    let min_n = k + 1 + p_reg + 1
+    if k >= n {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: n + 1,
+            got: n,
+            context: "adf_test",
+        }
+    }
+    let p_reg = std.u64.checked_add(1 + n_det, k) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "max_lag",
+            message: "adf_test: lag order overflow",
+        }
+    }
+    let k2 = std.u64.checked_add(k, 2) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "max_lag",
+            message: "adf_test: lag order overflow",
+        }
+    }
+    let min_n = std.u64.checked_add(k2, p_reg) catch {
+        std.Overflow => fail bstats.core.StatsError.OutOfRange {
+            param: "max_lag",
+            message: "adf_test: lag order overflow",
+        }
+    }
     if n < min_n {
         fail bstats.core.StatsError.InsufficientData {
             min_required: min_n,
