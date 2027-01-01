@@ -774,3 +774,43 @@ test "svg_forecast dense points avoid label overlap via LabelPlacer" {
     assert bstats.viz.calc_max_labels(40.0, 34.0, .None, 6) == 2
     assert bstats.viz.calc_max_labels(40.0, 34.0, .Some(4), 6) == 4
 }
+
+test "PlotTheme.Dark high-contrast colors in svg_forecast and svg_lm_diagnostics" {
+    let hist: [f64; 8] = [10.0, 12.0, 11.0, 13.0, 40.0, 14.0, 15.0, 16.0]
+    let fc: [f64; 2] = [17.0, 18.0]
+    let lo: Vec<f64> = [14.0, 15.0]
+    let hi: Vec<f64> = [20.0, 21.0]
+    let lo_bands: [Vec<f64>; 1] = [lo]
+    let hi_bands: [Vec<f64>; 1] = [hi]
+    let b_labels: [str; 1] = ["95% CI"]
+    let cfg = bstats.viz.PlotConfig {
+        width: 800.0,
+        height: 500.0,
+        title: "Dark Forecast",
+        theme: .Dark,
+    }
+    let svg_fc = bstats.viz.svg_forecast(hist, fc, lo_bands, hi_bands, b_labels, cfg)?
+    assert_valid_svg(svg_fc)
+    assert svg_fc.contains("fill=\"#0f172a\"")
+    assert svg_fc.contains("fill=\"#6ee7b7\"")
+    assert svg_fc.contains("fill=\"#fca5a5\"")
+    assert !svg_fc.contains("fill=\"#047857\"")
+    assert !svg_fc.contains("fill=\"#b91c1c\"")
+
+    let x_data: Vec<f64> = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    let y_data: [f64; 6] = [2.1, 4.0, 5.9, 14.0, 10.1, 12.0]
+    let x = bstats.core.Matrix { rows: 6, cols: 1, data: x_data }
+    let model = bstats.regression.ols(x, y_data, true)?
+    let cfg_lm = bstats.viz.PlotConfig {
+        width: 900.0,
+        height: 650.0,
+        title: "Dark LM",
+        theme: .Dark,
+    }
+    let svg_lm = bstats.viz.svg_lm_diagnostics(x, model, cfg_lm)?
+    assert_valid_svg(svg_lm)
+    assert svg_lm.contains("fill=\"#111827\"")
+    assert svg_lm.contains("fill=\"#f8fafc\"")
+    assert svg_lm.contains("fill=\"#fca5a5\"")
+    assert !svg_lm.contains("fill=\"#b91c1c\"")
+}

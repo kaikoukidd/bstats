@@ -172,6 +172,18 @@ priv struct ThemeColors {
     legend_bg: str
     legend_border: str
     legend_text: str
+    panel_bg: str
+    panel_border: str
+    ink: str
+    history: str
+    fitted: str
+    forecast: str
+    forecast_text: str
+    outlier: str
+    outlier_stroke: str
+    outlier_text: str
+    ci_fill: str
+    divider: str
 }
 
 priv fn get_theme_colors(theme: PlotTheme) -> ThemeColors {
@@ -187,18 +199,42 @@ priv fn get_theme_colors(theme: PlotTheme) -> ThemeColors {
             legend_bg: "#ffffff",
             legend_border: "#cbd5e1",
             legend_text: "#1e293b",
+            panel_bg: "#ffffff",
+            panel_border: "#cbd5e1",
+            ink: "#0f172a",
+            history: "#1d4ed8",
+            fitted: "#6366f1",
+            forecast: "#059669",
+            forecast_text: "#047857",
+            outlier: "#dc2626",
+            outlier_stroke: "#7f1d1d",
+            outlier_text: "#b91c1c",
+            ci_fill: "#3b82f6",
+            divider: "#64748b",
         },
         .Dark => ThemeColors {
             bg: "#0f172a",
             title: "#f8fafc",
-            subtitle: "#94a3b8",
-            label: "#cbd5e1",
+            subtitle: "#cbd5e1",
+            label: "#e2e8f0",
             axis: "#94a3b8",
             tick: "#cbd5e1",
             grid: "#1e293b",
             legend_bg: "#1e293b",
-            legend_border: "#334155",
-            legend_text: "#f1f5f9",
+            legend_border: "#475569",
+            legend_text: "#f8fafc",
+            panel_bg: "#111827",
+            panel_border: "#334155",
+            ink: "#f1f5f9",
+            history: "#60a5fa",
+            fitted: "#a5b4fc",
+            forecast: "#34d399",
+            forecast_text: "#6ee7b7",
+            outlier: "#f87171",
+            outlier_stroke: "#fecaca",
+            outlier_text: "#fca5a5",
+            ci_fill: "#60a5fa",
+            divider: "#94a3b8",
         },
         .Minimal => ThemeColors {
             bg: "#ffffff",
@@ -211,6 +247,18 @@ priv fn get_theme_colors(theme: PlotTheme) -> ThemeColors {
             legend_bg: "#ffffff",
             legend_border: "#e5e7eb",
             legend_text: "#111827",
+            panel_bg: "#ffffff",
+            panel_border: "#d1d5db",
+            ink: "#111827",
+            history: "#1d4ed8",
+            fitted: "#6366f1",
+            forecast: "#059669",
+            forecast_text: "#047857",
+            outlier: "#dc2626",
+            outlier_stroke: "#7f1d1d",
+            outlier_text: "#b91c1c",
+            ci_fill: "#3b82f6",
+            divider: "#6b7280",
         },
     }
 }
@@ -882,7 +930,9 @@ priv fn push_legend_cfg(mut sb: std.text.Builder, cfg: PlotConfig, b: PlotBounds
             sb.push_str(fmt_coord(cy))
             sb.push_str("\" fill=\"")
             sb.push_str(safe_color)
-            sb.push_str("\" stroke=\"#0f172a\" stroke-width=\"1\"/>\n")
+            sb.push_str("\" stroke=\"")
+            sb.push_str(tc.ink)
+            sb.push_str("\" stroke-width=\"1\"/>\n")
         }
         sb.push_str("<text x=\"")
         sb.push_str(fmt_coord(sw_x + 20.0))

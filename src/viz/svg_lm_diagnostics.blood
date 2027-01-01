@@ -84,6 +84,7 @@ priv fn push_panel_frame(
     x_scale: NiceScale,
     y_scale: NiceScale,
     show_grid: bool,
+    tc: ThemeColors,
 ) {
     sb.push_str("<g class=\"panel\">\n")
     sb.push_str("<rect x=\"")
@@ -94,7 +95,11 @@ priv fn push_panel_frame(
     sb.push_str(fmt_coord(pb.w))
     sb.push_str("\" height=\"")
     sb.push_str(fmt_coord(pb.h))
-    sb.push_str("\" fill=\"#ffffff\" stroke=\"#cbd5e1\" stroke-width=\"1\"/>\n")
+    sb.push_str("\" fill=\"")
+    sb.push_str(tc.panel_bg)
+    sb.push_str("\" stroke=\"")
+    sb.push_str(tc.panel_border)
+    sb.push_str("\" stroke-width=\"1\"/>\n")
 
     if show_grid {
         for tx in x_scale.ticks {
@@ -107,7 +112,9 @@ priv fn push_panel_frame(
             sb.push_str(px)
             sb.push_str("\" y2=\"")
             sb.push_str(fmt_coord(pb.y + pb.h))
-            sb.push_str("\" stroke=\"#f1f5f9\" stroke-width=\"1\"/>\n")
+            sb.push_str("\" stroke=\"")
+            sb.push_str(tc.grid)
+            sb.push_str("\" stroke-width=\"1\"/>\n")
         }
         for ty in y_scale.ticks {
             let py = fmt_coord(map_y(ty, y_scale.min, y_scale.max, pb))
@@ -119,7 +126,9 @@ priv fn push_panel_frame(
             sb.push_str(fmt_coord(pb.x + pb.w))
             sb.push_str("\" y2=\"")
             sb.push_str(py)
-            sb.push_str("\" stroke=\"#f1f5f9\" stroke-width=\"1\"/>\n")
+            sb.push_str("\" stroke=\"")
+            sb.push_str(tc.grid)
+            sb.push_str("\" stroke-width=\"1\"/>\n")
         }
     }
 
@@ -128,7 +137,9 @@ priv fn push_panel_frame(
     sb.push_str(fmt_coord(pb.x + 0.5 * pb.w))
     sb.push_str("\" y=\"")
     sb.push_str(fmt_coord(pb.y - 7.0))
-    sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"12\" font-weight=\"700\" fill=\"#0f172a\">")
+    sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"12\" font-weight=\"700\" fill=\"")
+    sb.push_str(tc.title)
+    sb.push_str("\">")
     sb.push_str(escape_xml(title))
     sb.push_str("</text>\n")
 
@@ -137,7 +148,9 @@ priv fn push_panel_frame(
     sb.push_str(fmt_coord(pb.x + 0.5 * pb.w))
     sb.push_str("\" y=\"")
     sb.push_str(fmt_coord(pb.y + pb.h + 26.0))
-    sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"10.5\" fill=\"#475569\">")
+    sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"10.5\" fill=\"")
+    sb.push_str(tc.label)
+    sb.push_str("\">")
     sb.push_str(escape_xml(x_lbl))
     sb.push_str("</text>\n")
 
@@ -145,7 +158,9 @@ priv fn push_panel_frame(
     sb.push_str(fmt_coord(pb.x - 34.0))
     sb.push_str("\" y=\"")
     sb.push_str(fmt_coord(pb.y + 0.5 * pb.h))
-    sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"10.5\" fill=\"#475569\" transform=\"rotate(-90 ")
+    sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"10.5\" fill=\"")
+    sb.push_str(tc.label)
+    sb.push_str("\" transform=\"rotate(-90 ")
     sb.push_str(fmt_coord(pb.x - 34.0))
     sb.push_str(" ")
     sb.push_str(fmt_coord(pb.y + 0.5 * pb.h))
@@ -167,12 +182,16 @@ priv fn push_panel_frame(
         sb.push_str(px)
         sb.push_str("\" y2=\"")
         sb.push_str(tick_y1)
-        sb.push_str("\" stroke=\"#64748b\" stroke-width=\"1\"/>\n")
+        sb.push_str("\" stroke=\"")
+        sb.push_str(tc.tick)
+        sb.push_str("\" stroke-width=\"1\"/>\n")
         sb.push_str("<text class=\"panel-tick\" x=\"")
         sb.push_str(px)
         sb.push_str("\" y=\"")
         sb.push_str(label_y)
-        sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"9\" fill=\"#64748b\">")
+        sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"9\" fill=\"")
+        sb.push_str(tc.tick)
+        sb.push_str("\">")
         sb.push_str(fmt_tick(tx))
         sb.push_str("</text>\n")
     }
@@ -192,12 +211,16 @@ priv fn push_panel_frame(
         sb.push_str(tick_x1)
         sb.push_str("\" y2=\"")
         sb.push_str(pys)
-        sb.push_str("\" stroke=\"#64748b\" stroke-width=\"1\"/>\n")
+        sb.push_str("\" stroke=\"")
+        sb.push_str(tc.tick)
+        sb.push_str("\" stroke-width=\"1\"/>\n")
         sb.push_str("<text class=\"panel-tick\" x=\"")
         sb.push_str(label_x)
         sb.push_str("\" y=\"")
         sb.push_str(fmt_coord(py + 3.0))
-        sb.push_str("\" text-anchor=\"end\" font-family=\"sans-serif\" font-size=\"9\" fill=\"#64748b\">")
+        sb.push_str("\" text-anchor=\"end\" font-family=\"sans-serif\" font-size=\"9\" fill=\"")
+        sb.push_str(tc.tick)
+        sb.push_str("\">")
         sb.push_str(fmt_tick(ty))
         sb.push_str("</text>\n")
     }
@@ -232,12 +255,17 @@ priv fn push_diag_outlier_point(
     py: f64,
     obs_num: u64,
     pb: PlotBounds,
+    tc: ThemeColors,
 ) {
     sb.push_str("<circle class=\"outlier\" cx=\"")
     sb.push_str(fmt_coord(px))
     sb.push_str("\" cy=\"")
     sb.push_str(fmt_coord(py))
-    sb.push_str("\" r=\"4\" fill=\"#dc2626\" stroke=\"#7f1d1d\" stroke-width=\"1.1\"/>\n")
+    sb.push_str("\" r=\"4\" fill=\"")
+    sb.push_str(tc.outlier)
+    sb.push_str("\" stroke=\"")
+    sb.push_str(tc.outlier_stroke)
+    sb.push_str("\" stroke-width=\"1.1\"/>\n")
 
     let obs_b = std.text.Builder.new()
     obs_b.push_str("#")
@@ -251,7 +279,9 @@ priv fn push_diag_outlier_point(
             sb.push_str(fmt_coord(ly))
             sb.push_str("\" text-anchor=\"")
             sb.push_str(label_anchor_str(la))
-            sb.push_str("\" font-family=\"sans-serif\" font-size=\"9.5\" font-weight=\"600\" fill=\"#b91c1c\">")
+            sb.push_str("\" font-family=\"sans-serif\" font-size=\"9.5\" font-weight=\"600\" fill=\"")
+            sb.push_str(tc.outlier_text)
+            sb.push_str("\">")
             sb.push_str(obs_lbl)
             sb.push_str("</text>\n")
         }
@@ -392,6 +422,7 @@ pub fn svg_lm_diagnostics(
     let top_rv = top_k_indices(rv_scores, rv_valid, k_rv)
     let top_qq = top_k_indices(qq_scores, qq_valid, k_qq)
 
+    let tc = get_theme_colors(cfg.theme)
     let sb = std.text.Builder.new()
     push_svg_header(mut sb, cfg)
 
@@ -399,7 +430,9 @@ pub fn svg_lm_diagnostics(
     if !cfg.title.is_empty() {
         sb.push_str("<text x=\"")
         sb.push_str(fmt_coord(0.5 * cfg.width))
-        sb.push_str("\" y=\"24\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"15\" font-weight=\"700\" fill=\"#0f172a\">")
+        sb.push_str("\" y=\"24\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"15\" font-weight=\"700\" fill=\"")
+        sb.push_str(tc.title)
+        sb.push_str("\">")
         sb.push_str(escape_xml(cfg.title))
         sb.push_str("</text>\n")
     }
@@ -420,7 +453,7 @@ pub fn svg_lm_diagnostics(
     let e_hi2 = std.f64.max(e_hi, 0.0)
     let f_scale = nice_range(f_lo, f_hi, 5)
     let e_scale = nice_range(e_lo2, e_hi2, 5)
-    push_panel_frame(mut sb, p1, "Residuals vs Fitted", "Fitted values", "Residuals", f_scale, e_scale, cfg.show_grid)
+    push_panel_frame(mut sb, p1, "Residuals vs Fitted", "Fitted values", "Residuals", f_scale, e_scale, cfg.show_grid, tc)
     let py0_1 = fmt_coord(map_y(0.0, e_scale.min, e_scale.max, p1))
     sb.push_str("<line x1=\"")
     sb.push_str(fmt_coord(p1.x))
@@ -430,14 +463,18 @@ pub fn svg_lm_diagnostics(
     sb.push_str(fmt_coord(p1.x + p1.w))
     sb.push_str("\" y2=\"")
     sb.push_str(py0_1)
-    sb.push_str("\" stroke=\"#94a3b8\" stroke-width=\"1.1\" stroke-dasharray=\"4,3\"/>\n")
+    sb.push_str("\" stroke=\"")
+    sb.push_str(tc.divider)
+    sb.push_str("\" stroke-width=\"1.1\" stroke-dasharray=\"4,3\"/>\n")
     for i in 0..n {
         if !top_rv[i] {
             sb.push_str("<circle cx=\"")
             sb.push_str(fmt_coord(map_x(model.fitted[i], f_scale.min, f_scale.max, p1)))
             sb.push_str("\" cy=\"")
             sb.push_str(fmt_coord(map_y(model.residuals[i], e_scale.min, e_scale.max, p1)))
-            sb.push_str("\" r=\"2.6\" fill=\"#2563eb\" fill-opacity=\"0.78\"/>\n")
+            sb.push_str("\" r=\"2.6\" fill=\"")
+            sb.push_str(tc.history)
+            sb.push_str("\" fill-opacity=\"0.78\"/>\n")
         }
     }
     push_smooth_curve(mut sb, model.fitted, model.residuals, f_scale.min, f_scale.max, e_scale.min, e_scale.max, p1)
@@ -446,7 +483,7 @@ pub fn svg_lm_diagnostics(
         if top_rv[i] {
             let px = map_x(model.fitted[i], f_scale.min, f_scale.max, p1)
             let py = map_y(model.residuals[i], e_scale.min, e_scale.max, p1)
-            push_diag_outlier_point(mut sb, mut rv_placer, px, py, i + 1, p1)
+            push_diag_outlier_point(mut sb, mut rv_placer, px, py, i + 1, p1, tc)
         }
     }
     sb.push_str("</g>\n")
@@ -465,7 +502,7 @@ pub fn svg_lm_diagnostics(
     if nf == 0 {
         let qx_scale = nice_range(-1.0, 1.0, 5)
         let qy_scale = nice_range(-1.0, 1.0, 5)
-        push_panel_frame(mut sb, p2, "Normal Q-Q", "Theoretical Quantiles", "Std. Residuals", qx_scale, qy_scale, cfg.show_grid)
+        push_panel_frame(mut sb, p2, "Normal Q-Q", "Theoretical Quantiles", "Std. Residuals", qx_scale, qy_scale, cfg.show_grid, tc)
         sb.push_str("<line x1=\"")
         sb.push_str(fmt_coord(map_x(qx_scale.min, qx_scale.min, qx_scale.max, p2)))
         sb.push_str("\" y1=\"")
@@ -474,7 +511,9 @@ pub fn svg_lm_diagnostics(
         sb.push_str(fmt_coord(map_x(qx_scale.max, qx_scale.min, qx_scale.max, p2)))
         sb.push_str("\" y2=\"")
         sb.push_str(fmt_coord(map_y(qx_scale.max, qy_scale.min, qy_scale.max, p2)))
-        sb.push_str("\" stroke=\"#94a3b8\" stroke-width=\"1.1\" stroke-dasharray=\"4,3\"/>\n")
+        sb.push_str("\" stroke=\"")
+        sb.push_str(tc.divider)
+        sb.push_str("\" stroke-width=\"1.1\" stroke-dasharray=\"4,3\"/>\n")
         sb.push_str("</g>\n")
     } else {
         let (r_sorted, orig_idx) = lm_sorted_pairs_idx(r_finite, r_indices)
@@ -487,7 +526,7 @@ pub fn svg_lm_diagnostics(
         let (qy_lo, qy_hi) = lm_bounds(r_sorted, 0.08)
         let qx_scale = nice_range(qx_lo, qx_hi, 5)
         let qy_scale = nice_range(qy_lo, qy_hi, 5)
-        push_panel_frame(mut sb, p2, "Normal Q-Q", "Theoretical Quantiles", "Std. Residuals", qx_scale, qy_scale, cfg.show_grid)
+        push_panel_frame(mut sb, p2, "Normal Q-Q", "Theoretical Quantiles", "Std. Residuals", qx_scale, qy_scale, cfg.show_grid, tc)
         let ref_lo = std.f64.max(qx_scale.min, qy_scale.min)
         let ref_hi = std.f64.min(qx_scale.max, qy_scale.max)
         if ref_hi > ref_lo {
@@ -499,7 +538,9 @@ pub fn svg_lm_diagnostics(
             sb.push_str(fmt_coord(map_x(ref_hi, qx_scale.min, qx_scale.max, p2)))
             sb.push_str("\" y2=\"")
             sb.push_str(fmt_coord(map_y(ref_hi, qy_scale.min, qy_scale.max, p2)))
-            sb.push_str("\" stroke=\"#94a3b8\" stroke-width=\"1.1\" stroke-dasharray=\"4,3\"/>\n")
+            sb.push_str("\" stroke=\"")
+            sb.push_str(tc.divider)
+            sb.push_str("\" stroke-width=\"1.1\" stroke-dasharray=\"4,3\"/>\n")
         }
         for i in 0..nf {
             let idx = orig_idx[i]
@@ -508,7 +549,9 @@ pub fn svg_lm_diagnostics(
                 sb.push_str(fmt_coord(map_x(th_q[i], qx_scale.min, qx_scale.max, p2)))
                 sb.push_str("\" cy=\"")
                 sb.push_str(fmt_coord(map_y(r_sorted[i], qy_scale.min, qy_scale.max, p2)))
-                sb.push_str("\" r=\"2.6\" fill=\"#2563eb\" fill-opacity=\"0.78\"/>\n")
+                sb.push_str("\" r=\"2.6\" fill=\"")
+                sb.push_str(tc.history)
+                sb.push_str("\" fill-opacity=\"0.78\"/>\n")
             }
         }
         let qq_placer = label_placer_new(2.0)
@@ -517,7 +560,7 @@ pub fn svg_lm_diagnostics(
             if top_qq[idx] {
                 let px = map_x(th_q[i], qx_scale.min, qx_scale.max, p2)
                 let py = map_y(r_sorted[i], qy_scale.min, qy_scale.max, p2)
-                push_diag_outlier_point(mut sb, mut qq_placer, px, py, idx + 1, p2)
+                push_diag_outlier_point(mut sb, mut qq_placer, px, py, idx + 1, p2, tc)
             }
         }
         sb.push_str("</g>\n")
@@ -533,14 +576,16 @@ pub fn svg_lm_diagnostics(
     let sl_lo: f64 = 0.0
     let sl_scale = nice_range(sl_lo, sl_hi, 5)
     if sl_scale.min < 0.0 { sl_scale.min = 0.0 }
-    push_panel_frame(mut sb, p3, "Scale-Location", "Fitted values", "sqrt(|Std. Resid|)", f_scale, sl_scale, cfg.show_grid)
+    push_panel_frame(mut sb, p3, "Scale-Location", "Fitted values", "sqrt(|Std. Resid|)", f_scale, sl_scale, cfg.show_grid, tc)
     for i in 0..n {
         if std.f64.is_finite(rstd[i]) {
             sb.push_str("<circle cx=\"")
             sb.push_str(fmt_coord(map_x(model.fitted[i], f_scale.min, f_scale.max, p3)))
             sb.push_str("\" cy=\"")
             sb.push_str(fmt_coord(map_y(sqrt_abs[i], sl_scale.min, sl_scale.max, p3)))
-            sb.push_str("\" r=\"2.6\" fill=\"#2563eb\" fill-opacity=\"0.78\"/>\n")
+            sb.push_str("\" r=\"2.6\" fill=\"")
+            sb.push_str(tc.history)
+            sb.push_str("\" fill-opacity=\"0.78\"/>\n")
         }
     }
     push_smooth_curve(mut sb, model.fitted, sqrt_abs, f_scale.min, f_scale.max, sl_scale.min, sl_scale.max, p3)
@@ -557,7 +602,7 @@ pub fn svg_lm_diagnostics(
     let h_scale = nice_range(h_lo, h_hi, 5)
     if h_scale.min < 0.0 { h_scale.min = 0.0 }
     let rs_scale = nice_range(rs_lo2, rs_hi2, 5)
-    push_panel_frame(mut sb, p4, "Residuals vs Leverage", "Leverage (h_ii)", "Std. Residuals", h_scale, rs_scale, cfg.show_grid)
+    push_panel_frame(mut sb, p4, "Residuals vs Leverage", "Leverage (h_ii)", "Std. Residuals", h_scale, rs_scale, cfg.show_grid, tc)
     let py0_4 = fmt_coord(map_y(0.0, rs_scale.min, rs_scale.max, p4))
     sb.push_str("<line x1=\"")
     sb.push_str(fmt_coord(p4.x))
@@ -567,7 +612,9 @@ pub fn svg_lm_diagnostics(
     sb.push_str(fmt_coord(p4.x + p4.w))
     sb.push_str("\" y2=\"")
     sb.push_str(py0_4)
-    sb.push_str("\" stroke=\"#94a3b8\" stroke-width=\"1.1\" stroke-dasharray=\"4,3\"/>\n")
+    sb.push_str("\" stroke=\"")
+    sb.push_str(tc.divider)
+    sb.push_str("\" stroke-width=\"1.1\" stroke-dasharray=\"4,3\"/>\n")
     push_cooks_contour(mut sb, 0.5, p_eff, h_scale.min, h_scale.max, rs_scale.min, rs_scale.max, p4, 1.0)
     push_cooks_contour(mut sb, 0.5, p_eff, h_scale.min, h_scale.max, rs_scale.min, rs_scale.max, p4, -1.0)
     push_cooks_contour(mut sb, 1.0, p_eff, h_scale.min, h_scale.max, rs_scale.min, rs_scale.max, p4, 1.0)
@@ -578,7 +625,9 @@ pub fn svg_lm_diagnostics(
             sb.push_str(fmt_coord(map_x(h[i], h_scale.min, h_scale.max, p4)))
             sb.push_str("\" cy=\"")
             sb.push_str(fmt_coord(map_y(rstd[i], rs_scale.min, rs_scale.max, p4)))
-            sb.push_str("\" r=\"2.6\" fill=\"#2563eb\" fill-opacity=\"0.78\"/>\n")
+            sb.push_str("\" r=\"2.6\" fill=\"")
+            sb.push_str(tc.history)
+            sb.push_str("\" fill-opacity=\"0.78\"/>\n")
         }
     }
     push_smooth_curve(mut sb, h, rstd, h_scale.min, h_scale.max, rs_scale.min, rs_scale.max, p4)

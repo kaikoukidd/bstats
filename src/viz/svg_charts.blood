@@ -632,6 +632,7 @@ priv fn svg_forecast_xy_impl(
         }
     }
 
+    let tc = get_theme_colors(cfg.theme)
     let sb = std.text.Builder.new()
     push_svg_header(mut sb, cfg)
     push_xy_grid_and_axes_cfg(mut sb, cfg, b, x_scale, y_scale, true)
@@ -651,7 +652,9 @@ priv fn svg_forecast_xy_impl(
     sb.push_str(split_px)
     sb.push_str("\" y2=\"")
     sb.push_str(fmt_coord(b.y + b.h))
-    sb.push_str("\" stroke=\"#94a3b8\" stroke-width=\"1.2\" stroke-dasharray=\"4,4\"/>\n")
+    sb.push_str("\" stroke=\"")
+    sb.push_str(tc.divider)
+    sb.push_str("\" stroke-width=\"1.2\" stroke-dasharray=\"4,4\"/>\n")
 
     // Confidence bands drawn outer-to-inner (reverse order)
     if n_bands > 0 {
@@ -689,7 +692,9 @@ priv fn svg_forecast_xy_impl(
                 sb.push_str(fmt_coord(map_y(lower_bands[bi][k], y_scale.min, y_scale.max, b)))
                 continue(k)
             }
-            sb.push_str("\" fill=\"#10b981\" fill-opacity=\"")
+            sb.push_str("\" fill=\"")
+            sb.push_str(tc.forecast)
+            sb.push_str("\" fill-opacity=\"")
             sb.push_str(opacity)
             sb.push_str("\" stroke=\"none\"/>\n")
             continue(bi)
@@ -699,7 +704,9 @@ priv fn svg_forecast_xy_impl(
 
     // Optional fitted line overlay
     if has_fitted {
-        sb.push_str("<polyline class=\"fitted\" fill=\"none\" stroke=\"#6366f1\" stroke-width=\"1.6\" stroke-dasharray=\"4,3\" points=\"")
+        sb.push_str("<polyline class=\"fitted\" fill=\"none\" stroke=\"")
+        sb.push_str(tc.fitted)
+        sb.push_str("\" stroke-width=\"1.6\" stroke-dasharray=\"4,3\" points=\"")
         for i in 0..n_hist {
             if i > 0 { sb.push_str(" ") }
             sb.push_str(fmt_coord(map_x(x_history[i], x_scale.min, x_scale.max, b)))
@@ -710,7 +717,9 @@ priv fn svg_forecast_xy_impl(
     }
 
     // History polyline
-    sb.push_str("<polyline class=\"history\" fill=\"none\" stroke=\"#1d4ed8\" stroke-width=\"2\" points=\"")
+    sb.push_str("<polyline class=\"history\" fill=\"none\" stroke=\"")
+    sb.push_str(tc.history)
+    sb.push_str("\" stroke-width=\"2\" points=\"")
     for i in 0..n_hist {
         if i > 0 { sb.push_str(" ") }
         sb.push_str(fmt_coord(map_x(x_history[i], x_scale.min, x_scale.max, b)))
@@ -762,7 +771,11 @@ priv fn svg_forecast_xy_impl(
             sb.push_str(fmt_coord(px))
             sb.push_str("\" cy=\"")
             sb.push_str(fmt_coord(py))
-            sb.push_str("\" r=\"4.8\" fill=\"#dc2626\" stroke=\"#7f1d1d\" stroke-width=\"1.2\"/>\n")
+            sb.push_str("\" r=\"4.8\" fill=\"")
+            sb.push_str(tc.outlier)
+            sb.push_str("\" stroke=\"")
+            sb.push_str(tc.outlier_stroke)
+            sb.push_str("\" stroke-width=\"1.2\"/>\n")
             if label_outlier[i] {
                 let lbl = fmt_tick(history[i])
                 match place_point_label(mut placer, px, py, lbl, 10.0, b, true) {
@@ -773,7 +786,9 @@ priv fn svg_forecast_xy_impl(
                         sb.push_str(fmt_coord(ly))
                         sb.push_str("\" text-anchor=\"")
                         sb.push_str(label_anchor_str(la))
-                        sb.push_str("\" font-family=\"sans-serif\" font-size=\"10\" font-weight=\"600\" fill=\"#b91c1c\">")
+                        sb.push_str("\" font-family=\"sans-serif\" font-size=\"10\" font-weight=\"600\" fill=\"")
+                        sb.push_str(tc.outlier_text)
+                        sb.push_str("\">")
                         sb.push_str(lbl)
                         sb.push_str("</text>\n")
                     }
@@ -785,13 +800,17 @@ priv fn svg_forecast_xy_impl(
             sb.push_str(fmt_coord(px))
             sb.push_str("\" cy=\"")
             sb.push_str(fmt_coord(py))
-            sb.push_str("\" r=\"2.8\" fill=\"#1d4ed8\"/>\n")
+            sb.push_str("\" r=\"2.8\" fill=\"")
+            sb.push_str(tc.history)
+            sb.push_str("\"/>\n")
         }
     }
     sb.push_str("</g>\n")
 
     // Forecast polyline (connected from last history point)
-    sb.push_str("<polyline class=\"forecast\" fill=\"none\" stroke=\"#059669\" stroke-width=\"2.3\" points=\"")
+    sb.push_str("<polyline class=\"forecast\" fill=\"none\" stroke=\"")
+    sb.push_str(tc.forecast)
+    sb.push_str("\" stroke-width=\"2.3\" points=\"")
     sb.push_str(fmt_coord(map_x(x_history[n_hist - 1], x_scale.min, x_scale.max, b)))
     sb.push_str(",")
     sb.push_str(fmt_coord(map_y(history[n_hist - 1], y_scale.min, y_scale.max, b)))
@@ -831,7 +850,11 @@ priv fn svg_forecast_xy_impl(
         sb.push_str(fmt_coord(px))
         sb.push_str("\" cy=\"")
         sb.push_str(fmt_coord(py))
-        sb.push_str("\" r=\"4\" fill=\"#059669\" stroke=\"#064e3b\" stroke-width=\"1\"/>\n")
+        sb.push_str("\" r=\"4\" fill=\"")
+        sb.push_str(tc.forecast)
+        sb.push_str("\" stroke=\"")
+        sb.push_str(tc.ink)
+        sb.push_str("\" stroke-width=\"1\"/>\n")
     }
     // Priority 1: last forecast point, then first forecast point
     if h >= 1 && emitted_fc < max_fc_lbls {
@@ -847,7 +870,9 @@ priv fn svg_forecast_xy_impl(
                 sb.push_str(fmt_coord(ly))
                 sb.push_str("\" text-anchor=\"")
                 sb.push_str(label_anchor_str(la))
-                sb.push_str("\" font-family=\"sans-serif\" font-size=\"10\" font-weight=\"600\" fill=\"#047857\">")
+                sb.push_str("\" font-family=\"sans-serif\" font-size=\"10\" font-weight=\"600\" fill=\"")
+                sb.push_str(tc.forecast_text)
+                sb.push_str("\">")
                 sb.push_str(lbl)
                 sb.push_str("</text>\n")
                 emitted_fc += 1
@@ -867,7 +892,9 @@ priv fn svg_forecast_xy_impl(
                 sb.push_str(fmt_coord(ly))
                 sb.push_str("\" text-anchor=\"")
                 sb.push_str(label_anchor_str(la))
-                sb.push_str("\" font-family=\"sans-serif\" font-size=\"10\" font-weight=\"600\" fill=\"#047857\">")
+                sb.push_str("\" font-family=\"sans-serif\" font-size=\"10\" font-weight=\"600\" fill=\"")
+                sb.push_str(tc.forecast_text)
+                sb.push_str("\">")
                 sb.push_str(lbl)
                 sb.push_str("</text>\n")
                 emitted_fc += 1
@@ -893,7 +920,9 @@ priv fn svg_forecast_xy_impl(
                         sb.push_str(fmt_coord(ly))
                         sb.push_str("\" text-anchor=\"")
                         sb.push_str(label_anchor_str(la))
-                        sb.push_str("\" font-family=\"sans-serif\" font-size=\"10\" font-weight=\"600\" fill=\"#047857\">")
+                        sb.push_str("\" font-family=\"sans-serif\" font-size=\"10\" font-weight=\"600\" fill=\"")
+                        sb.push_str(tc.forecast_text)
+                        sb.push_str("\">")
                         sb.push_str(lbl)
                         sb.push_str("</text>\n")
                         emitted_fc += 1
@@ -908,18 +937,18 @@ priv fn svg_forecast_xy_impl(
     push_svg_title_and_labels(mut sb, cfg, b)
     if cfg.show_legend {
         let entries: Vec<LegendEntry> = Vec.new()
-        entries.push(LegendEntry { label: "History", color: "#1d4ed8", kind: 1 })
+        entries.push(LegendEntry { label: "History", color: tc.history, kind: 1 })
         if has_outliers {
-            entries.push(LegendEntry { label: "Outliers", color: "#dc2626", kind: 3 })
+            entries.push(LegendEntry { label: "Outliers", color: tc.outlier, kind: 3 })
         }
         if has_fitted {
-            entries.push(LegendEntry { label: "Fitted", color: "#6366f1", kind: 2 })
+            entries.push(LegendEntry { label: "Fitted", color: tc.fitted, kind: 2 })
         }
-        entries.push(LegendEntry { label: "Forecast", color: "#059669", kind: 1 })
+        entries.push(LegendEntry { label: "Forecast", color: tc.forecast.clone(), kind: 1 })
         for bi in 0..n_bands {
             entries.push(LegendEntry {
                 label: band_labels[bi].clone(),
-                color: "#10b981",
+                color: tc.forecast.clone(),
                 kind: 0,
             })
         }
