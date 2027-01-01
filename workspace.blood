@@ -1,3 +1,4 @@
 Workspace {
+    toolchain: "0.0.30"
     members: [".", "tests/compare/runner", "examples", "tests/qa/runner", "benchmarks/blood_bench"]
 }

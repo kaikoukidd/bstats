@@ -1,6 +1,6 @@
 Package {
     name: "bstats"
-    version: "0.2.0"
+    version: "0.2.1"
     caps: [.Clock, .Fs, .Random, .Stdio]
     batches: [
         Batch { name: "lib", include: ["src/*"] },
