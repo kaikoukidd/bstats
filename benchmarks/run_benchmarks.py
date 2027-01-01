@@ -362,32 +362,32 @@ def probe_versions(env: dict[str, str]) -> dict[str, str]:
 
 def workload_note(workload: str, lang: str, row: dict[str, Any], best_avg: float) -> str:
     ratio = row["avg_ms"] / best_avg if best_avg > 0 else 1.0
-    if lang == "Blood":
+    if lang == "bstats":
         if workload in ("ts_stl_arima", "ts_garch_11"):
-            return f"AOT nativo; BFGS/Nelder-Mead con gradientes y Hessiano (SEs) en Blood puro ({ratio:.1f}x vs mejor)"
+            return f"Native AOT; pure-Blood BFGS/Nelder-Mead with finite-diff gradients & Hessian SEs ({ratio:.1f}x vs best)"
         if workload == "linalg_chol_solve":
-            return f"Jacobi SVD + doble Cholesky (cholesky+solve_cholesky) puro en Blood ({ratio:.1f}x vs mejor)"
+            return f"Pure-Blood Jacobi SVD + double Cholesky (`cholesky` + `solve_cholesky`) ({ratio:.1f}x vs best)"
         if workload == "viz_report_e2e":
-            return f"AutoEDA 6 etapas: auditoría, STL robusto, 10 modelos AICc, 5 SVGs detallados + MD ({ratio:.1f}x vs mejor)"
-        return f"Binario AOT nativo + bsqlite sin runtime externo ({ratio:.1f}x vs mejor)"
+            return f"6-stage AutoEDA: audit, robust STL, 10 AICc models, 5 full SVGs + MD ({ratio:.1f}x vs best)"
+        return f"Native AOT binary + `bsqlite` with zero external runtime ({ratio:.1f}x vs best)"
     if lang == "C":
         if workload == "ts_garch_11":
-            return "Multi-start BFGS por diferencias finitas en C (-O2); sin BLAS ni Hessiano SE"
+            return "Multi-start finite-diff BFGS in C (`-O2`); no BLAS or Hessian SEs"
         if workload == "viz_report_e2e":
-            return "Pipeline 6 etapas (STL robusto + 10 modelos AICc + 5 SVGs base + MD) en C (-O2)"
-        return "Binario nativo gcc -O2 + libsqlite3 directo (baseline nativo)"
+            return "6-stage pipeline (robust STL + 10 AICc models + 5 base SVGs + MD) in C (`-O2`)"
+        return "Native `gcc -O2` binary + direct `libsqlite3` (native baseline)"
     if lang == "R":
         if workload == "linalg_chol_solve":
-            return "C/Fortran LAPACK chol + svd(R) thin U/V + bridge libsqlite3; RSS incluye runtime R"
+            return "C/Fortran LAPACK `chol` + thin `svd` + `libsqlite3` bridge; RSS includes R runtime"
         if workload in ("ts_stl_arima", "reg_ols_ridge"):
-            return "C/Fortran LAPACK/BLAS + bridge C libsqlite3; RSS incluye runtime R"
+            return "C/Fortran LAPACK/BLAS + C `libsqlite3` bridge; RSS includes R runtime"
         if workload == "viz_report_e2e":
-            return "Pipeline 6 etapas (STL robusto + 10 modelos AICc + 5 SVGs + MD); RSS incluye runtime R"
-        return "Runtime R 4.4.1 vectorizado + bridge C libsqlite3; RSS incluye intérprete"
+            return "6-stage pipeline (robust STL + 10 AICc models + 5 SVGs + MD); RSS includes R runtime"
+        return "Vectorized R 4.4.1 runtime + C `libsqlite3` bridge; RSS includes interpreter"
     if lang == "Python":
         if workload in ("ts_stl_arima", "ts_garch_11", "viz_report_e2e"):
-            return "Bucle Kalman/QML/AICc en Python puro dentro de SciPy BFGS (cuello de botella de intérprete)"
-        return "NumPy/SciPy C-vectorizado + sqlite3 stdlib; RSS incluye runtime Python"
+            return "Pure-Python Kalman/QML/AICc loop inside SciPy BFGS (interpreter overhead)"
+        return "C-vectorized NumPy/SciPy + `sqlite3` stdlib; RSS includes Python runtime"
     return ""
 
 
@@ -396,46 +396,76 @@ def write_benchmark_md(
     parity_status: dict[str, tuple[bool, str]],
     versions: dict[str, str],
 ) -> None:
-    lang_order = [("blood", "Blood_Stats"), ("c", "C"), ("r", "R"), ("python", "Python")]
+    lang_order = [("blood", "bstats"), ("c", "C"), ("r", "R"), ("python", "Python")]
     active_langs = [(k, lbl) for k, lbl in lang_order if any(k in results[w] for w, _, _ in WORKLOADS)]
 
+    total_workloads = len(WORKLOADS)
+    passed_workloads = sum(1 for w, _, _ in WORKLOADS if parity_status[w][0])
+
     lines: list[str] = [
-        "# BENCHMARK — Blood_Stats vs C vs R vs Python",
+        "# Benchmark — `bstats` vs C vs R vs Python",
         "",
-        "Benchmark multi-lenguaje reproducible de extremo a extremo ejecutado sobre el mismo dataset sintético en SQLite (`benchmarks/data/bench_dataset.db`), midiendo tiempo de ejecución interno de alta resolución (después de calentamiento), rendimiento (`ops/s`), consultas reales a SQLite y métricas de proceso Windows sin condición de carrera (`GetProcessMemoryInfo` para RAM pico y `GetProcessTimes` para CPU %).",
+        "Reproducible end-to-end multi-language benchmark executed against a shared SQLite dataset (`benchmarks/data/bench_dataset.db`), measuring high-resolution internal execution time (post-warmup), throughput (`ops/s`), live SQLite queries, and race-free Windows process metrics (`GetProcessMemoryInfo` for peak RSS and `GetProcessTimes` for CPU %).",
         "",
-        "## 1. Entorno de Ejecución y Toolchains",
+        "## Executive Summary",
         "",
-        f"- **Sistema Operativo / Arquitectura**: `{versions.get('os', '')}` — `{versions.get('cpu', '')}`",
-        f"- **Blood (`Blood_Stats`)**: `{versions.get('blood', '')}` (compilado con `--release`, usando `bsqlite` + `std.perf.now_ns()`)",
-        f"- **C**: `{versions.get('gcc', '')}` (`-O2 -lsqlite3 -lm`, `QueryPerformanceCounter`)",
-        f"- **R**: `{versions.get('r', '')}` (`stats`, `forecast`, `tseries`, `lmtest`, `r_sqlite_bridge.dll` sobre `libsqlite3`, `microbenchmark::get_nanotime()`)",
-        f"- **Python**: `Python {versions.get('python', '')}` (`sqlite3`, `numpy {versions.get('numpy', '')}`, `scipy {versions.get('scipy', '')}`, `time.perf_counter_ns()`)",
+        f"> **Cross-Language Parity**: **{passed_workloads} / {total_workloads} workloads PASS** against C, R `4.4.1`, and Python `3.12`.",
         "",
-        "## 2. Dataset Sintético Reproducible y Protocolo SQLite",
+        "| Runtime | Latency Range (avg) | Median Peak RSS | Max Peak RSS | Execution Model |",
+        "|---|---:|---:|---:|---|",
+    ]
+
+    exec_models = {
+        "blood": "Native AOT (`blood --release`, zero external runtime)",
+        "c": "Native AOT (`gcc -O2`, direct `libsqlite3`)",
+        "r": "Interpreted R (`Rscript.exe` + C/Fortran LAPACK)",
+        "python": "Interpreted Python (`numpy` + `scipy` + `sqlite3`)",
+    }
+    for lang_k, lang_lbl in active_langs:
+        avgs = [results[w][lang_k]["avg_ms"] for w, _, _ in WORKLOADS if lang_k in results[w]]
+        rss_vals = [results[w][lang_k]["peak_rss_mb"] for w, _, _ in WORKLOADS if lang_k in results[w]]
+        if avgs:
+            lines.append(
+                f"| **{lang_lbl}** | `{min(avgs):.4f} ms – {max(avgs):.4f} ms` | "
+                f"`{sorted(rss_vals)[len(rss_vals)//2]:.2f} MB` | `{max(rss_vals):.2f} MB` | {exec_models[lang_k]} |"
+            )
+
+    lines.extend([
         "",
-        "Generado de forma determinista por `benchmarks/generate_dataset.py` con semilla `np.random.default_rng(20260101)` en `benchmarks/data/bench_dataset.db`:",
+        "## 1. Execution Environment & Toolchains",
         "",
-        "| Tabla | Filas | Uso en Benchmark | Consulta SQL exacta |",
-        "|---|---|---|---|",
+        "| Component | Version / Configuration |",
+        "|---|---|",
+        f"| **OS / Architecture** | `{versions.get('os', '')}` — `{versions.get('cpu', '')}` |",
+        f"| **Blood (`bstats`)** | `{versions.get('blood', '')}` (`--release`, `bsqlite` + `std.perf.now_ns()`) |",
+        f"| **C** | `{versions.get('gcc', '')}` (`-O2 -lsqlite3 -lm`, `QueryPerformanceCounter`) |",
+        f"| **R** | `{versions.get('r', '')}` (`stats`, `forecast`, `tseries`, `lmtest`, `r_sqlite_bridge.dll`, `microbenchmark::get_nanotime()`) |",
+        f"| **Python** | `Python {versions.get('python', '')}` (`sqlite3`, `numpy {versions.get('numpy', '')}`, `scipy {versions.get('scipy', '')}`, `time.perf_counter_ns()`) |",
+        "",
+        "## 2. Reproducible Dataset & Measurement Protocol",
+        "",
+        "Deterministically generated by `benchmarks/generate_dataset.py` with seed `np.random.default_rng(20260101)` in `benchmarks/data/bench_dataset.db`:",
+        "",
+        "| Table | Rows | Workloads | SQL Query |",
+        "|---|---:|---|---|",
         "| `spd_matrix`, `spd_rhs`, `rect_matrix` | 4096, 64, 2400 | `linalg_chol_solve` | `SELECT row_idx, col_idx, val FROM spd_matrix ORDER BY row_idx, col_idx` (+ `spd_rhs`, `rect_matrix`) |",
         "| `preprocess_series` | 1000 (25 NULL, 15 outliers) | `preprocess_pipeline` | `SELECT idx, val FROM preprocess_series ORDER BY idx` |",
-        "| `panel_data` | 1000 x 8 cols | `descriptive_stats_cor`, `metrics_eval_batch`, `reg_ols_ridge`, `multi_pca_kmeans_boot`, `tests_suite` | `SELECT y, x1, x2, x3, x4, x5 FROM panel_data ORDER BY idx` (`y, y_pred` para métricas; `idx < 200` para DW) |",
+        "| `panel_data` | 1000 x 8 cols | `descriptive_stats_cor`, `metrics_eval_batch`, `reg_ols_ridge`, `multi_pca_kmeans_boot`, `tests_suite` | `SELECT y, x1, x2, x3, x4, x5 FROM panel_data ORDER BY idx` (`y, y_pred` for metrics; `idx < 200` for DW) |",
         "| `dist_inputs` | 1000 | `dist_normal_batch` | `SELECT x, p FROM dist_inputs ORDER BY idx` |",
         "| `twosample_data` | 400 (200 + 200) | `tests_suite` | `SELECT grp, val FROM twosample_data ORDER BY grp, idx` |",
-        "| `timeseries_monthly` | 240 | `ts_stl_arima`, `viz_report_e2e` | `SELECT y FROM timeseries_monthly ORDER BY t` (`SELECT y, x_cov ...` en `viz_report_e2e`) |",
+        "| `timeseries_monthly` | 240 | `ts_stl_arima`, `viz_report_e2e` | `SELECT y FROM timeseries_monthly ORDER BY t` (`SELECT y, x_cov ...` in `viz_report_e2e`) |",
         "| `garch_returns` | 500 | `ts_garch_11` | `SELECT ret FROM garch_returns ORDER BY t` |",
         "",
-        "### Protocolo de Medición",
-        "- Cada combinación `(función, lenguaje)` se ejecuta en un proceso hijo aislado (`subprocess.Popen`), abriendo SQLite en modo solo lectura.",
-        "- Cada corrida realiza **3 iteraciones de calentamiento + 10 lotes cronometrados**, calibrando el número de repeticiones internas `K` por lote para que cada lote dure ≥ 15 ms (≥ 150 ms medidos en total).",
-        "- Los tiempos `avg_ms` / `max_ms` y `ops/s` provienen de relojes internos de nanosegundos tras el arranque; `RAM pico (MB)` y `CPU (%)` provienen de los contadores Win32 del proceso completo (incluyendo el RSS base del intérprete en R ~90–120 MB y Python ~55–70 MB frente a binarios nativos AOT en Blood y C).",
+        "### Measurement Protocol",
+        "- Each `(workload, language)` pair runs in an isolated child process (`subprocess.Popen`) with SQLite opened read-only.",
+        "- Each run executes **3 warmup iterations + 10 timed batches**, calibrating internal repetitions `K` per batch so each batch lasts >= 15 ms (>= 150 ms measured total).",
+        "- `Avg (ms)`, `Max (ms)`, and `ops/s` come from nanosecond monotonic timers post-warmup; `Peak RAM (MB)` and `CPU (%)` come from Win32 process counters (including interpreter RSS overhead in R ~90–120 MB and Python ~55–70 MB vs. native AOT binaries in `bstats` and C).",
         "",
-        "## 3. Tabla Comparativa por Función y Lenguaje",
+        "## 3. Comparative Results by Workload",
         "",
-        "| Función | Lenguaje | Tiempo prom (ms) | Tiempo máx (ms) | Rendimiento (ops/s) | RAM pico (MB) | CPU (%) | Queries BD | Paridad verificada | Conclusiones / Cuellos de botella |",
+        "| Workload | Runtime | Avg (ms) | Max (ms) | Throughput (ops/s) | Peak RAM (MB) | CPU (%) | DB Queries | Parity | Notes & Bottlenecks |",
         "|---|---|---:|---:|---:|---:|---:|---:|:---:|---|",
-    ]
+    ])
 
     for w_key, layer, desc in WORKLOADS:
         w_res = results[w_key]
@@ -446,42 +476,26 @@ def write_benchmark_md(
             if lang_k not in w_res:
                 continue
             r = w_res[lang_k]
-            fn_cell = f"`{w_key}` ({layer})" if idx_l == 0 else f"`{w_key}`"
-            note = workload_note(w_key, lang_lbl.split("_")[0], r, best_avg)
+            fn_cell = f"`{w_key}` *({layer})*" if idx_l == 0 else "↳"
+            note = workload_note(w_key, lang_lbl, r, best_avg)
             lines.append(
                 f"| {fn_cell} | **{lang_lbl}** | {r['avg_ms']:.4f} | {r['max_ms']:.4f} | "
                 f"{r['ops_per_sec']:.2f} | {r['peak_rss_mb']:.2f} | {r['cpu_pct']:.1f}% | "
                 f"{r['db_queries']} | {parity_badge} | {note} |"
             )
 
-    # Aggregate summary
     lines.extend([
         "",
-        "## 4. Análisis de Resultados, Cuellos de Botella y Conclusiones",
+        "## 4. Bottleneck Analysis & Conclusions",
         "",
-    ])
-
-    # Compute measured geometric/arithmetic summary per language
-    for lang_k, lang_lbl in active_langs:
-        avgs = [results[w][lang_k]["avg_ms"] for w, _, _ in WORKLOADS if lang_k in results[w]]
-        rss_vals = [results[w][lang_k]["peak_rss_mb"] for w, _, _ in WORKLOADS if lang_k in results[w]]
-        if avgs:
-            lines.append(
-                f"- **{lang_lbl}**: rango de latencia `{min(avgs):.4f} ms – {max(avgs):.4f} ms`, "
-                f"RAM pico mediana `{sorted(rss_vals)[len(rss_vals)//2]:.2f} MB` (máx `{max(rss_vals):.2f} MB`)."
-            )
-
-    lines.extend([
+        "1. **Iterative Nonlinear Modeling (`ts_stl_arima`, `ts_garch_11`)**: In `bstats`, `arima_fit`, `sarima_fit`, and `garch_fit` run multi-start Nelder-Mead + BFGS with finite-difference gradients, full pure-Blood Kalman filter matrix evaluations, and **numerical Hessian computation for standard errors (`se`)** (extra work omitted by C and Python when reporting point MLE/QML estimates). In Python, the pure-bytecode Kalman/GARCH loop inside `scipy.optimize.minimize` dominates latency compared to native machine code in C (`-O2`) and `bstats` (`--release`).",
+        "2. **Dense Linear Algebra (`linalg_chol_solve`, `multi_pca_kmeans_boot`)**: R (`LAPACK`/`BLAS`, using `chol(A)` and thin `svd(R)`) and NumPy/SciPy (`OpenBLAS`/`LAPACK`) delegate `svd` and `cholesky` to AVX2-vectorized C/Fortran routines. `bstats` uses native pure-Blood Jacobi SVD to maintain zero external dependencies, and runs Cholesky twice in `linalg_chol_solve` (once explicitly via `cholesky(A)` to measure factor `L`, and once internally inside `solve_cholesky(A, b)`).",
+        "3. **Aligned 6-Stage `viz_report_e2e` Pipeline**: All 4 runtimes execute the same 6 stages (column audit + IQR 1.5 outlier detection/linear re-imputation, JB/SW normality & moments, Pearson + Spearman correlation, robust STL `n_outer=15`, ADF + KPSS stationarity tests, AICc selection across 10 candidate models [SES, Holt, Holt-Damped, Additive Holt-Winters, 4 ARIMA, 2 SARIMA], 5 SVG outputs, and a 6-section Markdown report). `bstats` `auto_eda` renders full styled SVGs (`PlotConfig`, KDE curves, grids, confidence polygons, axes) and detailed Markdown tables with Hessian SEs, whereas C, R, and Python emit equivalent minimal valid SVG skeletons without Hessian inversion across the 10 candidates.",
+        "4. **Startup & Memory Footprint (RSS)**: Native AOT binaries (`bstats` and C) operate at a fraction of the peak RAM footprint of R 4.4.1 (`Rscript.exe` x64) and Python 3.12 + NumPy/SciPy, which load interpreter and shared-library runtimes per process.",
+        "5. **SQLite Materialization Overhead**: On sub-millisecond workloads (`preprocess_pipeline`, `dist_normal_batch`, `metrics_eval_batch`), reading and materializing SQLite rows accounts for a substantial share of total runtime across all 4 languages.",
         "",
-        "### Principales Cuellos de Botella Detectados y Diferencias Algorítmicas",
-        "1. **Modelado iterativo no lineal (`ts_stl_arima`, `ts_garch_11`)**: En `Blood_Stats`, `arima_fit`, `sarima_fit` y `garch_fit` ejecutan múltiples arranques Nelder-Mead + BFGS con gradientes por diferencias finitas, evaluación completa de matrices del filtro de Kalman en Blood puro y **cálculo de matriz Hessiana numérica para errores estándar (`se`)** (trabajo adicional que C y Python omiten al reportar solo estimaciones puntuales MLE/QML). En Python, el bucle temporal de Kalman/GARCH en bytecode de CPython dentro de `scipy.optimize.minimize` domina la latencia frente al mismo código compilado a máquina en C (`-O2`) y Blood AOT (`--release`).",
-        "2. **Álgebra lineal densa (`linalg_chol_solve`, `multi_pca_kmeans_boot`)**: R (`LAPACK`/`BLAS`, usando `chol(A)` y `svd(R)` thin U/V) y NumPy/SciPy (`OpenBLAS`/`LAPACK`) delegan `svd` y `cholesky` a rutinas vectorizadas AVX2 en C/Fortran. `Blood_Stats` utiliza Jacobi SVD nativo en Blood puro para garantizar cero dependencias externas y además ejecuta la factorización Cholesky dos veces en `linalg_chol_solve` (una explícita en `cholesky(A)` para medir el factor `L` y otra interna dentro de `solve_cholesky(A, b)`).",
-        "3. **Pipeline `viz_report_e2e` alineado (6 etapas)**: Los 4 lenguajes ejecutan las mismas 6 etapas (auditoría de columna + detección IQR 1.5 y re-imputación lineal, normalidad/momentos JB/SW, correlación Pearson + Spearman, STL robusto `n_outer=15`, pruebas ADF + KPSS, selección AICc de 10 modelos candidatos entre SES/Holt/Holt-Damped/Holt-Winters Aditivo/4 ARIMA/2 SARIMA, generación de 5 strings SVG y documento Markdown de 6 secciones). La diferencia restante radica en que `auto_eda` de `Blood_Stats` renderiza SVGs estilizados completos (`PlotConfig`, KDE, grillas, polígonos de intervalo de confianza y ejes) y tablas Markdown extensas con SEs Hessianos, mientras que C, R y Python generan el esqueleto XML válido equivalente de los 5 SVGs y resumen Markdown sin inversión Hessiana en los 10 candidatos.",
-        "4. **Sobrecarga de arranque y memoria (RSS)**: Los binarios AOT nativos (`Blood_Stats` y `C`) operan con una huella de RAM pico muy inferior a R 4.4.1 (`Rscript.exe` real de x64) y Python 3.12 + NumPy/SciPy, los cuales cargan intérpretes y librerías compartidas en cada proceso.",
-        "5. **Serialización/materialización SQLite**: En cargas rápidas (`preprocess_pipeline`, `dist_normal_batch`, `metrics_eval_batch`), la lectura y materialización de filas SQLite representa una fracción sustancial del tiempo total en los 4 lenguajes.",
-        "",
-        "### Paridad Numérica Verificada",
-        "Todas las cargas verificaron paridad numérica dentro de las tolerancias documentadas en `SPEC.md §4.2` (`1e-9`–`1e-8` en descriptiva/distribuciones/métricas/álgebra lineal, `1e-6` en regresión/PCA, `1e-5` en pruebas de hipótesis incluyendo `dw_p`, `1e-4` en STL, `2e-2` en MLE/QML de ARMA/GARCH, `0.25` rel / `0.02` abs en `boot_se` entre PRNGs independientes, y paridad en `fc0` + 10 candidatos + 5 SVGs + Markdown en `viz_report_e2e`).",
+        "### Verified Numerical Parity",
+        "All workloads passed numerical parity checks within documented tolerances (`1e-9`–`1e-8` for descriptive/distributions/metrics/linalg, `1e-6` for regression/PCA, `1e-5` for hypothesis tests including `dw_p`, `1e-4` for STL, `2e-2` for ARMA/GARCH MLE/QML, `0.25` rel / `0.02` abs for `boot_se` across independent PRNGs, and parity on `fc0` + 10 candidates + 5 SVGs + Markdown in `viz_report_e2e`).",
         "",
     ])
 
