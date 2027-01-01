@@ -36,7 +36,7 @@ Package {
     entry: "my_app.main"
     caps: [.Clock, .Fs, .Random, .Stdio]
     deps: [
-        Dep { name: "bstats", source: .Git { url: "https://github.com/kaikoukidd/bstats.git", tag: "v0.1.1" }, caps: [.Clock, .Fs, .Random, .Stdio] }
+        Dep { name: "bstats", source: .Git { url: "https://github.com/kaikoukidd/bstats.git", tag: "v0.2.0" }, caps: [.Clock, .Fs, .Random, .Stdio] }
     ]
     grants: [
         Grant { via: ["bstats", "bsqlite"], source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
