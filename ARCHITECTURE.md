@@ -26,12 +26,14 @@ flowchart TD
     Core --> Desc
     Core --> Dist
     Core --> Metrics
+    Core --> Resamp
     Linalg --> Optim
+    Linalg --> Tests
     Desc --> Tests
     Dist --> Tests
+    Desc --> Reg
+    Dist --> Reg
     Linalg --> Reg
-    Optim --> Reg
-    Tests --> Reg
     Metrics --> Reg
     Desc --> TS
     Linalg --> TS
@@ -40,14 +42,12 @@ flowchart TD
     Tests --> TS
     Metrics --> TS
     Linalg --> Multi
-    Desc --> Multi
-    Core --> Resamp
     Desc --> Resamp
     Desc --> Viz
     Dist --> Viz
     Reg --> Viz
     TS --> Viz
-    Multi --> Viz
+    Optim --> Report
     Preproc --> Report
     Desc --> Report
     Dist --> Report
@@ -75,11 +75,11 @@ bstats/
 │   ├── timeseries/      # ACF, PACF, diff, STL/classical, ADF, KPSS, Ljung-Box, MA, ETS, ARIMA/SARIMA, GARCH
 │   ├── multivariate/    # PCA, K-Means
 │   ├── resampling/      # Simple/stratified sampling, Bootstrap, k-fold
-│   ├── viz/             # Pure SVG (incl. correlation heatmap) generators + write_svg
-│   └── report/          # R7 Auto-EDA: types, CSV/SQLite loaders, pipeline, render_markdown, export
+│   ├── viz/             # 27 pure SVG chart families (incl. correlation heatmap, LM diagnostics) + write_svg
+│   └── report/          # R7 Auto-EDA & R9 Auto-Regression: types, CSV/SQLite loaders, pipelines, markdown, export
 ├── tests/
-│   ├── unit/            # Unit & QA suites in Blood (92 tests) validated against R and E2E
-│   ├── compare/         # Automated comparative suite (190 checks) against R 4.4.1 and Python 3.12
+│   ├── unit/            # Unit & QA suites in Blood (125 tests) validated against R and E2E
+│   ├── compare/         # Automated comparative suite (299 checks) against R 4.4.1 and Python 3.12
 │   └── qa/              # Isolated SQLite QA harness with fixtures and rollback verification
 ├── benchmarks/          # Multi-language benchmark harness (Blood, C, R, Python) on shared SQLite
 ├── examples/            # Executable examples and sample SVG outputs
@@ -88,10 +88,11 @@ bstats/
 ├── BENCHMARK.md         # Measured multi-language benchmark report
 ├── CONTRIBUTING.md
 ├── DOCUMENTATION.md     # Complete technical usage guide
+├── LICENSE
 ├── llms.txt             # Compact signature index and recipes for AI agents
 ├── package.blood
 ├── README.md
-├── ROADMAP.md
+├── VISUALIZATION.md     # Catalog of all 27 SVG chart families
 ├── workspace.blood
 └── .gitignore
 ```

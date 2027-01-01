@@ -8,9 +8,9 @@
 
 - **Pure mathematical core**: all statistical, numerical, modeling, and rendering functions are pure (no I/O or global mutable state). Only disk/SQLite loaders (`src/report/loaders.blood`) and exporters (`write_svg`, `export_report`, `run_auto_eda_*`) declare `needs { std.sys.Fs }`.
 - **Time Series priority**: `diff`, ACF/PACF, classical and STL decomposition, ADF, KPSS, Ljung-Box, SMA/EMA/WMA, SES/Holt/Holt-Winters, full **ARIMA/SARIMA** models with confidence intervals, and **GARCH(p,q)** volatility modeling.
-- **100% pure-Blood visualization**: 10 standalone vector `.svg` chart families (histogram + KDE, boxplot, Q-Q plot, ARIMA/GARCH forecasts with confidence bands, ACF/PACF correlograms, 4-panel decomposition, scatter + OLS line, residuals vs. fitted, 2D PCA/K-Means projection, and correlation heatmap).
+- **100% pure-Blood visualization**: 27 standalone vector `.svg` chart families (histogram + KDE, boxplot, Q-Q plot, ARIMA/GARCH forecasts with confidence bands, ACF/PACF correlograms, 4-panel decomposition, scatter + OLS line, residuals vs. fitted, 2D PCA/K-Means projection, and correlation heatmap).
 - **Automated Analyst (`bstats.report`)**: end-to-end pipeline using Blood's native **`csv`** and **`bsqlite`** packages for data audit/imputation, normality tests with textual interpretation, significant correlations, deseasonalization, automatic forecast selection (AICc/RMSE), and export to `REPORT.md` + `charts/*.svg`.
-- **Real numerical validation**: 109 Blood unit tests (`tests/unit/`), 301 comparative checks against **R `4.4.1`** and **Python `3.12` (`numpy`/`scipy`)** (`tests/compare/run_compare.py`), isolated SQLite QA harness (`tests/qa/qa_sqlite_harness.py`), and 12-workload multi-language benchmark (`BENCHMARK.md`).
+- **Real numerical validation**: 125 Blood unit tests (`tests/unit/`), 299 comparative checks against **R `4.4.1`** and **Python `3.12` (`numpy`/`scipy`)** (`tests/compare/run_compare.py`), isolated SQLite QA harness (`tests/qa/qa_sqlite_harness.py`), and 12-workload multi-language benchmark (`BENCHMARK.md`).
 
 ## Installation & Requirements
 
@@ -67,11 +67,11 @@ blood check
 # Static linter
 blood lint
 
-# Run all 109 unit tests (R1-R9 + QA) without verdict cache
+# Run all 125 unit tests (R1-R9 + QA) without verdict cache
 $env:BLOOD_NO_VERDICT_CACHE = "1"
 blood test
 
-# Run 301 comparative checks against R 4.4.1 and Python 3.12
+# Run 299 comparative checks against R 4.4.1 and Python 3.12
 python tests/compare/run_compare.py
 
 # Run isolated SQLite QA harness
@@ -100,12 +100,12 @@ blood run blood_stats_examples.main
 | `bstats.regression` | `src/regression/{ols,logistic,regularized,econometrics,diagnostics,wls_gls_iv,glm_rlm}.blood` | OLS, WLS, GLS, polynomial, logistic, Poisson GLM, Huber `rlm`, Ridge, Lasso, 2SLS (`iv_2sls`), VIF, condition number, influence (`hatvalues`/`cooks_distance`/etc.), Wald/ANOVA, HC/HAC, PW/CO | None (pure) |
 | `bstats.multivariate` | `src/multivariate/{pca,kmeans}.blood` | SVD-based PCA, `pca_transform`, K-Means++ | None (pure) |
 | `bstats.resampling` | `src/resampling/resampling.blood` | Simple & stratified sampling, `bootstrap`, `kfold_splits`, `cross_validate` | None (pure) |
-| `bstats.viz` | `src/viz/{svg_core,svg_charts,svg_charts_extra,svg_charts_stat,svg_lm_diagnostics}.blood` | 26 pure SVG chart families (incl. `svg_violin_plot`, `svg_ecdf`, `svg_roc_curve`, `svg_irf`, `svg_fevd`, themes/palettes/legend positioning in `PlotConfig`); isolated `write_svg` | Pure except `write_svg` (`std.sys.Fs`) |
+| `bstats.viz` | `src/viz/{svg_core,svg_charts,svg_charts_extra,svg_charts_stat,svg_lm_diagnostics}.blood` | 27 pure SVG chart families (incl. `svg_violin_plot`, `svg_ecdf`, `svg_roc_curve`, `svg_irf`, `svg_fevd`, themes/palettes/legend positioning in `PlotConfig`); isolated `write_svg` | Pure except `write_svg` (`std.sys.Fs`) |
 | `bstats.report` | `src/report/{types,loaders,pipeline,markdown,export,regression_report}.blood` | **R7 Auto-EDA** & **R9 Auto-Regression**: `parse_csv`, CSV/SQLite loaders, `auto_eda`, `auto_regression_report`, `render_*`, `export_*` | Pure except disk/SQLite loaders & exporters (`std.sys.Fs`) |
 
 ## Available Functions & Validated Tolerances vs. R / Python
 
-Exact tolerances verified by `python tests/compare/run_compare.py` against **R `4.4.1`** and **Python `3.12` (`numpy`/`scipy`)** (301 checks):
+Exact tolerances verified by `python tests/compare/run_compare.py` against **R `4.4.1`** and **Python `3.12` (`numpy`/`scipy`)** (299 checks):
 
 | Module | Key Functions | Reference | Checks | Validated Tolerance (`abs_tol` / `rel_tol`) |
 |---|---|---|---:|---|
@@ -113,14 +113,15 @@ Exact tolerances verified by `python tests/compare/run_compare.py` against **R `
 | `optim` | `bfgs`, `nelder_mead`, `mle_maximize`, `mle_se` | R `stats::optim` / analytical MLE | 7 | `1e-6` (BFGS/MLE), `1e-5` (Nelder-Mead Rosenbrock) |
 | `preprocess` | `impute_linear`, `impute_ffill_bfill`, `outliers_iqr`, `outliers_mad`, `scale_zscore`, `scale_zscore_pop`, `boxcox_auto` | R `stats::scale` / `scipy.stats.boxcox` | 7 | `1e-10` (imputation/outliers), `1e-8` / `1e-7` (`zscore`), `1e-5` (`boxcox_auto`) |
 | `descriptive` | `mean`, `geometric_mean`, `harmonic_mean`, `median`, `variance`, `sd`, `mad_raw`, `iqr`, `quantile_type` (`1..=9`), `skewness`, `kurtosis`, `cov_matrix`, `cor_matrix` | R `stats` | 21 | `1e-10` / `1e-10` |
-| `distributions` | `d*`/`p*`/`q*`/`r*` for Normal, t, $\chi^2$, F, Exponential, Gamma, Beta, Uniform, Binomial, Poisson, plus `ptukey`/`qtukey` | R `stats` + KS GoF (`scipy.stats`) | 44 | `1e-9` / `1e-8` (+ KS `p >= 0.005` on 2000 `r*` draws; `ptukey` `1e-4`, `qtukey` `1e-3`) |
+| `distributions` | `d*`/`p*`/`q*`/`r*` for Normal, t, $\chi^2$, F, Exponential, Gamma, Beta, Uniform, Binomial, Poisson, plus `ptukey`/`qtukey` | R `stats` + KS GoF (`scipy.stats`) | 42 | `1e-9` / `1e-8` (+ KS `p >= 0.005` on 2000 `r*` draws; `ptukey` `1e-4`, `qtukey` `1e-3`) |
 | `metrics` | `rmse`, `mae`, `mape`, `smape`, `aic`, `aicc`, `bic`, `aic_rss` | R `forecast::accuracy` / `stats::AIC`, `BIC` | 8 | `1e-10` / `1e-10` |
-| `tests` | `shapiro_wilk` (AS R94), `jarque_bera`, `ks_test_*`, `anderson_darling`, `t_test_*`, `anova_one_way`, `mann_whitney_u`, `wilcoxon_signed_rank`, `kruskal_wallis`, `chisq_*`, `fisher_exact`, `levene_test`, `bartlett_test`, `breusch_pagan`, `white_test`, `durbin_watson*`, `breusch_godfrey`, `reset_test`, `arch_lm_test`, `goldfeld_quandt`, `chow_test`, `cusum_test`, `cor_test`, `var_test`, `p_adjust`, `prop_test_*`, `binom_test`, `mcnemar_test`, `tukey_hsd` | R `stats` / `tseries` / `lmtest` / `car` + `scipy.stats.anderson` | 45 | Stat: `1e-7` (`1e-6` Shapiro-Wilk), p-val: `1e-5` / `1e-5` (`tukey_hsd` `1e-3`) |
-| `timeseries` | `diff`, `acf`, `pacf`, `ccf`, `sma`, `decompose_classical`, `stl`, `adf_test`, `adf_test_with`, `pp_test`, `kpss_test`, `ljung_box`, `box_pierce`, `granger_test`, `engle_granger`, `ses`, `holt`, `holt_winters`, `arima_fit`, `sarima_fit`, `arimax_fit`, `auto_arima`, `var_fit`, `irf`, `fevd`, `johansen_test`, `garch_fit` | R `stats` / `forecast` / `tseries` / `lmtest` / `urca` + Python QML `GARCH(1,1)` | 48 | Ops/CCF/VAR/IRF/FEVD: `1e-10`–`1e-7`; STL/PP/Granger/Johansen: `1e-6`–`1e-5`; ARIMA/ARIMAX: `5e-3`–`2e-2`; GARCH(1,1): `5e-3` |
-| `regression` | `ols`, `ols_simple`, `wls`, `gls`, `poly_fit`, `logistic_fit`, `ridge_fit`, `lasso_fit`, `vif`, `confint`, `vcov_hc`, `vcov_hac`, `coef_test`, `prais_winsten`, `cochrane_orcutt`, `condition_number`, `hatvalues`/`rstandard`/`rstudent`/`cooks_distance`/`dffits`, `ols_predict_interval`, `wald_test`/`linear_hypothesis`, `anova_models`, `iv_2sls`, `glm_poisson`, `rlm` | R `stats::lm`/`glm`, `car`, `sandwich`, `MASS::rlm` + Python Ridge/Lasso KKT | 64 | OLS/WLS/GLS/2SLS/influence/intervals/Wald/ANOVA: `1e-8`–`1e-7`; Logistic/Poisson/Lasso: `1e-6`; `rlm`: `1e-5` |
+| `tests` | `shapiro_wilk` (AS R94), `jarque_bera`, `ks_test_*`, `anderson_darling`, `t_test_*`, `anova_one_way`, `mann_whitney_u`, `wilcoxon_signed_rank`, `kruskal_wallis`, `chisq_*`, `fisher_exact`, `levene_test`, `bartlett_test`, `breusch_pagan`, `white_test`, `durbin_watson*`, `breusch_godfrey`, `reset_test`, `arch_lm_test`, `goldfeld_quandt`, `chow_test`, `cusum_test`, `cor_test`, `var_test`, `p_adjust`, `prop_test_*`, `binom_test`, `mcnemar_test`, `tukey_hsd` | R `stats` / `tseries` / `lmtest` / `car` + `scipy.stats.anderson` | 20 | Stat: `1e-7` (`1e-6` Shapiro-Wilk), p-val: `1e-5` / `1e-5` (`tukey_hsd` `1e-3`) |
+| `timeseries` | `diff`, `acf`, `pacf`, `ccf`, `sma`, `decompose_classical`, `stl`, `adf_test`, `adf_test_with`, `pp_test`, `kpss_test`, `ljung_box`, `box_pierce`, `granger_test`, `engle_granger`, `ses`, `holt`, `holt_winters`, `arima_fit`, `sarima_fit`, `arimax_fit`, `auto_arima`, `var_fit`, `irf`, `fevd`, `johansen_test`, `garch_fit` | R `stats` / `forecast` / `tseries` / `lmtest` / `urca` + Python QML `GARCH(1,1)` | 33 | Ops/CCF/VAR/IRF/FEVD: `1e-10`–`1e-7`; STL/PP/Granger/Johansen: `1e-6`–`1e-5`; ARIMA/ARIMAX: `5e-3`–`2e-2`; GARCH(1,1): `5e-3` |
+| `regression` | `ols`, `ols_simple`, `wls`, `gls`, `poly_fit`, `logistic_fit`, `ridge_fit`, `lasso_fit`, `vif`, `confint`, `vcov_hc`, `vcov_hac`, `coef_test`, `prais_winsten`, `cochrane_orcutt`, `condition_number`, `hatvalues`/`rstandard`/`rstudent`/`cooks_distance`/`dffits`, `ols_predict_interval`, `wald_test`/`linear_hypothesis`, `anova_models`, `iv_2sls`, `glm_poisson`, `rlm` | R `stats::lm`/`glm`, `car`, `sandwich`, `MASS::rlm` + Python Ridge/Lasso KKT | 32 | OLS/WLS/GLS/2SLS/influence/intervals/Wald/ANOVA: `1e-8`–`1e-7`; Logistic/Poisson/Lasso: `1e-6`; `rlm`: `1e-5` |
 | `multivariate` | `pca`, `pca_transform`, `kmeans` | R `stats::prcomp` / exact SSE | 3 | PCA sdev & cosine alignment: `1e-8`; K-Means inertia: `1e-6` |
 | `resampling` | `sample_indices`, `sample_f64`, `stratified_sample_indices`, `bootstrap`, `kfold_splits`, `cross_validate` | Exact mean / theoretical SE / exhaustive partition | 4 | Estimate: `1e-10`; bootstrap SE: `|Δ| <= 0.08` |
-| `viz` | 21 SVG families (incl. `svg_forecast_xy`, `svg_arima_forecast_xy`, `svg_correlation_heatmap`, `svg_scatter_matrix`, `svg_lm_diagnostics`) | XML `ElementTree` + structural elements | 22 | Well-formed XML, no `NaN`/`Infinity`, panels/bands/dashed lines |
+| `viz` | 27 SVG families (incl. `svg_forecast_xy`, `svg_arima_forecast_xy`, `svg_correlation_heatmap`, `svg_scatter_matrix`, `svg_lm_diagnostics`) | XML `ElementTree` + structural elements | 22 | Well-formed XML, no `NaN`/`Infinity`, panels/bands/dashed lines |
+| `phase9_ext` | R9 extensions across `distributions` (`ptukey`/`qtukey`), `tests`, `timeseries` (`var_fit`/`irf`/`fevd`/`johansen_test`/`arimax_fit`/`auto_arima`), and `regression` (`wls`/`gls`/`iv_2sls`/`glm_poisson`/`rlm`/influence/Wald/ANOVA) | R `stats` / `car` / `MASS` / `urca` / `vars` | 88 | Same per-module tolerances as above |
 | `report` (**R7/R9**) | `parse_csv`, `load_csv_file`, `load_sqlite_*`, `auto_eda`, `auto_eda_series`, `auto_regression_report`, `render_*`, `export_*`, `run_auto_eda_*` | Blood E2E tests (`MemFs`, `csv`, `bsqlite`) | — | Verified in `report_tests.blood` & `phase9_ext_tests.blood` (`REPORT.md` + valid XML SVGs) |
 
 See all exact signatures in [API_REFERENCE.md](./API_REFERENCE.md) or the compact AI-agent index [llms.txt](./llms.txt).
@@ -237,8 +238,8 @@ Any additional reference library or algorithm added to `tests/compare/` or docum
 ## Documentation
 
 - [API_REFERENCE.md](./API_REFERENCE.md) — full human API reference (types, signatures, errors, effects, and tolerances).
-- [VISUALIZATION.md](./VISUALIZATION.md) — catalog of all 26 SVG chart families with previews.
-- [DOCUMENTATION.md](./DOCUMENTATION.md) — complete technical usage guide (266 public functions, 53 types/constants).
+- [VISUALIZATION.md](./VISUALIZATION.md) — catalog of all 27 SVG chart families with previews.
+- [DOCUMENTATION.md](./DOCUMENTATION.md) — complete technical usage guide (352 public functions, 94 types/constants).
 - [BENCHMARK.md](./BENCHMARK.md) — multi-language benchmark report (Blood vs C vs R vs Python).
 - [llms.txt](./llms.txt) — compact exact-signature index and recipes optimized for AI agents.
 - [ARCHITECTURE.md](./ARCHITECTURE.md) — modular DAG design and repository layout.
