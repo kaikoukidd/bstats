@@ -2,7 +2,7 @@
 
 **`bstats`** is a statistical modeling and time-series forecasting **library** written in **Blood** (`>= 0.0.28`) for data analysts, econometricians, and Blood developers. Inspired by R (`stats`, `forecast`, `tseries`) and `SciPy.stats`, it leverages Blood's algebraic effect system to keep its mathematical, numerical, and SVG rendering core **100% pure** (`caps: []` / zero I/O), while isolating `csv` and `bsqlite` ingestion and `REPORT.md`/`.svg` export behind `std.sys.Fs` and compiling to fast native AOT binaries.
 
-> **Early Development (`v0.1.1`)**: Public APIs and signatures may change without notice; validate before critical production use.
+> **Early Development (`v0.2.0`)**: Public APIs and signatures may change without notice; validate before critical production use.
 
 ## Key Features
 
