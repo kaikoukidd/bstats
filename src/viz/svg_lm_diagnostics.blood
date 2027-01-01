@@ -422,7 +422,7 @@ pub fn svg_lm_diagnostics(
     let top_rv = top_k_indices(rv_scores, rv_valid, k_rv)
     let top_qq = top_k_indices(qq_scores, qq_valid, k_qq)
 
-    let tc = get_theme_colors(cfg.theme)
+    let tc = resolve_theme_colors(cfg)
     let sb = std.text.Builder.new()
     push_svg_header(mut sb, cfg)
 

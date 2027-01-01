@@ -37,7 +37,7 @@ pub fn svg_violin_plot(
     let b = compute_plot_bounds(cfg)
     let x_dummy = nice_range(0.0, ng.to_f64(), 2)
     let y_scale = build_axis_scale(g_min, g_max, 6, cfg.y_min, cfg.y_max, cfg.y_step)
-    let tc = get_theme_colors(cfg.theme)
+    let tc = resolve_theme_colors(cfg)
 
     let sb = std.text.Builder.new()
     push_svg_header(mut sb, cfg)
@@ -232,7 +232,7 @@ pub fn svg_ecdf(
     let b = compute_plot_bounds(cfg)
     let x_scale = build_axis_scale(x_min, x_max, 6, cfg.x_min, cfg.x_max, cfg.x_step)
     let y_scale = build_axis_scale(0.0, 1.0, 6, cfg.y_min, cfg.y_max, cfg.y_step)
-    let tc = get_theme_colors(cfg.theme)
+    let tc = resolve_theme_colors(cfg)
 
     let sb = std.text.Builder.new()
     push_svg_header(mut sb, cfg)
@@ -389,7 +389,7 @@ pub fn svg_roc_curve(
     let b = compute_plot_bounds(cfg)
     let x_scale = build_axis_scale(0.0, 1.0, 6, cfg.x_min, cfg.x_max, cfg.x_step)
     let y_scale = build_axis_scale(0.0, 1.0, 6, cfg.y_min, cfg.y_max, cfg.y_step)
-    let tc = get_theme_colors(cfg.theme)
+    let tc = resolve_theme_colors(cfg)
     let col = resolve_color(cfg, 0)
 
     let sb = std.text.Builder.new()
@@ -510,7 +510,7 @@ pub fn svg_irf(
     let b = compute_plot_bounds(cfg)
     let x_scale = build_axis_scale(0.0, (nh - 1).to_f64(), 6, cfg.x_min, cfg.x_max, cfg.x_step)
     let y_scale = build_axis_scale(y_min, y_max, 6, cfg.y_min, cfg.y_max, cfg.y_step)
-    let tc = get_theme_colors(cfg.theme)
+    let tc = resolve_theme_colors(cfg)
     let col = resolve_color(cfg, 0)
 
     let sb = std.text.Builder.new()
@@ -605,7 +605,7 @@ pub fn svg_fevd(
     let b = compute_plot_bounds(cfg)
     let x_dummy = nice_range(0.0, nh.to_f64(), 2)
     let y_scale = build_axis_scale(0.0, 1.0, 6, cfg.y_min, cfg.y_max, cfg.y_step)
-    let tc = get_theme_colors(cfg.theme)
+    let tc = resolve_theme_colors(cfg)
 
     let sb = std.text.Builder.new()
     push_svg_header(mut sb, cfg)

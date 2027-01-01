@@ -25,6 +25,32 @@ pub enum LegendPos {
 }
 
 @derive(Show)
+pub struct CustomTheme {
+    pub bg: Option<str> = .None
+    pub title: Option<str> = .None
+    pub subtitle: Option<str> = .None
+    pub label: Option<str> = .None
+    pub axis: Option<str> = .None
+    pub tick: Option<str> = .None
+    pub grid: Option<str> = .None
+    pub legend_bg: Option<str> = .None
+    pub legend_border: Option<str> = .None
+    pub legend_text: Option<str> = .None
+    pub panel_bg: Option<str> = .None
+    pub panel_border: Option<str> = .None
+    pub ink: Option<str> = .None
+    pub history: Option<str> = .None
+    pub fitted: Option<str> = .None
+    pub forecast: Option<str> = .None
+    pub forecast_text: Option<str> = .None
+    pub outlier: Option<str> = .None
+    pub outlier_stroke: Option<str> = .None
+    pub outlier_text: Option<str> = .None
+    pub ci_fill: Option<str> = .None
+    pub divider: Option<str> = .None
+}
+
+@derive(Show)
 pub struct PlotConfig {
     pub width: f64 = 800.0
     pub height: f64 = 500.0
@@ -51,6 +77,7 @@ pub struct PlotConfig {
     pub max_data_labels: Option<u64> = .None
     pub max_outlier_labels: Option<u64> = .None
     pub show_outliers: Option<bool> = .None
+    pub custom_theme: Option<CustomTheme> = .None
 }
 
 pub fn escape_xml(s: str) -> str {
@@ -160,6 +187,33 @@ priv fn validate_plot_config(cfg: PlotConfig) fails { bstats.core.StatsError } {
             }
         }
     }
+    match cfg.custom_theme {
+        .Some(ct) => {
+            let ct_fields: [Option<str>; 22] = [
+                ct.bg.clone(), ct.title.clone(), ct.subtitle.clone(), ct.label.clone(),
+                ct.axis.clone(), ct.tick.clone(), ct.grid.clone(), ct.legend_bg.clone(),
+                ct.legend_border.clone(), ct.legend_text.clone(), ct.panel_bg.clone(),
+                ct.panel_border.clone(), ct.ink.clone(), ct.history.clone(),
+                ct.fitted.clone(), ct.forecast.clone(), ct.forecast_text.clone(),
+                ct.outlier.clone(), ct.outlier_stroke.clone(), ct.outlier_text.clone(),
+                ct.ci_fill.clone(), ct.divider.clone(),
+            ]
+            for opt_c in ct_fields {
+                match opt_c {
+                    .Some(c) => {
+                        if !is_valid_svg_color(c) {
+                            fail bstats.core.StatsError.OutOfRange {
+                                param: "cfg.custom_theme",
+                                message: "invalid SVG color in custom_theme; expected hex (#rgb/#rrggbb/#rrggbbaa) or ASCII color name",
+                            }
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
+        .None => {}
+    }
 }
 
 priv struct ThemeColors {
@@ -260,6 +314,44 @@ priv fn get_theme_colors(theme: PlotTheme) -> ThemeColors {
             outlier_text: "#b91c1c",
             ci_fill: "#3b82f6",
             divider: "#6b7280",
+        },
+    }
+}
+
+priv fn opt_color(o: Option<str>, fallback: str) -> str {
+    match o {
+        .Some(v) => v.clone(),
+        .None => fallback,
+    }
+}
+
+priv fn resolve_theme_colors(cfg: PlotConfig) -> ThemeColors {
+    let base = get_theme_colors(cfg.theme)
+    match cfg.custom_theme {
+        .None => base,
+        .Some(ct) => ThemeColors {
+            bg: opt_color(ct.bg, base.bg),
+            title: opt_color(ct.title, base.title),
+            subtitle: opt_color(ct.subtitle, base.subtitle),
+            label: opt_color(ct.label, base.label),
+            axis: opt_color(ct.axis, base.axis),
+            tick: opt_color(ct.tick, base.tick),
+            grid: opt_color(ct.grid, base.grid),
+            legend_bg: opt_color(ct.legend_bg, base.legend_bg),
+            legend_border: opt_color(ct.legend_border, base.legend_border),
+            legend_text: opt_color(ct.legend_text, base.legend_text),
+            panel_bg: opt_color(ct.panel_bg, base.panel_bg),
+            panel_border: opt_color(ct.panel_border, base.panel_border),
+            ink: opt_color(ct.ink, base.ink),
+            history: opt_color(ct.history, base.history),
+            fitted: opt_color(ct.fitted, base.fitted),
+            forecast: opt_color(ct.forecast, base.forecast),
+            forecast_text: opt_color(ct.forecast_text, base.forecast_text),
+            outlier: opt_color(ct.outlier, base.outlier),
+            outlier_stroke: opt_color(ct.outlier_stroke, base.outlier_stroke),
+            outlier_text: opt_color(ct.outlier_text, base.outlier_text),
+            ci_fill: opt_color(ct.ci_fill, base.ci_fill),
+            divider: opt_color(ct.divider, base.divider),
         },
     }
 }
@@ -560,7 +652,7 @@ priv fn map_y(val: f64, y_min: f64, y_max: f64, b: PlotBounds) -> f64 {
 
 priv fn push_svg_header(mut sb: std.text.Builder, cfg: PlotConfig) {
     sb.reserve(8192)
-    let tc = get_theme_colors(cfg.theme)
+    let tc = resolve_theme_colors(cfg)
     let ws = fmt_coord(cfg.width)
     let hs = fmt_coord(cfg.height)
     sb.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
@@ -583,7 +675,7 @@ priv fn push_svg_header(mut sb: std.text.Builder, cfg: PlotConfig) {
 }
 
 priv fn push_svg_title_and_labels(mut sb: std.text.Builder, cfg: PlotConfig, b: PlotBounds) {
-    let tc = get_theme_colors(cfg.theme)
+    let tc = resolve_theme_colors(cfg)
     if !cfg.title.is_empty() {
         let tx = fmt_coord(cfg.width * 0.5)
         let ty = if cfg.subtitle.is_empty() {
@@ -654,7 +746,7 @@ priv fn push_xy_grid_and_axes(
     show_grid: bool,
     draw_x_ticks: bool,
 ) {
-    push_xy_grid_and_axes_themed(mut sb, b, xs, ys, show_grid, draw_x_ticks, .Light)
+    push_xy_grid_and_axes_themed(mut sb, b, xs, ys, show_grid, draw_x_ticks, get_theme_colors(.Light))
 }
 
 priv fn push_xy_grid_and_axes_cfg(
@@ -665,7 +757,7 @@ priv fn push_xy_grid_and_axes_cfg(
     ys: NiceScale,
     draw_x_ticks: bool,
 ) {
-    push_xy_grid_and_axes_themed(mut sb, b, xs, ys, cfg.show_grid, draw_x_ticks, cfg.theme)
+    push_xy_grid_and_axes_themed(mut sb, b, xs, ys, cfg.show_grid, draw_x_ticks, resolve_theme_colors(cfg))
 }
 
 priv fn push_xy_grid_and_axes_themed(
@@ -675,10 +767,9 @@ priv fn push_xy_grid_and_axes_themed(
     ys: NiceScale,
     show_grid: bool,
     draw_x_ticks: bool,
-    theme: PlotTheme,
+    tc: ThemeColors,
 ) {
     sb.reserve((xs.ticks.len() + ys.ticks.len()) * 160 + 512)
-    let tc = get_theme_colors(theme)
     let x0 = fmt_coord(b.x)
     let x1 = fmt_coord(b.x + b.w)
     let y0 = fmt_coord(b.y)
@@ -808,7 +899,7 @@ priv fn push_legend_cfg(mut sb: std.text.Builder, cfg: PlotConfig, b: PlotBounds
     if entries.len() == 0 {
         return
     }
-    let tc = get_theme_colors(cfg.theme)
+    let tc = resolve_theme_colors(cfg)
     let max_chars = cfg.legend_title.len()
     for e in entries {
         if e.label.len() > max_chars {

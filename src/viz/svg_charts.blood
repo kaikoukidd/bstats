@@ -645,7 +645,7 @@ priv fn svg_forecast_xy_impl(
         }
     }
 
-    let tc = get_theme_colors(cfg.theme)
+    let tc = resolve_theme_colors(cfg)
     let sb = std.text.Builder.new()
     push_svg_header(mut sb, cfg)
     push_xy_grid_and_axes_cfg(mut sb, cfg, b, x_scale, y_scale, true)
