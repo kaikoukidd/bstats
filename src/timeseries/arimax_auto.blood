@@ -19,6 +19,7 @@ pub struct AutoArimaConfig {
     pub period: u64 = 1
     pub max_order: u64 = 5
     pub stepwise: bool = true
+    pub allow_drift: bool = true
     pub tol_profile: bstats.optim.ToleranceProfile = .Strict
 }
 
@@ -272,6 +273,18 @@ pub fn arimax_fit_with_profile(
     include_mean: bool,
     profile: bstats.optim.ToleranceProfile,
 ) -> ArimaxModel fails { bstats.core.StatsError } {
+    arimax_fit_impl(y, xreg, order, seasonal, include_mean, true, profile)?
+}
+
+priv fn arimax_fit_impl(
+    y: [f64],
+    xreg: bstats.core.Matrix,
+    order: ArimaOrder,
+    seasonal: SeasonalOrder,
+    include_mean: bool,
+    compute_se: bool,
+    profile: bstats.optim.ToleranceProfile,
+) -> ArimaxModel fails { bstats.core.StatsError } {
     bstats.core.check_non_empty(y, "arimax_fit: y")?
     if xreg.rows == 0 || xreg.cols == 0 {
         fail bstats.core.StatsError.EmptyInput { context: "arimax_fit: xreg" }
@@ -368,9 +381,15 @@ pub fn arimax_fit_with_profile(
     }
 
     // Initial ARMA parameters from fitting SARIMA on initial regression residuals
-    let eta0 = arimax_subtract_xreg(y, xreg, beta0)
-    let init_arima = sarima_fit_no_se_with_profile(eta0, order, seasonal, has_mean, profile)?
-    let u0 = pack_theta_to_u(init_arima.ar, init_arima.ma, init_arima.sar, init_arima.sma, mu0, has_mean)
+    let u0: Vec<f64> = if n_arma > 0 {
+        let eta0 = arimax_subtract_xreg(y, xreg, beta0)
+        let init_arima = sarima_fit_no_se_with_profile(eta0, order, seasonal, has_mean, profile)?
+        pack_theta_to_u(init_arima.ar, init_arima.ma, init_arima.sar, init_arima.sma, mu0, has_mean)
+    } else if has_mean {
+        [mu0]
+    } else {
+        Vec.new()
+    }
 
     let theta0: Vec<f64> = Vec.with_capacity(n_u + nx)
     for v in u0 { theta0.push(v) }
@@ -422,10 +441,14 @@ pub fn arimax_fit_with_profile(
         }
     }
 
-    let se_f = compute_arimax_se(
-        y_d, x_d, order.p, order.q, seasonal.p, seasonal.q, eff_period, has_mean,
-        ar_f, ma_f, sar_f, sma_f, mu_f, beta_opt, u_opt, best_theta,
-    )
+    let se_f = if compute_se {
+        compute_arimax_se(
+            y_d, x_d, order.p, order.q, seasonal.p, seasonal.q, eff_period, has_mean,
+            ar_f, ma_f, sar_f, sma_f, mu_f, beta_opt, u_opt, best_theta,
+        )
+    } else {
+        Vec.new()
+    }
 
     let aic_val = bstats.metrics.aic(ll_f, k_aic)
     let aicc_val = bstats.metrics.aicc(ll_f, k_aic, n_used)?
@@ -533,6 +556,42 @@ pub fn arimax_forecast(
     }
 }
 
+priv fn drift_xreg_matrix(n: u64) -> bstats.core.Matrix {
+    let data: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        data.push((i + 1).to_f64())
+    }
+    bstats.core.Matrix { rows: n, cols: 1, data }
+}
+
+priv fn arimax_to_arima_with_drift(
+    move ax: ArimaxModel,
+    x_orig: [f64],
+) -> ArimaModel {
+    let m = ax.arima
+    let drift = if ax.xreg_coefs.len() > 0 { ax.xreg_coefs[0] } else { 0.0 }
+    ArimaModel {
+        order: m.order,
+        seasonal: m.seasonal,
+        ar: m.ar,
+        ma: m.ma,
+        sar: m.sar,
+        sma: m.sma,
+        intercept: drift,
+        include_mean: true,
+        sigma2: m.sigma2,
+        loglik: m.loglik,
+        aic: m.aic,
+        aicc: m.aicc,
+        bic: m.bic,
+        se: m.se,
+        residuals: m.residuals,
+        fitted: m.fitted,
+        x_orig: x_orig.to_vec(),
+        n_used: m.n_used,
+    }
+}
+
 priv fn auto_arima_try_fit(
     x: [f64],
     p: u64,
@@ -543,12 +602,24 @@ priv fn auto_arima_try_fit(
     sq: u64,
     period: u64,
     include_mean: bool,
+    with_drift: bool,
     profile: bstats.optim.ToleranceProfile,
 ) -> Option<ArimaModel> {
     let ord = ArimaOrder { p, d, q }
     let seas = SeasonalOrder { p: sp, d: sd, q: sq, period }
-    let res: Result<ArimaModel, bstats.core.StatsError> = try {
-        sarima_fit_no_se_with_profile(x, ord, seas, include_mean, profile)?
+    let res: Result<ArimaModel, bstats.core.StatsError> = if with_drift {
+        let xreg = drift_xreg_matrix(x.len())
+        let ax_res: Result<ArimaxModel, bstats.core.StatsError> = try {
+            arimax_fit_impl(x, xreg, ord, seas, false, false, profile)?
+        }
+        match move ax_res {
+            .Ok(ax) => .Ok(arimax_to_arima_with_drift(move ax, x)),
+            .Err(e) => .Err(e),
+        }
+    } else {
+        try {
+            sarima_fit_no_se_with_profile(x, ord, seas, include_mean, profile)?
+        }
     }
     match move res {
         .Ok(m) => {
@@ -620,10 +691,12 @@ pub fn auto_arima(
     }
 
     let allow_mean = (d + sd) == 0
+    let can_drift = cfg.allow_drift && (d == 1 && sd == 0)
     let best_p: u64 = 0
     let best_q: u64 = 0
     let best_sp: u64 = 0
     let best_sq: u64 = 0
+    let best_drift = false
     let best_aicc = std.f64.INFINITY
     let found = false
 
@@ -649,14 +722,28 @@ pub fn auto_arima(
         for sc in seeds {
             let (cp, cq, csp, csq) = sc
             if cp <= cfg.max_p && cq <= cfg.max_q && csp <= eff_max_sp && csq <= eff_max_sq {
-                if auto_arima_try_fit(x, cp, d, cq, csp, sd, csq, eff_period, allow_mean, cfg.tol_profile) is .Some(m) {
+                if auto_arima_try_fit(x, cp, d, cq, csp, sd, csq, eff_period, allow_mean, false, cfg.tol_profile) is .Some(m) {
                     if m.aicc < best_aicc {
                         best_aicc = m.aicc
                         best_p = cp
                         best_q = cq
                         best_sp = csp
                         best_sq = csq
+                        best_drift = false
                         found = true
+                    }
+                }
+                if can_drift {
+                    if auto_arima_try_fit(x, cp, d, cq, csp, sd, csq, eff_period, allow_mean, true, cfg.tol_profile) is .Some(m) {
+                        if m.aicc < best_aicc {
+                            best_aicc = m.aicc
+                            best_p = cp
+                            best_q = cq
+                            best_sp = csp
+                            best_sq = csq
+                            best_drift = true
+                            found = true
+                        }
                     }
                 }
             }
@@ -668,33 +755,38 @@ pub fn auto_arima(
             let cur_q = best_q
             let cur_sp = best_sp
             let cur_sq = best_sq
-            let neighbors: Vec<(u64, u64, u64, u64)> = Vec.new()
-            if cur_p > 0 { neighbors.push((cur_p - 1, cur_q, cur_sp, cur_sq)) }
-            if cur_p + 1 <= cfg.max_p { neighbors.push((cur_p + 1, cur_q, cur_sp, cur_sq)) }
-            if cur_q > 0 { neighbors.push((cur_p, cur_q - 1, cur_sp, cur_sq)) }
-            if cur_q + 1 <= cfg.max_q { neighbors.push((cur_p, cur_q + 1, cur_sp, cur_sq)) }
+            let cur_drift = best_drift
+            let neighbors: Vec<(u64, u64, u64, u64, bool)> = Vec.new()
+            if cur_p > 0 { neighbors.push((cur_p - 1, cur_q, cur_sp, cur_sq, cur_drift)) }
+            if cur_p + 1 <= cfg.max_p { neighbors.push((cur_p + 1, cur_q, cur_sp, cur_sq, cur_drift)) }
+            if cur_q > 0 { neighbors.push((cur_p, cur_q - 1, cur_sp, cur_sq, cur_drift)) }
+            if cur_q + 1 <= cfg.max_q { neighbors.push((cur_p, cur_q + 1, cur_sp, cur_sq, cur_drift)) }
             if cur_p + 1 <= cfg.max_p && cur_q + 1 <= cfg.max_q {
-                neighbors.push((cur_p + 1, cur_q + 1, cur_sp, cur_sq))
+                neighbors.push((cur_p + 1, cur_q + 1, cur_sp, cur_sq, cur_drift))
             }
             if cur_p > 0 && cur_q > 0 {
-                neighbors.push((cur_p - 1, cur_q - 1, cur_sp, cur_sq))
+                neighbors.push((cur_p - 1, cur_q - 1, cur_sp, cur_sq, cur_drift))
             }
             if eff_period >= 2 {
-                if cur_sp > 0 { neighbors.push((cur_p, cur_q, cur_sp - 1, cur_sq)) }
-                if cur_sp + 1 <= eff_max_sp { neighbors.push((cur_p, cur_q, cur_sp + 1, cur_sq)) }
-                if cur_sq > 0 { neighbors.push((cur_p, cur_q, cur_sp, cur_sq - 1)) }
-                if cur_sq + 1 <= eff_max_sq { neighbors.push((cur_p, cur_q, cur_sp, cur_sq + 1)) }
+                if cur_sp > 0 { neighbors.push((cur_p, cur_q, cur_sp - 1, cur_sq, cur_drift)) }
+                if cur_sp + 1 <= eff_max_sp { neighbors.push((cur_p, cur_q, cur_sp + 1, cur_sq, cur_drift)) }
+                if cur_sq > 0 { neighbors.push((cur_p, cur_q, cur_sp, cur_sq - 1, cur_drift)) }
+                if cur_sq + 1 <= eff_max_sq { neighbors.push((cur_p, cur_q, cur_sp, cur_sq + 1, cur_drift)) }
+            }
+            if can_drift {
+                neighbors.push((cur_p, cur_q, cur_sp, cur_sq, !cur_drift))
             }
             for nb in neighbors {
-                let (cp, cq, csp, csq) = nb
+                let (cp, cq, csp, csq, cdrift) = nb
                 if cp + cq + csp + csq <= cfg.max_order {
-                    if auto_arima_try_fit(x, cp, d, cq, csp, sd, csq, eff_period, allow_mean, cfg.tol_profile) is .Some(m) {
+                    if auto_arima_try_fit(x, cp, d, cq, csp, sd, csq, eff_period, allow_mean, cdrift, cfg.tol_profile) is .Some(m) {
                         if m.aicc < best_aicc - 1e-6 {
                             best_aicc = m.aicc
                             best_p = cp
                             best_q = cq
                             best_sp = csp
                             best_sq = csq
+                            best_drift = cdrift
                             found = true
                             improved = true
                         }
@@ -726,14 +818,28 @@ pub fn auto_arima(
                             break
                         }
                         evals += 1
-                        if auto_arima_try_fit(x, cp, d, cq, csp, sd, csq, eff_period, allow_mean, cfg.tol_profile) is .Some(m) {
+                        if auto_arima_try_fit(x, cp, d, cq, csp, sd, csq, eff_period, allow_mean, false, cfg.tol_profile) is .Some(m) {
                             if m.aicc < best_aicc {
                                 best_aicc = m.aicc
                                 best_p = cp
                                 best_q = cq
                                 best_sp = csp
                                 best_sq = csq
+                                best_drift = false
                                 found = true
+                            }
+                        }
+                        if can_drift {
+                            if auto_arima_try_fit(x, cp, d, cq, csp, sd, csq, eff_period, allow_mean, true, cfg.tol_profile) is .Some(m) {
+                                if m.aicc < best_aicc {
+                                    best_aicc = m.aicc
+                                    best_p = cp
+                                    best_q = cq
+                                    best_sp = csp
+                                    best_sq = csq
+                                    best_drift = true
+                                    found = true
+                                }
                             }
                         }
                     }
@@ -749,10 +855,13 @@ pub fn auto_arima(
         }
     }
 
-    sarima_fit(
-        x,
-        ArimaOrder { p: best_p, d, q: best_q },
-        SeasonalOrder { p: best_sp, d: sd, q: best_sq, period: eff_period },
-        allow_mean,
-    )?
+    let best_ord = ArimaOrder { p: best_p, d, q: best_q }
+    let best_seas = SeasonalOrder { p: best_sp, d: sd, q: best_sq, period: eff_period }
+    if best_drift {
+        let xreg = drift_xreg_matrix(x.len())
+        let ax = arimax_fit_impl(x, xreg, best_ord, best_seas, false, true, .Strict)?
+        arimax_to_arima_with_drift(move ax, x)
+    } else {
+        sarima_fit(x, best_ord, best_seas, allow_mean)?
+    }
 }

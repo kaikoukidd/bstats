@@ -645,3 +645,91 @@ test "security: svg_scatter_matrix caps dimensions and subsamples large datasets
     assert circles <= 20_000
     assert circles >= 600
 }
+
+test "svg_forecast enhancements: forecast labels, history outliers, fitted overlay, multi-ticks" {
+    let cfg = bstats.viz.PlotConfig {
+        width: 900.0,
+        height: 500.0,
+        title: "Latency Forecast",
+        x_label: "Week",
+        y_label: "p95 (ms)",
+        show_grid: true,
+        show_legend: true,
+    }
+
+    // 15 history points with a clear linear trend + 1 strong anomaly at index 9 (value 115.0)
+    let hist: [f64; 15] = [
+        40.0, 42.0, 44.0, 46.0, 48.0, 50.0, 52.0, 54.0,
+        56.0, 115.0, 60.0, 62.0, 64.0, 66.0, 68.0
+    ]
+    let fitted: [f64; 15] = [
+        40.0, 42.0, 44.0, 46.0, 48.0, 50.0, 52.0, 54.0,
+        56.0, 58.0, 60.0, 62.0, 64.0, 66.0, 68.0
+    ]
+    let fc_pts: [f64; 3] = [70.0, 72.0, 74.0]
+    let lo1: Vec<f64> = [65.0, 66.0, 67.0]
+    let hi1: Vec<f64> = [75.0, 78.0, 81.0]
+    let lo_bands: [Vec<f64>; 1] = [lo1]
+    let hi_bands: [Vec<f64>; 1] = [hi1]
+    let b_labels: [str; 1] = ["95% CI"]
+
+    let svg = bstats.viz.svg_forecast_with_fitted(
+        hist, fitted, fc_pts, lo_bands, hi_bands, b_labels, cfg
+    )?
+    assert_valid_svg(svg)
+    assert svg.contains("class=\"forecast-divider\"")
+    assert svg.contains("class=\"fitted\"")
+    assert count_occurrences(svg, "class=\"forecast-point\"") == 3
+    assert count_occurrences(svg, "class=\"forecast-label\"") == 3
+    assert svg.contains(">70<")
+    assert svg.contains(">72<")
+    assert svg.contains(">74<")
+    assert svg.contains("class=\"outlier\"")
+    assert svg.contains("class=\"outlier-label\"")
+    assert svg.contains(">115<")
+    assert svg.contains("Outliers")
+    assert svg.contains("Fitted")
+
+    // Mismatched fitted length must fail with InvalidLength
+    let bad_fitted: [f64; 3] = [40.0, 42.0, 44.0]
+    let res_bad = try {
+        bstats.viz.svg_forecast_with_fitted(
+            hist, bad_fitted, fc_pts, lo_bands, hi_bands, b_labels, cfg
+        )?
+    }
+    match move res_bad {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .InvalidLength { expected: _, got: _, context: _ } => {}
+            _ => assert false
+        }
+    }
+}
+
+test "svg_lm_diagnostics enhancements: 5-tick axes and top outlier labels" {
+    // 16 observations with observation #14 as a clear outlier
+    let x_data: Vec<f64> = [
+        1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0,
+        9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0
+    ]
+    let y_data: [f64; 16] = [
+        2.1, 4.0, 5.9, 8.1, 10.0, 11.9, 14.1, 16.0,
+        17.9, 20.1, 22.0, 23.9, 26.1, 45.0, 30.0, 32.1
+    ]
+    let x = bstats.core.Matrix { rows: 16, cols: 1, data: x_data }
+    let model = bstats.regression.ols(x, y_data, true)?
+    let cfg = bstats.viz.PlotConfig {
+        width: 960.0,
+        height: 700.0,
+        title: "LM Diagnostics Outlier Test",
+    }
+
+    let svg = bstats.viz.svg_lm_diagnostics(x, model, cfg)?
+    assert_valid_svg(svg)
+    // 4 panels * 2 axes * ~5 ticks = well over 20 panel-tick labels (vs 16 in old 2-tick min/max)
+    assert count_occurrences(svg, "class=\"panel-tick\"") >= 24
+    // Top influential/outlier points highlighted and labeled in Residuals vs Fitted and Q-Q Plot
+    assert count_occurrences(svg, "class=\"outlier\"") >= 2
+    assert count_occurrences(svg, "class=\"outlier-label\"") >= 2
+    assert svg.contains(">#14<")
+}

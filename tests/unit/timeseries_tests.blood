@@ -621,3 +621,102 @@ test "garch_fit_no_se matches garch_fit point estimates, skips SE, and handles p
     assert g_p0.omega > 0.0 && g_p0.beta.len() == 0
     assert std.f64.is_finite(g_p0.loglik)
 }
+
+test "mann_kendall matches exact tie-adjusted S, var_s, z, p_value, tau, and trend" {
+    // Strictly increasing
+    let inc: [f64; 10] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]
+    let mk_inc = bstats.timeseries.mann_kendall(inc)?
+    assert_close(mk_inc.s, 45.0, 1e-12, 1e-12)
+    assert_close(mk_inc.var_s, 125.0, 1e-12, 1e-12)
+    assert_close(mk_inc.z, 3.935479640399630, 1e-11, 1e-11)
+    assert_close(mk_inc.p_value, 0.000083030703326, 1e-10, 1e-9)
+    assert_close(mk_inc.tau, 1.0, 1e-12, 1e-12)
+    assert mk_inc.trend == .Increasing
+
+    // Decreasing with ties (groups of size 2 and 3)
+    let dec: [f64; 10] = [10.0, 9.0, 9.0, 7.0, 6.0, 6.0, 6.0, 3.0, 2.0, 1.0]
+    let mk_dec = bstats.timeseries.mann_kendall(dec)?
+    assert_close(mk_dec.s, -41.0, 1e-12, 1e-12)
+    assert_close(mk_dec.var_s, 120.333333333333329, 1e-11, 1e-11)
+    assert_close(mk_dec.z, -3.646422752776584, 1e-11, 1e-11)
+    assert_close(mk_dec.p_value, 0.000265916366681, 1e-10, 1e-9)
+    assert_close(mk_dec.tau, -0.954521404218424, 1e-11, 1e-11)
+    assert mk_dec.trend == .Decreasing
+
+    // No significant trend (with ties)
+    let nt: [f64; 8] = [1.0, 5.0, 2.0, 6.0, 3.0, 7.0, 2.0, 5.0]
+    let mk_nt = bstats.timeseries.mann_kendall(nt)?
+    assert_close(mk_nt.s, 8.0, 1e-12, 1e-12)
+    assert_close(mk_nt.var_s, 63.333333333333336, 1e-11, 1e-11)
+    assert_close(mk_nt.z, 0.879593207412561, 1e-11, 1e-11)
+    assert_close(mk_nt.p_value, 0.379079719907827, 1e-10, 1e-9)
+    assert_close(mk_nt.tau, 0.296499726664440, 1e-11, 1e-11)
+    assert mk_nt.trend == .NoTrend
+
+    // All tied values
+    let flat: [f64; 5] = [4.0, 4.0, 4.0, 4.0, 4.0]
+    let mk_flat = bstats.timeseries.mann_kendall(flat)?
+    assert_close(mk_flat.s, 0.0, 1e-12, 1e-12)
+    assert_close(mk_flat.var_s, 0.0, 1e-12, 1e-12)
+    assert_close(mk_flat.z, 0.0, 1e-12, 1e-12)
+    assert_close(mk_flat.p_value, 1.0, 1e-12, 1e-12)
+    assert_close(mk_flat.tau, 0.0, 1e-12, 1e-12)
+    assert mk_flat.trend == .NoTrend
+
+    // Validation errors
+    let short: [f64; 2] = [1.0, 2.0]
+    let bad_short = try { bstats.timeseries.mann_kendall(short)? }
+    match move bad_short {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .InsufficientData { min_required: _, got: _, context: _ } => {}
+            _ => assert false
+        }
+    }
+}
+
+test "auto_arima evaluates and selects drift for d=1 trending series" {
+    let xs: [f64; 24] = [
+        1.0, 2.1, 1.8, 3.2, 2.5, 3.7, 3.1, 4.4, 3.9, 5.0, 4.6, 5.8,
+        5.2, 6.3, 5.9, 7.1, 6.5, 7.8, 7.2, 8.4, 7.9, 9.1, 8.5, 9.7
+    ]
+
+    let cfg_drift = bstats.timeseries.AutoArimaConfig {
+        max_p: 2,
+        max_q: 2,
+        max_d: 1,
+        max_sp: 0,
+        max_sq: 0,
+        max_sd: 0,
+        period: 1,
+        stepwise: true,
+        allow_drift: true,
+        tol_profile: .Fast,
+    }
+    let m_drift = bstats.timeseries.auto_arima(xs, cfg_drift)?
+    assert m_drift.order.d == 1
+    assert m_drift.intercept > 0.2
+
+    let cfg_nodrift = bstats.timeseries.AutoArimaConfig {
+        max_p: 2,
+        max_q: 2,
+        max_d: 1,
+        max_sp: 0,
+        max_sq: 0,
+        max_sd: 0,
+        period: 1,
+        stepwise: true,
+        allow_drift: false,
+        tol_profile: .Fast,
+    }
+    let m_nodrift = bstats.timeseries.auto_arima(xs, cfg_nodrift)?
+    assert m_nodrift.order.d == 1
+    assert_close(m_nodrift.intercept, 0.0, 1e-12, 1e-12)
+    assert m_drift.aicc < m_nodrift.aicc
+
+    let lvls: [f64; 1] = [95.0]
+    let fc = bstats.timeseries.arima_forecast(m_drift, 5, lvls)?
+    assert fc.mean.len() == 5
+    // Forecast with positive drift must trend upward rather than staying flat
+    assert fc.mean[4] > fc.mean[0] + 1.0
+}

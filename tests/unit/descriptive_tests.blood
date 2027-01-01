@@ -285,3 +285,62 @@ test "descriptive error edge cases: ZeroVariance, InsufficientData, ContainsNan"
         }
     }
 }
+
+test "trimmed_mean matches R mean(x, trim=...) and validates inputs" {
+    let xs: [f64; 10] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 100.0]
+    assert_close(unwrap_f64(try { bstats.descriptive.trimmed_mean(xs, 0.0)? }), 14.5, 1e-12, 1e-12)
+    assert_close(unwrap_f64(try { bstats.descriptive.trimmed_mean(xs, 0.1)? }), 5.5, 1e-12, 1e-12)
+    assert_close(unwrap_f64(try { bstats.descriptive.trimmed_mean(xs, 0.2)? }), 5.5, 1e-12, 1e-12)
+    assert_close(unwrap_f64(try { bstats.descriptive.trimmed_mean(xs, 0.4)? }), 5.5, 1e-12, 1e-12)
+
+    let unsorted: [f64; 11] = [100.0, 3.0, 1.0, 7.0, 5.0, 9.0, 2.0, 8.0, 4.0, 6.0, -50.0]
+    assert_close(unwrap_f64(try { bstats.descriptive.trimmed_mean(unsorted, 0.1)? }), 5.0, 1e-12, 1e-12)
+    assert_close(unwrap_f64(try { bstats.descriptive.trimmed_mean(unsorted, 0.2)? }), 5.0, 1e-12, 1e-12)
+
+    let empty: Vec<f64> = Vec.new()
+    let bad_empty = try { bstats.descriptive.trimmed_mean(empty, 0.1)? }
+    match move bad_empty {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .EmptyInput { context: _ } => {}
+            _ => assert false
+        }
+    }
+
+    let has_nan: [f64; 3] = [1.0, std.f64.NAN, 3.0]
+    let bad_nan = try { bstats.descriptive.trimmed_mean(has_nan, 0.1)? }
+    match move bad_nan {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .ContainsNan { context: _ } => {}
+            _ => assert false
+        }
+    }
+
+    let bad_neg = try { bstats.descriptive.trimmed_mean(xs, -0.01)? }
+    match move bad_neg {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .OutOfRange { param: _, message: _ } => {}
+            _ => assert false
+        }
+    }
+
+    let bad_half = try { bstats.descriptive.trimmed_mean(xs, 0.5)? }
+    match move bad_half {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .OutOfRange { param: _, message: _ } => {}
+            _ => assert false
+        }
+    }
+
+    let bad_pnan = try { bstats.descriptive.trimmed_mean(xs, std.f64.NAN)? }
+    match move bad_pnan {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .OutOfRange { param: _, message: _ } => {}
+            _ => assert false
+        }
+    }
+}

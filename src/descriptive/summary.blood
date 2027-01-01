@@ -166,6 +166,30 @@ pub fn mean(xs: [f64]) -> f64 fails { bstats.core.StatsError } {
     mean_unchecked(xs)
 }
 
+/// Computes the symmetric trimmed mean, discarding `floor(n * proportion)`
+/// observations from each tail (matching R's `mean(x, trim = proportion)`).
+pub fn trimmed_mean(xs: [f64], proportion: f64) -> f64 fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(xs, "trimmed_mean")?
+    bstats.core.check_finite(xs, "trimmed_mean")?
+    if !std.f64.is_finite(proportion) || proportion < 0.0 || proportion >= 0.5 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "proportion",
+            message: "trim proportion must be in [0.0, 0.5)",
+        }
+    }
+    let sorted = bstats.core.sort_f64(xs)?
+    let n = sorted.len()
+    let k = std.f64.floor(n.to_f64() * proportion).to_u64()
+    if k == 0 {
+        return mean_unchecked(sorted)
+    }
+    let trimmed: Vec<f64> = Vec.with_capacity(n - 2 * k)
+    for i in k..(n - k) {
+        trimmed.push(sorted[i])
+    }
+    mean_unchecked(trimmed)
+}
+
 pub fn geometric_mean(xs: [f64]) -> f64 fails { bstats.core.StatsError } {
     bstats.core.check_non_empty(xs, "geometric_mean")?
     bstats.core.check_finite(xs, "geometric_mean")?
