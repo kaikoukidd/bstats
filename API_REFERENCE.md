@@ -216,7 +216,7 @@ High-level pipeline with native ingestion (`csv`, `bsqlite`), 6-stage Auto-EDA +
   - `ImputeMethod { Linear, ForwardFillBackwardFill, Drop }`.
   - `OutlierMethod { Iqr { k: f64 }, Mad { threshold: f64 }, None }`.
   - `ForecastCriterion { Aicc, Rmse }`.
-  - `AutoEdaConfig { target_col = 0, impute = .Linear, outlier_method = .Iqr { k: 1.5 }, alpha = 0.05, seasonal_period = .None, forecast_horizon = 12, criterion = .Aicc, confidence_levels = [80.0, 95.0] }`.
+  - `AutoEdaConfig { target_col = 0, impute = .Linear, outlier_method = .Iqr { k: 1.5 }, alpha = 0.05, seasonal_period = .None, forecast_horizon = 12, criterion = .Aicc, confidence_levels = [80.0, 95.0], tol_profile = .Strict }`.
 - **Data**: `TabularDataset` (`from_columns`, `from_series`, `from_matrix`, `col_index`, `col_by_name`), `validate_tabular_dataset(ds, context)`.
 - **Report Types**: `ColumnAudit`, `NormalityDiagnosis`, `ColumnSummary`, `SignificantCorrelation`, `CorrelationAnalysis`, `TimeSeriesDiagnosis`, `ModelEvaluation`, `AutoForecastResult`, `ReportArtifacts`, `AutoEdaReport`, `ExportedReport`, `AutoRegressionConfig`, `RegressionReportArtifacts`, `RegressionReport`.
 - **Loaders** *(hardened: `parse_csv` capped at 64 MiB / 1M rows / 10M cells; `load_sqlite_query` enforces read-only `SELECT`/`WITH`; `export_*` rejects `..` traversal in `output_dir`; `render_*` escapes HTML/Markdown and sanitizes `svg_dir_rel`)*:

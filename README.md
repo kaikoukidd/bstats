@@ -241,7 +241,7 @@ Any additional reference library or algorithm added to `tests/compare/` or docum
 - [VISUALIZATION.md](./VISUALIZATION.md) — catalog of all 27 SVG chart families with previews.
 - [DOCUMENTATION.md](./DOCUMENTATION.md) — complete technical usage guide (352 public functions, 94 types/constants).
 - [BENCHMARK.md](./BENCHMARK.md) — multi-language benchmark report (Blood vs C vs R vs Python).
-- [llms.txt](./llms.txt) — compact exact-signature index and recipes optimized for AI agents.
+- [llms.txt](./llms.txt) / [llms-full.txt](./llms-full.txt) — compact AI-agent index + recipes (`llms.txt`) and full 352-signature reference (`llms-full.txt`).
 - [ARCHITECTURE.md](./ARCHITECTURE.md) — modular DAG design and repository layout.
 - [CONTRIBUTING.md](./CONTRIBUTING.md) — code, testing, and commit conventions.
 

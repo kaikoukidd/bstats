@@ -37,7 +37,7 @@ R_EXE = Path(r"C:\Program Files\R\R-4.4.1\bin\x64\R.exe")
 GCC_BIN = Path(r"C:\rbuildtools\4.4\x86_64-w64-mingw32.static.posix\bin")
 
 WORKLOADS: list[tuple[str, str, str]] = [
-    ("linalg_chol_solve", "core + linalg", "cholesky(64x64) + solve_cholesky + svd(200x12)"),
+    ("linalg_chol_solve", "core + linalg", "cholesky(64x64) + solve_cholesky_factor + svd(200x12)"),
     ("optim_bfgs_rosen", "optim", "bfgs(rosenbrock 2D, tol=1e-8)"),
     ("preprocess_pipeline", "preprocess", "impute_linear -> outliers_iqr -> scale_zscore (N=1000)"),
     ("descriptive_stats_cor", "descriptive", "mean + sd + quantile(0.75) + cor_matrix (1000x6)"),
@@ -366,7 +366,7 @@ def workload_note(workload: str, lang: str, row: dict[str, Any], best_avg: float
         if workload in ("ts_stl_arima", "ts_garch_11"):
             return f"Native AOT; pure-Blood BFGS/Nelder-Mead with finite-diff gradients & Hessian SEs ({ratio:.1f}x vs best)"
         if workload == "linalg_chol_solve":
-            return f"Pure-Blood Jacobi SVD + double Cholesky (`cholesky` + `solve_cholesky`) ({ratio:.1f}x vs best)"
+            return f"Pure-Blood Jacobi SVD + Cholesky (`cholesky` + `solve_cholesky_factor`) ({ratio:.1f}x vs best)"
         if workload == "viz_report_e2e":
             return f"6-stage AutoEDA: audit, robust STL, 10 AICc models, 5 full SVGs + MD ({ratio:.1f}x vs best)"
         return f"Native AOT binary + `bsqlite` with zero external runtime ({ratio:.1f}x vs best)"
@@ -489,8 +489,8 @@ def write_benchmark_md(
         "## 4. Bottleneck Analysis & Conclusions",
         "",
         "1. **Iterative Nonlinear Modeling (`ts_stl_arima`, `ts_garch_11`)**: In `bstats`, `arima_fit`, `sarima_fit`, and `garch_fit` run multi-start Nelder-Mead + BFGS with finite-difference gradients, full pure-Blood Kalman filter matrix evaluations, and **numerical Hessian computation for standard errors (`se`)** (extra work omitted by C and Python when reporting point MLE/QML estimates). In Python, the pure-bytecode Kalman/GARCH loop inside `scipy.optimize.minimize` dominates latency compared to native machine code in C (`-O2`) and `bstats` (`--release`).",
-        "2. **Dense Linear Algebra (`linalg_chol_solve`, `multi_pca_kmeans_boot`)**: R (`LAPACK`/`BLAS`, using `chol(A)` and thin `svd(R)`) and NumPy/SciPy (`OpenBLAS`/`LAPACK`) delegate `svd` and `cholesky` to AVX2-vectorized C/Fortran routines. `bstats` uses native pure-Blood Jacobi SVD to maintain zero external dependencies, and runs Cholesky twice in `linalg_chol_solve` (once explicitly via `cholesky(A)` to measure factor `L`, and once internally inside `solve_cholesky(A, b)`).",
-        "3. **Aligned 6-Stage `viz_report_e2e` Pipeline**: All 4 runtimes execute the same 6 stages (column audit + IQR 1.5 outlier detection/linear re-imputation, JB/SW normality & moments, Pearson + Spearman correlation, robust STL `n_outer=15`, ADF + KPSS stationarity tests, AICc selection across 10 candidate models [SES, Holt, Holt-Damped, Additive Holt-Winters, 4 ARIMA, 2 SARIMA], 5 SVG outputs, and a 6-section Markdown report). `bstats` `auto_eda` renders full styled SVGs (`PlotConfig`, KDE curves, grids, confidence polygons, axes) and detailed Markdown tables with Hessian SEs, whereas C, R, and Python emit equivalent minimal valid SVG skeletons without Hessian inversion across the 10 candidates.",
+        "2. **Dense Linear Algebra (`linalg_chol_solve`, `multi_pca_kmeans_boot`)**: R (`LAPACK`/`BLAS`, using `chol(A)` and thin `svd(R)`) and NumPy/SciPy (`OpenBLAS`/`LAPACK`) delegate `svd` and `cholesky` to AVX2-vectorized C/Fortran routines. `bstats` uses native pure-Blood Jacobi SVD (with thin QR pre-reduction for `m > 2*n`) and `solve_cholesky_factor` to maintain zero external dependencies.",
+        "3. **Aligned 6-Stage `viz_report_e2e` Pipeline**: All 4 runtimes execute the same 6 stages (column audit + IQR 1.5 outlier detection/linear re-imputation, JB/SW normality & moments, Pearson + Spearman correlation, robust STL `n_outer=15`, ADF + KPSS stationarity tests, AICc selection across 10 candidate models [SES, Holt, Holt-Damped, Additive Holt-Winters, 4 ARIMA, 2 SARIMA], 5 SVG outputs, and a 6-section Markdown report). `bstats` `auto_eda` uses `_no_se` variants during the 10-model AICc search (computing Hessian SEs only for the winning model) and renders full styled SVGs (`PlotConfig`, KDE curves, grids, confidence polygons, axes) and detailed Markdown tables, whereas C, R, and Python emit equivalent minimal valid SVG skeletons.",
         "4. **Startup & Memory Footprint (RSS)**: Native AOT binaries (`bstats` and C) operate at a fraction of the peak RAM footprint of R 4.4.1 (`Rscript.exe` x64) and Python 3.12 + NumPy/SciPy, which load interpreter and shared-library runtimes per process.",
         "5. **SQLite Materialization Overhead**: On sub-millisecond workloads (`preprocess_pipeline`, `dist_normal_batch`, `metrics_eval_batch`), reading and materializing SQLite rows accounts for a substantial share of total runtime across all 4 languages.",
         "",
