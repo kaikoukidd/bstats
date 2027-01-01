@@ -81,13 +81,13 @@ pub struct CustomTheme {
 
 ## 1. Distributions & Diagnostics
 
-| Function | R Equivalent | Signature | Preview |
-|---|---|---|---|
-| `svg_histogram_kde` | `hist()` + `density()` | `svg_histogram_kde(data: [f64], bins: u64, cfg: PlotConfig) -> str fails { StatsError }` | [diag_hist_kde.svg](./examples/output/diag_hist_kde.svg) |
-| `svg_boxplot` | `boxplot()` | `svg_boxplot(groups: [Vec<f64>], group_labels: [str], cfg: PlotConfig) -> str fails { StatsError }` | [diag_boxplot.svg](./examples/output/diag_boxplot.svg) |
-| `svg_violin_plot` | `vioplot()` | `svg_violin_plot(groups: [Vec<f64>], group_labels: [str], cfg: PlotConfig) -> str fails { StatsError }` | — |
-| `svg_ecdf` | `plot(ecdf(...))` | `svg_ecdf(groups: [Vec<f64>], group_labels: [str], cfg: PlotConfig) -> str fails { StatsError }` | — |
-| `svg_qq_plot` | `qqnorm()` + `qqline()` | `svg_qq_plot(data: [f64], cfg: PlotConfig) -> str fails { StatsError }` | [diag_qq.svg](./examples/output/diag_qq.svg) |
+| Function | R Equivalent | Signature |
+|---|---|---|
+| `svg_histogram_kde` | `hist()` + `density()` | `svg_histogram_kde(data: [f64], bins: u64, cfg: PlotConfig) -> str fails { StatsError }` |
+| `svg_boxplot` | `boxplot()` | `svg_boxplot(groups: [Vec<f64>], group_labels: [str], cfg: PlotConfig) -> str fails { StatsError }` |
+| `svg_violin_plot` | `vioplot()` | `svg_violin_plot(groups: [Vec<f64>], group_labels: [str], cfg: PlotConfig) -> str fails { StatsError }` |
+| `svg_ecdf` | `plot(ecdf(...))` | `svg_ecdf(groups: [Vec<f64>], group_labels: [str], cfg: PlotConfig) -> str fails { StatsError }` |
+| `svg_qq_plot` | `qqnorm()` + `qqline()` | `svg_qq_plot(data: [f64], cfg: PlotConfig) -> str fails { StatsError }` |
 
 | Histogram + KDE | Boxplot | Q-Q Plot |
 |---|---|---|
@@ -97,21 +97,21 @@ pub struct CustomTheme {
 
 ## 2. Time Series & Forecasting
 
-| Function | R Equivalent | Signature | Preview |
-|---|---|---|---|
-| `svg_line_series` | `plot(x, y, type="l")` | `svg_line_series(x: [f64], y: [f64], cfg: PlotConfig) -> str fails { StatsError }` | — |
-| `svg_multi_line` | `matplot(..., type="l")` | `svg_multi_line(x: [f64], series: [Vec<f64>], labels: [str], cfg: PlotConfig) -> str fails { StatsError }` | — |
-| `svg_correlogram` | `acf()` / `pacf()` | `svg_correlogram(values: [f64], n_obs: u64, include_lag0: bool, cfg: PlotConfig) -> str fails { StatsError }` | [ts_acf.svg](./examples/output/ts_acf.svg) |
-| `svg_decomposition` | `plot(stl(...))` / `plot(decompose(...))` | `svg_decomposition(decomp: DecomposeResult, cfg: PlotConfig) -> str fails { StatsError }` | [ts_stl_decomposition.svg](./examples/output/ts_stl_decomposition.svg) |
-| `svg_forecast` | `plot(forecast(...))` | `svg_forecast(history: [f64], forecast: [f64], lower_bands: [Vec<f64>], upper_bands: [Vec<f64>], band_labels: [str], cfg: PlotConfig) -> str fails { StatsError }` | — |
-| `svg_forecast_xy` | `plot(forecast(...))` (custom X axis) | `svg_forecast_xy(x_history: [f64], history: [f64], x_forecast: [f64], forecast: [f64], lower_bands: [Vec<f64>], upper_bands: [Vec<f64>], band_labels: [str], cfg: PlotConfig) -> str fails { StatsError }` | — |
-| `svg_arima_forecast` | `plot(forecast(Arima(...)))` | `svg_arima_forecast(history: [f64], fc: ArimaForecast, cfg: PlotConfig) -> str fails { StatsError }` | [ts_sarima_forecast.svg](./examples/output/ts_sarima_forecast.svg) · [Dark](./examples/output/ts_sarima_forecast_dark.svg) · [Minimal](./examples/output/ts_sarima_forecast_minimal.svg) |
-| `svg_forecast_with_fitted` | `plot(forecast(...))` + fitted | `svg_forecast_with_fitted(history: [f64], fitted: [f64], forecast: [f64], lower_bands: [Vec<f64>], upper_bands: [Vec<f64>], band_labels: [str], cfg: PlotConfig) -> str fails { StatsError }` | — |
-| `svg_arima_forecast_xy` | `plot(forecast(Arima(...)))` (custom X axis) | `svg_arima_forecast_xy(x_history: [f64], history: [f64], x_forecast: [f64], fc: ArimaForecast, cfg: PlotConfig) -> str fails { StatsError }` | — |
-| `svg_garch_forecast` | `plot(ugarchforecast(...))` | `svg_garch_forecast(history: [f64], fc: GarchForecast, cfg: PlotConfig) -> str fails { StatsError }` | — |
-| `svg_garch_volatility` | `plot(sigma(...))` | `svg_garch_volatility(history_vol: [f64], fc: GarchForecast, cfg: PlotConfig) -> str fails { StatsError }` | [ts_garch_volatility.svg](./examples/output/ts_garch_volatility.svg) |
-| `svg_irf` | `plot(irf(...))` | `svg_irf(irf_res: IrfResult, impulse_idx: u64, response_idx: u64, var_names: [str], cfg: PlotConfig) -> str fails { StatsError }` | — |
-| `svg_fevd` | `plot(fevd(...))` | `svg_fevd(fevd_res: FevdResult, target_idx: u64, var_names: [str], cfg: PlotConfig) -> str fails { StatsError }` | — |
+| Function | R Equivalent | Signature |
+|---|---|---|
+| `svg_line_series` | `plot(x, y, type="l")` | `svg_line_series(x: [f64], y: [f64], cfg: PlotConfig) -> str fails { StatsError }` |
+| `svg_multi_line` | `matplot(..., type="l")` | `svg_multi_line(x: [f64], series: [Vec<f64>], labels: [str], cfg: PlotConfig) -> str fails { StatsError }` |
+| `svg_correlogram` | `acf()` / `pacf()` | `svg_correlogram(values: [f64], n_obs: u64, include_lag0: bool, cfg: PlotConfig) -> str fails { StatsError }` |
+| `svg_decomposition` | `plot(stl(...))` / `plot(decompose(...))` | `svg_decomposition(decomp: DecomposeResult, cfg: PlotConfig) -> str fails { StatsError }` |
+| `svg_forecast` | `plot(forecast(...))` | `svg_forecast(history: [f64], forecast: [f64], lower_bands: [Vec<f64>], upper_bands: [Vec<f64>], band_labels: [str], cfg: PlotConfig) -> str fails { StatsError }` |
+| `svg_forecast_xy` | `plot(forecast(...))` (custom X axis) | `svg_forecast_xy(x_history: [f64], history: [f64], x_forecast: [f64], forecast: [f64], lower_bands: [Vec<f64>], upper_bands: [Vec<f64>], band_labels: [str], cfg: PlotConfig) -> str fails { StatsError }` |
+| `svg_arima_forecast` | `plot(forecast(Arima(...)))` | `svg_arima_forecast(history: [f64], fc: ArimaForecast, cfg: PlotConfig) -> str fails { StatsError }` |
+| `svg_forecast_with_fitted` | `plot(forecast(...))` + fitted | `svg_forecast_with_fitted(history: [f64], fitted: [f64], forecast: [f64], lower_bands: [Vec<f64>], upper_bands: [Vec<f64>], band_labels: [str], cfg: PlotConfig) -> str fails { StatsError }` |
+| `svg_arima_forecast_xy` | `plot(forecast(Arima(...)))` (custom X axis) | `svg_arima_forecast_xy(x_history: [f64], history: [f64], x_forecast: [f64], fc: ArimaForecast, cfg: PlotConfig) -> str fails { StatsError }` |
+| `svg_garch_forecast` | `plot(ugarchforecast(...))` | `svg_garch_forecast(history: [f64], fc: GarchForecast, cfg: PlotConfig) -> str fails { StatsError }` |
+| `svg_garch_volatility` | `plot(sigma(...))` | `svg_garch_volatility(history_vol: [f64], fc: GarchForecast, cfg: PlotConfig) -> str fails { StatsError }` |
+| `svg_irf` | `plot(irf(...))` | `svg_irf(irf_res: IrfResult, impulse_idx: u64, response_idx: u64, var_names: [str], cfg: PlotConfig) -> str fails { StatsError }` |
+| `svg_fevd` | `plot(fevd(...))` | `svg_fevd(fevd_res: FevdResult, target_idx: u64, var_names: [str], cfg: PlotConfig) -> str fails { StatsError }` |
 
 | Correlogram (ACF/PACF) | STL Decomposition |
 |---|---|
@@ -129,13 +129,13 @@ pub struct CustomTheme {
 
 ## 3. Regression & Econometrics
 
-| Function | R Equivalent | Signature | Preview |
-|---|---|---|---|
-| `svg_scatter_regression` | `plot(x, y); abline(lm)` | `svg_scatter_regression(x: [f64], y: [f64], slope: f64, intercept: f64, cfg: PlotConfig) -> str fails { StatsError }` | [reg_scatter.svg](./examples/output/reg_scatter.svg) |
-| `svg_residuals_fitted` | `plot(lm, which=1)` | `svg_residuals_fitted(fitted: [f64], residuals: [f64], cfg: PlotConfig) -> str fails { StatsError }` | [reg_residuals.svg](./examples/output/reg_residuals.svg) |
-| `svg_lm_diagnostics` | `par(mfrow=c(2,2)); plot(lm)` | `svg_lm_diagnostics(x: Matrix, model: OlsResult, cfg: PlotConfig) -> str fails { StatsError }` | [reg_lm_diagnostics.svg](./examples/output/reg_lm_diagnostics.svg) |
-| `svg_coef_plot` | `coefplot()` / forest plot | `svg_coef_plot(labels: [str], estimates: [f64], ci_lower: [f64], ci_upper: [f64], cfg: PlotConfig) -> str fails { StatsError }` | — |
-| `svg_roc_curve` | `pROC::roc()` | `svg_roc_curve(y_true: [u64], y_score: [f64], cfg: PlotConfig) -> str fails { StatsError }` | — |
+| Function | R Equivalent | Signature |
+|---|---|---|
+| `svg_scatter_regression` | `plot(x, y); abline(lm)` | `svg_scatter_regression(x: [f64], y: [f64], slope: f64, intercept: f64, cfg: PlotConfig) -> str fails { StatsError }` |
+| `svg_residuals_fitted` | `plot(lm, which=1)` | `svg_residuals_fitted(fitted: [f64], residuals: [f64], cfg: PlotConfig) -> str fails { StatsError }` |
+| `svg_lm_diagnostics` | `par(mfrow=c(2,2)); plot(lm)` | `svg_lm_diagnostics(x: Matrix, model: OlsResult, cfg: PlotConfig) -> str fails { StatsError }` |
+| `svg_coef_plot` | `coefplot()` / forest plot | `svg_coef_plot(labels: [str], estimates: [f64], ci_lower: [f64], ci_upper: [f64], cfg: PlotConfig) -> str fails { StatsError }` |
+| `svg_roc_curve` | `pROC::roc()` | `svg_roc_curve(y_true: [u64], y_score: [f64], cfg: PlotConfig) -> str fails { StatsError }` |
 
 | Scatter + OLS Fit | Residuals vs. Fitted |
 |---|---|
@@ -149,13 +149,13 @@ pub struct CustomTheme {
 
 ## 4. Multivariate & Exploratory
 
-| Function | R Equivalent | Signature | Preview |
-|---|---|---|---|
-| `svg_correlation_heatmap` | `corrplot()` / `heatmap(cor)` | `svg_correlation_heatmap(cor: Matrix, labels: [str], cfg: PlotConfig) -> str fails { StatsError }` | — |
-| `svg_scatter_matrix` | `pairs()` | `svg_scatter_matrix(columns: [Vec<f64>], labels: [str], cfg: PlotConfig) -> str fails { StatsError }` | — |
-| `svg_cluster_2d` | `fviz_cluster()` | `svg_cluster_2d(xs: [f64], ys: [f64], labels: [u64], centroids_x: [f64], centroids_y: [f64], cfg: PlotConfig) -> str fails { StatsError }` | [multi_pca_kmeans.svg](./examples/output/multi_pca_kmeans.svg) |
-| `svg_scree_plot` | `screeplot()` | `svg_scree_plot(explained_ratio: [f64], cfg: PlotConfig) -> str fails { StatsError }` | — |
-| `svg_bar_chart` | `barplot()` | `svg_bar_chart(labels: [str], values: [f64], ref_line: Option<f64>, cfg: PlotConfig) -> str fails { StatsError }` | — |
+| Function | R Equivalent | Signature |
+|---|---|---|
+| `svg_correlation_heatmap` | `corrplot()` / `heatmap(cor)` | `svg_correlation_heatmap(cor: Matrix, labels: [str], cfg: PlotConfig) -> str fails { StatsError }` |
+| `svg_scatter_matrix` | `pairs()` | `svg_scatter_matrix(columns: [Vec<f64>], labels: [str], cfg: PlotConfig) -> str fails { StatsError }` |
+| `svg_cluster_2d` | `fviz_cluster()` | `svg_cluster_2d(xs: [f64], ys: [f64], labels: [u64], centroids_x: [f64], centroids_y: [f64], cfg: PlotConfig) -> str fails { StatsError }` |
+| `svg_scree_plot` | `screeplot()` | `svg_scree_plot(explained_ratio: [f64], cfg: PlotConfig) -> str fails { StatsError }` |
+| `svg_bar_chart` | `barplot()` | `svg_bar_chart(labels: [str], values: [f64], ref_line: Option<f64>, cfg: PlotConfig) -> str fails { StatsError }` |
 
 ![PCA + K-Means 2D Cluster](./examples/output/multi_pca_kmeans.svg)
 
