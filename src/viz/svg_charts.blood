@@ -504,6 +504,7 @@ priv fn svg_forecast_xy_impl(
     upper_bands: [Vec<f64>],
     band_labels: [str],
     cfg: PlotConfig,
+    default_show_outliers: bool,
 ) -> str fails { bstats.core.StatsError } {
     validate_plot_config(cfg)?
     bstats.core.check_non_empty(history, "svg_forecast_xy")?
@@ -623,7 +624,19 @@ priv fn svg_forecast_xy_impl(
     let x_scale = build_axis_scale(x_min, x_max, 7, cfg.x_min, cfg.x_max, cfg.x_step)
     let y_scale = build_axis_scale(y_min - y_pad * 0.4, y_max + y_pad, 6, cfg.y_min, cfg.y_max, cfg.y_step)
 
-    let outliers = detect_forecast_outliers(x_history, history)
+    let do_outliers = match cfg.show_outliers {
+        .Some(v) => v,
+        .None => default_show_outliers,
+    }
+    let outliers = if do_outliers {
+        detect_forecast_outliers(x_history, history)
+    } else {
+        let none_out: Vec<bool> = Vec.with_capacity(n_hist)
+        for _i in 0..n_hist {
+            none_out.push(false)
+        }
+        none_out
+    }
     let has_outliers = false
     for is_out in outliers {
         if is_out {
@@ -766,7 +779,8 @@ priv fn svg_forecast_xy_impl(
     for i in 0..n_hist {
         let px = map_x(x_history[i], x_scale.min, x_scale.max, b)
         let py = map_y(history[i], y_scale.min, y_scale.max, b)
-        if outliers[i] {
+        let draw_as_outlier = outliers[i] && (label_outlier[i] || max_out_lbls == 0)
+        if draw_as_outlier {
             sb.push_str("<circle class=\"outlier\" cx=\"")
             sb.push_str(fmt_coord(px))
             sb.push_str("\" cy=\"")
@@ -778,7 +792,7 @@ priv fn svg_forecast_xy_impl(
             sb.push_str("\" stroke-width=\"1.2\"/>\n")
             if label_outlier[i] {
                 let lbl = fmt_tick(history[i])
-                match place_point_label(mut placer, px, py, lbl, 10.0, b, true) {
+                match place_point_label(mut placer, px, py, lbl, 10.0, b, false) {
                     .Some((lx, ly, la)) => {
                         sb.push_str("<text class=\"outlier-label\" x=\"")
                         sb.push_str(fmt_coord(lx))
@@ -969,7 +983,7 @@ pub fn svg_forecast_xy(
     cfg: PlotConfig,
 ) -> str fails { bstats.core.StatsError } {
     let empty_fitted: [f64; 0] = []
-    svg_forecast_xy_impl(x_history, history, empty_fitted, x_forecast, forecast, lower_bands, upper_bands, band_labels, cfg)?
+    svg_forecast_xy_impl(x_history, history, empty_fitted, x_forecast, forecast, lower_bands, upper_bands, band_labels, cfg, true)?
 }
 
 pub fn svg_forecast_with_fitted_xy(
@@ -983,7 +997,7 @@ pub fn svg_forecast_with_fitted_xy(
     band_labels: [str],
     cfg: PlotConfig,
 ) -> str fails { bstats.core.StatsError } {
-    svg_forecast_xy_impl(x_history, history, fitted, x_forecast, forecast, lower_bands, upper_bands, band_labels, cfg)?
+    svg_forecast_xy_impl(x_history, history, fitted, x_forecast, forecast, lower_bands, upper_bands, band_labels, cfg, true)?
 }
 
 pub fn svg_forecast(
@@ -1017,7 +1031,7 @@ pub fn svg_forecast_with_fitted(
     for k in 0..h {
         x_forecast.push((n_hist + k).to_f64())
     }
-    svg_forecast_xy_impl(x_history, history, fitted, x_forecast, forecast, lower_bands, upper_bands, band_labels, cfg)?
+    svg_forecast_xy_impl(x_history, history, fitted, x_forecast, forecast, lower_bands, upper_bands, band_labels, cfg, true)?
 }
 
 priv fn arima_band_labels(levels: [f64]) -> Vec<str> {
@@ -1069,7 +1083,18 @@ pub fn svg_garch_volatility(
 ) -> str fails { bstats.core.StatsError } {
     let empty_bands: Vec<Vec<f64>> = Vec.new()
     let empty_labels: Vec<str> = Vec.new()
-    svg_forecast(history_vol, fc.volatility, empty_bands, empty_bands, empty_labels, cfg)?
+    let empty_fitted: [f64; 0] = []
+    let n_hist = history_vol.len()
+    let h = fc.volatility.len()
+    let x_history: Vec<f64> = Vec.with_capacity(n_hist)
+    for i in 0..n_hist {
+        x_history.push(i.to_f64())
+    }
+    let x_forecast: Vec<f64> = Vec.with_capacity(h)
+    for k in 0..h {
+        x_forecast.push((n_hist + k).to_f64())
+    }
+    svg_forecast_xy_impl(x_history, history_vol, empty_fitted, x_forecast, fc.volatility, empty_bands, empty_bands, empty_labels, cfg, false)?
 }
 
 // ============================================================================

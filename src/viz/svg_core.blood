@@ -50,6 +50,7 @@ pub struct PlotConfig {
     pub y_step: Option<f64> = .None
     pub max_data_labels: Option<u64> = .None
     pub max_outlier_labels: Option<u64> = .None
+    pub show_outliers: Option<bool> = .None
 }
 
 pub fn escape_xml(s: str) -> str {
