@@ -1,4 +1,4 @@
-# Complete Technical Manual — `bstats` (`0.0.1`)
+# Complete Technical Manual — `bstats` (`0.1.1`)
 
 **`bstats`** is a production-grade statistical and numerical modeling library written entirely in **Blood** (`>= 0.0.28`), inspired by R's core (`stats`, `forecast`, `tseries`) and `SciPy.stats`, with a primary focus on **Time Series**, standalone SVG/ASCII visualization, and an **Auto-EDA** pipeline (`bstats.report`) capable of ingesting arrays, CSV, and SQLite to generate `REPORT.md` reports and `.svg` charts with no external graphics dependencies.
 

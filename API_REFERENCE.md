@@ -1,4 +1,4 @@
-# API Reference — bstats (`0.0.1`)
+# API Reference — bstats (`0.1.1`)
 
 Structured reference for the complete public API of `bstats` (R1–R7). For a compact format optimized for AI agents, see [llms.txt](./llms.txt).
 

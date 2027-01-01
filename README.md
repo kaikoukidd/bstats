@@ -2,7 +2,7 @@
 
 **`bstats`** is a statistical modeling and time-series forecasting **library** written in **Blood** (`>= 0.0.28`) for data analysts, econometricians, and Blood developers. Inspired by R (`stats`, `forecast`, `tseries`) and `SciPy.stats`, it leverages Blood's algebraic effect system to keep its mathematical, numerical, and SVG rendering core **100% pure** (`caps: []` / zero I/O), while isolating `csv` and `bsqlite` ingestion and `REPORT.md`/`.svg` export behind `std.sys.Fs` and compiling to fast native AOT binaries.
 
-> **Early Development (`v0.0.1`)**: Public APIs and signatures may change without notice; validate before critical production use.
+> **Early Development (`v0.1.1`)**: Public APIs and signatures may change without notice; validate before critical production use.
 
 ## Key Features
 
@@ -36,7 +36,7 @@ Package {
     entry: "my_app.main"
     caps: [.Clock, .Fs, .Random, .Stdio]
     deps: [
-        Dep { name: "bstats", source: .Git { url: "https://github.com/kaikoukidd/bstats.git", tag: "v0.0.1" }, caps: [.Clock, .Fs, .Random, .Stdio] }
+        Dep { name: "bstats", source: .Git { url: "https://github.com/kaikoukidd/bstats.git", tag: "v0.1.1" }, caps: [.Clock, .Fs, .Random, .Stdio] }
     ]
     grants: [
         Grant { via: ["bstats", "bsqlite"], source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
@@ -246,7 +246,7 @@ Any additional reference library or algorithm added to `tests/compare/` or docum
 
 ## Status
 
-**`v0.0.1` (Early Development — R1–R9 + QA + Benchmarks + Technical Docs)**:
+**`v0.1.1` (Early Development — R1–R9 + QA + Benchmarks + Technical Docs)**:
 - `blood check`: `ok: check`
 - `blood lint`: 0 errors, 0 warnings
 - `blood test`: **109 / 109 PASS**
