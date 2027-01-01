@@ -927,3 +927,106 @@ priv fn evaluate_gaussian_kde(data: [f64], xs: [f64], bw: f64) -> Vec<f64> {
     }
     ys
 }
+
+@derive(Copy)
+pub struct LabelRect {
+    pub x1: f64
+    pub y1: f64
+    pub x2: f64
+    pub y2: f64
+}
+
+pub struct LabelPlacer {
+    pub boxes: Vec<LabelRect>
+    pub pad: f64
+}
+
+pub fn label_placer_new(pad: f64) -> LabelPlacer {
+    LabelPlacer { boxes: Vec.new(), pad: pad }
+}
+
+priv fn est_text_width(text: str, font_size: f64) -> f64 {
+    (text.len().to_f64()) * font_size * 0.60 + 4.0
+}
+
+priv fn make_label_rect(x: f64, y: f64, w: f64, h: f64, anchor: u64) -> LabelRect {
+    let x1 = if anchor == 0 {
+        x - 0.5 * w
+    } else if anchor == 1 {
+        x
+    } else {
+        x - w
+    }
+    LabelRect { x1: x1, y1: y - h, x2: x1 + w, y2: y + 2.0 }
+}
+
+priv fn rects_overlap(a: LabelRect, b: LabelRect, pad: f64) -> bool {
+    !(a.x2 + pad <= b.x1 || b.x2 + pad <= a.x1 || a.y2 + pad <= b.y1 || b.y2 + pad <= a.y1)
+}
+
+priv fn rect_in_bounds(r: LabelRect, pb: PlotBounds) -> bool {
+    r.x1 >= pb.x + 2.0 && r.x2 <= pb.x + pb.w - 2.0 && r.y1 >= pb.y + 2.0 && r.y2 <= pb.y + pb.h - 2.0
+}
+
+pub fn label_anchor_str(anchor: u64) -> str {
+    if anchor == 1 { "start" } else if anchor == 2 { "end" } else { "middle" }
+}
+
+/// Pure greedy collision-avoidance placer for point data labels.
+pub fn place_point_label(
+    mut placer: LabelPlacer,
+    px: f64,
+    py: f64,
+    text: str,
+    font_size: f64,
+    pb: PlotBounds,
+    allow_skip: bool,
+) -> Option<(f64, f64, u64)> {
+    let w = est_text_width(text, font_size)
+    let h = font_size + 1.0
+    let cands_x: [f64; 8] = [px, px, px + 6.0, px - 6.0, px + 6.0, px - 6.0, px, px]
+    let cands_y: [f64; 8] = [py - 8.0, py + 15.0, py - 8.0, py - 8.0, py + 15.0, py + 15.0, py - 21.0, py + 28.0]
+    let cands_a: [u64; 8] = [0, 0, 1, 2, 1, 2, 0, 0]
+
+    for ci in 0..8 {
+        let lx = cands_x[ci]
+        let ly = cands_y[ci]
+        let la = cands_a[ci]
+        let r = make_label_rect(lx, ly, w, h, la)
+        if !rect_in_bounds(r, pb) {
+            continue
+        }
+        let hit = false
+        for bi in 0..placer.boxes.len() {
+            if rects_overlap(r, placer.boxes[bi], placer.pad) {
+                hit = true
+                break
+            }
+        }
+        if !hit {
+            placer.boxes.push(r)
+            return .Some((lx, ly, la))
+        }
+    }
+
+    if allow_skip {
+        return .None
+    }
+
+    let fx = px
+    let fy = py - 8.0
+    let fa: u64 = 0
+    if px + 0.5 * w > pb.x + pb.w - 2.0 {
+        fx = px - 6.0
+        fa = 2
+    } else if px - 0.5 * w < pb.x + 2.0 {
+        fx = px + 6.0
+        fa = 1
+    }
+    if fy - h < pb.y + 2.0 {
+        fy = py + 15.0
+    }
+    let fr = make_label_rect(fx, fy, w, h, fa)
+    placer.boxes.push(fr)
+    .Some((fx, fy, fa))
+}

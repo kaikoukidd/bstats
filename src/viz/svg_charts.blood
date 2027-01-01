@@ -720,6 +720,7 @@ priv fn svg_forecast_xy_impl(
     sb.push_str("\"/>\n")
 
     // History points and highlighted outliers
+    let placer = label_placer_new(2.0)
     sb.push_str("<g class=\"history-points\">\n")
     for i in 0..n_hist {
         let px = map_x(x_history[i], x_scale.min, x_scale.max, b)
@@ -730,14 +731,21 @@ priv fn svg_forecast_xy_impl(
             sb.push_str("\" cy=\"")
             sb.push_str(fmt_coord(py))
             sb.push_str("\" r=\"4.8\" fill=\"#dc2626\" stroke=\"#7f1d1d\" stroke-width=\"1.2\"/>\n")
-            let lbl_y = if py - 12.0 < b.y { py + 15.0 } else { py - 8.0 }
-            sb.push_str("<text class=\"outlier-label\" x=\"")
-            sb.push_str(fmt_coord(px))
-            sb.push_str("\" y=\"")
-            sb.push_str(fmt_coord(lbl_y))
-            sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"10\" font-weight=\"600\" fill=\"#b91c1c\">")
-            sb.push_str(fmt_tick(history[i]))
-            sb.push_str("</text>\n")
+            let lbl = fmt_tick(history[i])
+            match place_point_label(mut placer, px, py, lbl, 10.0, b, false) {
+                .Some((lx, ly, la)) => {
+                    sb.push_str("<text class=\"outlier-label\" x=\"")
+                    sb.push_str(fmt_coord(lx))
+                    sb.push_str("\" y=\"")
+                    sb.push_str(fmt_coord(ly))
+                    sb.push_str("\" text-anchor=\"")
+                    sb.push_str(label_anchor_str(la))
+                    sb.push_str("\" font-family=\"sans-serif\" font-size=\"10\" font-weight=\"600\" fill=\"#b91c1c\">")
+                    sb.push_str(lbl)
+                    sb.push_str("</text>\n")
+                }
+                .None => {}
+            }
         } else if n_hist <= 120 {
             sb.push_str("<circle cx=\"")
             sb.push_str(fmt_coord(px))
@@ -761,7 +769,7 @@ priv fn svg_forecast_xy_impl(
     }
     sb.push_str("\"/>\n")
 
-    // Forecast points & data value labels
+    // Forecast points & collision-free data value labels (prioritize endpoints)
     let fc_label_stride: u64 = if h <= 24 { 1 } else { (h + 11) / 12 }
     sb.push_str("<g class=\"forecast-points\">\n")
     for k in 0..h {
@@ -772,15 +780,69 @@ priv fn svg_forecast_xy_impl(
         sb.push_str("\" cy=\"")
         sb.push_str(fmt_coord(py))
         sb.push_str("\" r=\"4\" fill=\"#059669\" stroke=\"#064e3b\" stroke-width=\"1\"/>\n")
-        if k % fc_label_stride == 0 || k + 1 == h {
-            let lbl_y = if py - 12.0 < b.y { py + 15.0 } else { py - 8.0 }
-            sb.push_str("<text class=\"forecast-label\" x=\"")
-            sb.push_str(fmt_coord(px))
-            sb.push_str("\" y=\"")
-            sb.push_str(fmt_coord(lbl_y))
-            sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"10\" font-weight=\"600\" fill=\"#047857\">")
-            sb.push_str(fmt_tick(forecast[k]))
-            sb.push_str("</text>\n")
+    }
+    // Priority 1: last forecast point, then first forecast point
+    if h >= 1 {
+        let k_last = h - 1
+        let px = map_x(x_forecast[k_last], x_scale.min, x_scale.max, b)
+        let py = map_y(forecast[k_last], y_scale.min, y_scale.max, b)
+        let lbl = fmt_tick(forecast[k_last])
+        match place_point_label(mut placer, px, py, lbl, 10.0, b, false) {
+            .Some((lx, ly, la)) => {
+                sb.push_str("<text class=\"forecast-label\" x=\"")
+                sb.push_str(fmt_coord(lx))
+                sb.push_str("\" y=\"")
+                sb.push_str(fmt_coord(ly))
+                sb.push_str("\" text-anchor=\"")
+                sb.push_str(label_anchor_str(la))
+                sb.push_str("\" font-family=\"sans-serif\" font-size=\"10\" font-weight=\"600\" fill=\"#047857\">")
+                sb.push_str(lbl)
+                sb.push_str("</text>\n")
+            }
+            .None => {}
+        }
+    }
+    if h >= 2 {
+        let px = map_x(x_forecast[0], x_scale.min, x_scale.max, b)
+        let py = map_y(forecast[0], y_scale.min, y_scale.max, b)
+        let lbl = fmt_tick(forecast[0])
+        match place_point_label(mut placer, px, py, lbl, 10.0, b, true) {
+            .Some((lx, ly, la)) => {
+                sb.push_str("<text class=\"forecast-label\" x=\"")
+                sb.push_str(fmt_coord(lx))
+                sb.push_str("\" y=\"")
+                sb.push_str(fmt_coord(ly))
+                sb.push_str("\" text-anchor=\"")
+                sb.push_str(label_anchor_str(la))
+                sb.push_str("\" font-family=\"sans-serif\" font-size=\"10\" font-weight=\"600\" fill=\"#047857\">")
+                sb.push_str(lbl)
+                sb.push_str("</text>\n")
+            }
+            .None => {}
+        }
+    }
+    // Remaining intermediate forecast points (skip if overlapping)
+    if h >= 3 {
+        for k in 1..(h - 1) {
+            if k % fc_label_stride == 0 {
+                let px = map_x(x_forecast[k], x_scale.min, x_scale.max, b)
+                let py = map_y(forecast[k], y_scale.min, y_scale.max, b)
+                let lbl = fmt_tick(forecast[k])
+                match place_point_label(mut placer, px, py, lbl, 10.0, b, true) {
+                    .Some((lx, ly, la)) => {
+                        sb.push_str("<text class=\"forecast-label\" x=\"")
+                        sb.push_str(fmt_coord(lx))
+                        sb.push_str("\" y=\"")
+                        sb.push_str(fmt_coord(ly))
+                        sb.push_str("\" text-anchor=\"")
+                        sb.push_str(label_anchor_str(la))
+                        sb.push_str("\" font-family=\"sans-serif\" font-size=\"10\" font-weight=\"600\" fill=\"#047857\">")
+                        sb.push_str(lbl)
+                        sb.push_str("</text>\n")
+                    }
+                    .None => {}
+                }
+            }
         }
     }
     sb.push_str("</g>\n")

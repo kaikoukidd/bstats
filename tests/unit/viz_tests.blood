@@ -733,3 +733,29 @@ test "svg_lm_diagnostics enhancements: 5-tick axes and top outlier labels" {
     assert count_occurrences(svg, "class=\"outlier-label\"") >= 2
     assert svg.contains(">#14<")
 }
+
+test "svg_forecast dense points avoid label overlap via LabelPlacer" {
+    let hist: Vec<f64> = Vec.with_capacity(60)
+    for i in 0..60 {
+        hist.push(50.0 + (i.to_f64()) * 0.5)
+    }
+    let fc: Vec<f64> = Vec.with_capacity(12)
+    let lo: Vec<f64> = Vec.with_capacity(12)
+    let hi: Vec<f64> = Vec.with_capacity(12)
+    for k in 0..12 {
+        let v = 80.0 + (k.to_f64()) * 0.3
+        fc.push(v)
+        lo.push(v - 5.0)
+        hi.push(v + 5.0)
+    }
+    let lo_bands: [Vec<f64>; 1] = [lo]
+    let hi_bands: [Vec<f64>; 1] = [hi]
+    let b_labels: [str; 1] = ["95% CI"]
+    let cfg = bstats.viz.PlotConfig { width: 800.0, height: 500.0, title: "Dense Forecast" }
+    let svg = bstats.viz.svg_forecast(hist, fc, lo_bands, hi_bands, b_labels, cfg)?
+    assert_valid_svg(svg)
+    let n_lbls = count_occurrences(svg, "class=\"forecast-label\"")
+    assert n_lbls >= 2
+    assert n_lbls < 12
+    assert svg.contains(">83.3<")
+}

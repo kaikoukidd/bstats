@@ -227,6 +227,7 @@ priv fn top_k_indices(scores: [f64], valid: [bool], k: u64) -> Vec<bool> {
 
 priv fn push_diag_outlier_point(
     mut sb: std.text.Builder,
+    mut placer: LabelPlacer,
     px: f64,
     py: f64,
     obs_num: u64,
@@ -238,22 +239,24 @@ priv fn push_diag_outlier_point(
     sb.push_str(fmt_coord(py))
     sb.push_str("\" r=\"4\" fill=\"#dc2626\" stroke=\"#7f1d1d\" stroke-width=\"1.1\"/>\n")
 
-    let near_right = px > pb.x + pb.w - 30.0
-    let lx = if near_right { px - 6.0 } else { px + 6.0 }
-    let anchor = if near_right { "end" } else { "start" }
-    let ly = py + 3.0
-    if ly < pb.y + 11.0 { ly = pb.y + 11.0 }
-    if ly > pb.y + pb.h - 4.0 { ly = pb.y + pb.h - 4.0 }
-
-    sb.push_str("<text class=\"outlier-label\" x=\"")
-    sb.push_str(fmt_coord(lx))
-    sb.push_str("\" y=\"")
-    sb.push_str(fmt_coord(ly))
-    sb.push_str("\" text-anchor=\"")
-    sb.push_str(anchor)
-    sb.push_str("\" font-family=\"sans-serif\" font-size=\"9.5\" font-weight=\"600\" fill=\"#b91c1c\">#")
-    sb.push_u64(obs_num)
-    sb.push_str("</text>\n")
+    let obs_b = std.text.Builder.new()
+    obs_b.push_str("#")
+    obs_b.push_u64(obs_num)
+    let obs_lbl = obs_b.finish()
+    match place_point_label(mut placer, px, py, obs_lbl, 9.5, pb, false) {
+        .Some((lx, ly, la)) => {
+            sb.push_str("<text class=\"outlier-label\" x=\"")
+            sb.push_str(fmt_coord(lx))
+            sb.push_str("\" y=\"")
+            sb.push_str(fmt_coord(ly))
+            sb.push_str("\" text-anchor=\"")
+            sb.push_str(label_anchor_str(la))
+            sb.push_str("\" font-family=\"sans-serif\" font-size=\"9.5\" font-weight=\"600\" fill=\"#b91c1c\">")
+            sb.push_str(obs_lbl)
+            sb.push_str("</text>\n")
+        }
+        .None => {}
+    }
 }
 
 priv fn lm_bounds(vals: [f64], pad_frac: f64) -> (f64, f64) {
@@ -438,11 +441,12 @@ pub fn svg_lm_diagnostics(
         }
     }
     push_smooth_curve(mut sb, model.fitted, model.residuals, f_scale.min, f_scale.max, e_scale.min, e_scale.max, p1)
+    let rv_placer = label_placer_new(2.0)
     for i in 0..n {
         if top_rv[i] {
             let px = map_x(model.fitted[i], f_scale.min, f_scale.max, p1)
             let py = map_y(model.residuals[i], e_scale.min, e_scale.max, p1)
-            push_diag_outlier_point(mut sb, px, py, i + 1, p1)
+            push_diag_outlier_point(mut sb, mut rv_placer, px, py, i + 1, p1)
         }
     }
     sb.push_str("</g>\n")
@@ -507,12 +511,13 @@ pub fn svg_lm_diagnostics(
                 sb.push_str("\" r=\"2.6\" fill=\"#2563eb\" fill-opacity=\"0.78\"/>\n")
             }
         }
+        let qq_placer = label_placer_new(2.0)
         for i in 0..nf {
             let idx = orig_idx[i]
             if top_qq[idx] {
                 let px = map_x(th_q[i], qx_scale.min, qx_scale.max, p2)
                 let py = map_y(r_sorted[i], qy_scale.min, qy_scale.max, p2)
-                push_diag_outlier_point(mut sb, px, py, idx + 1, p2)
+                push_diag_outlier_point(mut sb, mut qq_placer, px, py, idx + 1, p2)
             }
         }
         sb.push_str("</g>\n")
