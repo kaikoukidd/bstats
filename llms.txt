@@ -21,14 +21,14 @@ Purity: 343 of 352 `pub fn` are 100% pure (no `needs`). Only `viz.write_svg`, `r
 - `bstats.optim` — `ToleranceProfile` (`.Strict`, `.Fast`), `nelder_mead`, `bfgs`, `mle_maximize`, `mle_se`.
 - `bstats.metrics` — `rmse`, `mae`, `mape`, `smape`, `aic`, `aicc`, `bic`, `aic_rss`.
 - `bstats.preprocess` — `impute_*`, `outliers_*`, `scale_*`, `boxcox_auto`.
-- `bstats.descriptive` — `mean`, `geometric_mean`, `harmonic_mean`, `median`, `mode`, `variance`, `sd`, `mad_raw`, `iqr`, `quantile_type` (`1..=9`), `skewness`, `kurtosis`, `cov_matrix`, `cor_matrix`.
+- `bstats.descriptive` — `mean`, `geometric_mean`, `harmonic_mean`, `trimmed_mean`, `median`, `mode`, `variance`, `sd`, `mad_raw`, `iqr`, `quantile_type` (`1..=9`), `skewness`, `kurtosis`, `cov_matrix`, `cor_matrix`.
 - `bstats.distributions` — `erf`, `lgamma`, `digamma`, `gammainc`, `betainc`; `d*`/`p*`/`q*`/`r*` for Normal, t, ChiSq, F, Exp, Gamma, Beta, Uniform, Binomial, Poisson, plus `ptukey`/`qtukey`.
 - `bstats.tests` — normality (`shapiro_wilk`, `jarque_bera`, `ks_test_*`, `anderson_darling`), comparisons (`t_test_*`, `anova_one_way`, `mann_whitney_u`, `wilcoxon_signed_rank`, `kruskal_wallis`, `tukey_hsd`), contingency (`chisq_*`, `fisher_exact`, `prop_test_*`, `binom_test`, `mcnemar_test`), diagnostics (`levene_test`, `bartlett_test`, `breusch_pagan`, `white_test`, `durbin_watson*`, `breusch_godfrey`, `reset_test`, `arch_lm_test`, `goldfeld_quandt`, `chow_test`, `cusum_test`, `cor_test`, `var_test`, `p_adjust`).
-- `bstats.timeseries` — `diff`, `sma`/`ema`/`wma`, `acf`/`pacf`/`ccf`, `decompose_classical`, `stl`, `adf_test*`, `kpss_test`, `pp_test`, `ljung_box`, `box_pierce`, `ses`, `holt`, `holt_winters`, `arima_fit*`, `sarima_fit*`, `arimax_fit*`, `auto_arima*`, `arima_forecast`, `garch_fit*`, `garch_forecast`, `granger_test`, `engle_granger`, `var_fit`, `irf`, `fevd`, `johansen_test`.
+- `bstats.timeseries` — `diff`, `sma`/`ema`/`wma`, `acf`/`pacf`/`ccf`, `decompose_classical`, `stl`, `adf_test*`, `kpss_test`, `pp_test`, `mann_kendall*`, `ljung_box`, `box_pierce`, `ses`, `holt`, `holt_winters`, `arima_fit*`, `sarima_fit*`, `arimax_fit*`, `auto_arima*`, `arima_forecast`, `garch_fit*`, `garch_forecast`, `granger_test`, `engle_granger`, `var_fit`, `irf`, `fevd`, `johansen_test`.
 - `bstats.regression` — `ols`, `ols_simple`, `wls`, `gls`, `poly_fit`, `logistic_fit`, `glm_poisson`, `rlm`, `ridge_fit`, `lasso_fit`, `iv_2sls`, `vif`, `condition_number`, `confint`, `vcov_hc`, `vcov_hac`, `coef_test`, `hatvalues`, `rstandard`, `rstudent`, `cooks_distance`, `dffits`, `ols_predict_interval`, `wald_test`, `linear_hypothesis`, `anova_models`, `prais_winsten`, `cochrane_orcutt`.
 - `bstats.multivariate` — `pca`, `pca_transform`, `kmeans`.
 - `bstats.resampling` — `sample_indices`, `sample_f64`, `stratified_sample_indices`, `bootstrap`, `kfold_splits`, `cross_validate`.
-- `bstats.viz` — 27 pure `svg_*` chart families + `PlotConfig` + `write_svg` (`std.sys.Fs`).
+- `bstats.viz` — 27 pure `svg_*` chart families (incl. `svg_forecast_with_fitted*`), `PlotConfig` (`max_data_labels`, `max_outlier_labels`, `show_outliers`, `custom_theme`), `CustomTheme`, `calc_max_labels`, `place_point_label`, and `write_svg` (`std.sys.Fs`).
 - `bstats.report` — `parse_csv`, `load_csv_file`, `load_sqlite_*`, `auto_eda`, `auto_eda_series`, `auto_regression_report`, `render_*`, `export_*`, `run_auto_eda_*`.
 
 ## Key Config Types

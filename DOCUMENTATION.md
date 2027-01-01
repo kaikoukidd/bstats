@@ -1661,6 +1661,13 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
   let hm = bstats.descriptive.harmonic_mean([2.0, 6.0])?
   ```
 
+##### 3b. `trimmed_mean`
+- **Signature**: `pub fn trimmed_mean(xs: [f64], proportion: f64) -> f64 fails { StatsError }`
+- **Description**: Robust trimmed mean, removing `floor(n * proportion)` observations from each tail (`0.0 <= proportion < 0.5`).
+- **Parameters**: `xs: [f64]` (non-empty, finite); `proportion: f64` (`0.0 <= proportion < 0.5`).
+- **Returns**: `f64`.
+- **Example**: `let tm = bstats.descriptive.trimmed_mean([1.0, 2.0, 3.0, 4.0, 100.0], 0.2)?`
+
 ##### 4. `median`
 - **Signature**: `pub fn median(xs: [f64]) -> f64 fails { StatsError }`
 - **Description**: Exact sample median.
@@ -2665,7 +2672,9 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
 12. **`pub struct ArimaForecast`** (`@derive(Show)`):
     `{ pub mean: Vec<f64>, pub se: Vec<f64>, pub levels: Vec<f64>, pub lower: Vec<Vec<f64>>, pub upper: Vec<Vec<f64>> }`
 13. **`pub struct ArimaxModel`**: `{ pub arima: ArimaModel, pub xreg_coefs: Vec<f64>, pub xreg_orig: Matrix, pub y_orig: Vec<f64> }`.
-14. **`pub struct AutoArimaConfig`**: `{ pub max_p: u64 = 5, pub max_q: u64 = 5, pub max_d: u64 = 2, pub max_sp: u64 = 2, pub max_sq: u64 = 2, pub max_sd: u64 = 1, pub period: u64 = 1, pub max_order: u64 = 5, pub stepwise: bool = true }`.
+14. **`pub struct AutoArimaConfig`**: `{ pub max_p: u64 = 5, pub max_q: u64 = 5, pub max_d: u64 = 2, pub max_sp: u64 = 2, pub max_sq: u64 = 2, pub max_sd: u64 = 1, pub period: u64 = 1, pub max_order: u64 = 5, pub stepwise: bool = true, pub allow_drift: bool = true }`.
+14b. **`pub enum MannKendallTrend`**: `Increasing`, `Decreasing`, `NoTrend`.
+14c. **`pub struct MannKendallResult`**: `{ pub s: i64, pub var_s: f64, pub z: f64, pub p_value: f64, pub tau: f64, pub trend: MannKendallTrend }`.
 15. **`pub struct EngleGrangerOptions`**: `{ pub demean: bool = true, pub lshort: bool = true, pub adf_lag: Option<u64> = .None }`.
 16. **`pub struct EngleGrangerResult`**: `{ pub statistic: f64, pub p_value: f64, pub adf_stat: f64, pub adf_lag: u64, pub truncation_lag: u64, pub coint_coefficients: Vec<f64>, pub residuals: Vec<f64> }`.
 17. **`pub struct VarModel`**: `{ pub lags: u64, pub k: u64, pub n_eff: u64, pub include_const: bool, pub a_mats: Vec<Matrix>, pub intercept: Vec<f64>, pub sigma: Matrix, pub sigma_mle: Matrix, pub residuals: Matrix, pub fitted: Matrix, pub aic: f64, pub bic: f64, pub hq: f64, pub is_stable: bool, pub y_tail: Matrix }`.
@@ -2774,6 +2783,11 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
 - **Returns**: `TestResult` with `df1 = .Some(lag)`.
 - **Errors**: `EmptyInput`, `ContainsNan`, `NonFinite`, `InsufficientData`, `ZeroVariance`.
 - **Example**: `let kp = bstats.timeseries.kpss_test(ts, .Level, true)?`
+
+##### 12b. `mann_kendall` / `mann_kendall_with`
+- **Signatures**: `pub fn mann_kendall(x: [f64]) -> MannKendallResult fails { StatsError }`, `pub fn mann_kendall_with(x: [f64], alpha: f64) -> MannKendallResult fails { StatsError }`
+- **Description**: Non-parametric monotonic trend test with exact tie-adjusted variance `var_s`, continuity-corrected `z`, two-sided normal `p_value`, and Kendall's `tau`.
+- **Example**: `let mk = bstats.timeseries.mann_kendall(ts)?`
 
 ##### 13. `ljung_box`
 - **Signature**: `pub fn ljung_box(x: [f64], lag: u64, fitdf: u64) -> TestResult fails { StatsError }`
@@ -3214,6 +3228,12 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
    - `pub y_label: str = ""`: rotated Y-axis label.
    - `pub show_grid: bool = true`: draws subtle grid lines (`#e2e8f0`).
    - `pub show_legend: bool = true`: draws the legend box or color bar.
+   - `pub max_data_labels: Option<u64> = .None`: `.None` = auto by pixel span, `.Some(0)` = hidden, `.Some(n)` = cap at `n`.
+   - `pub max_outlier_labels: Option<u64> = .None`: `.None` = top 3 outliers, `.Some(0)` = dots only, `.Some(n)` = cap at `n`.
+   - `pub show_outliers: Option<bool> = .None`: `.None` = auto (`true` for forecast/ARIMA, `false` for GARCH volatility), `.Some(b)` = force on/off.
+   - `pub custom_theme: Option<CustomTheme> = .None`: optional color overrides (`CustomTheme` with 22 `Option<str>` fields validated by `is_valid_svg_color`).
+5. **`pub struct CustomTheme`**: `{ bg, title, subtitle, label, axis, tick, grid, legend_bg, legend_border, legend_text, panel_bg, panel_border, ink, history, fitted, forecast, forecast_text, outlier, outlier_stroke, outlier_text, ci_fill, divider }` (all `Option<str> = .None`).
+6. **`pub struct LabelPlacer` / `calc_max_labels` / `place_point_label`**: greedy 8-offset collision-avoidance utilities for point data labels.
 
 #### Public Functions (`bstats.viz` — 29 functions)
 

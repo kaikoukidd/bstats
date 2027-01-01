@@ -151,6 +151,7 @@ pub enum CorMethod { Pearson, Spearman, Kendall }
 pub fn mean(xs: [f64]) -> f64 fails { StatsError }
 pub fn geometric_mean(xs: [f64]) -> f64 fails { StatsError }
 pub fn harmonic_mean(xs: [f64]) -> f64 fails { StatsError }
+pub fn trimmed_mean(xs: [f64], proportion: f64) -> f64 fails { StatsError }
 pub fn median(xs: [f64]) -> f64 fails { StatsError }
 pub fn mode(xs: [f64]) -> Vec<f64> fails { StatsError }
 pub fn variance(xs: [f64]) -> f64 fails { StatsError }
@@ -297,6 +298,10 @@ pub enum AdfType { None, Drift, Trend }
 pub fn adf_test(x: [f64], max_lag: Option<u64>) -> bstats.tests.TestResult fails { StatsError }
 pub fn adf_test_with(x: [f64], kind: AdfType, max_lag: Option<u64>) -> bstats.tests.TestResult fails { StatsError }
 pub fn kpss_test(x: [f64], null_type: KpssNull, lshort: bool) -> bstats.tests.TestResult fails { StatsError }
+pub enum MannKendallTrend { Increasing, Decreasing, NoTrend }
+pub struct MannKendallResult { pub s: i64, pub var_s: f64, pub z: f64, pub p_value: f64, pub tau: f64, pub trend: MannKendallTrend }
+pub fn mann_kendall(x: [f64]) -> MannKendallResult fails { StatsError }
+pub fn mann_kendall_with(x: [f64], alpha: f64) -> MannKendallResult fails { StatsError }
 pub fn ljung_box(x: [f64], lag: u64, fitdf: u64) -> bstats.tests.TestResult fails { StatsError }
 pub fn box_pierce(x: [f64], lag: u64, fitdf: u64) -> bstats.tests.TestResult fails { StatsError }
 pub fn ses(x: [f64], h: u64, alpha: Option<f64>) -> SmoothingForecast fails { StatsError }
@@ -319,7 +324,7 @@ pub enum PpType { ZAlpha, ZTAlpha }
 pub struct EngleGrangerOptions { pub demean: bool = true, pub lshort: bool = true, pub adf_lag: Option<u64> = .None }
 pub struct EngleGrangerResult { pub statistic: f64, pub p_value: f64, pub adf_stat: f64, pub adf_lag: u64, pub truncation_lag: u64, pub coint_coefficients: Vec<f64>, pub residuals: Vec<f64> }
 pub struct ArimaxModel { pub arima: ArimaModel, pub xreg_coefs: Vec<f64>, pub xreg_orig: Matrix, pub y_orig: Vec<f64> }
-pub struct AutoArimaConfig { pub max_p: u64 = 5, pub max_q: u64 = 5, pub max_d: u64 = 2, pub max_sp: u64 = 2, pub max_sq: u64 = 2, pub max_sd: u64 = 1, pub period: u64 = 1, pub max_order: u64 = 5, pub stepwise: bool = true }
+pub struct AutoArimaConfig { pub max_p: u64 = 5, pub max_q: u64 = 5, pub max_d: u64 = 2, pub max_sp: u64 = 2, pub max_sq: u64 = 2, pub max_sd: u64 = 1, pub period: u64 = 1, pub max_order: u64 = 5, pub stepwise: bool = true, pub allow_drift: bool = true }
 pub struct VarModel { pub lags: u64, pub k: u64, pub n_eff: u64, pub include_const: bool, pub a_mats: Vec<Matrix>, pub intercept: Vec<f64>, pub sigma: Matrix, pub sigma_mle: Matrix, pub residuals: Matrix, pub fitted: Matrix, pub aic: f64, pub bic: f64, pub hq: f64, pub is_stable: bool, pub y_tail: Matrix }
 pub struct IrfResult { pub horizon: u64, pub k: u64, pub orthogonalized: bool, pub responses: Vec<Matrix> }
 pub struct FevdResult { pub horizon: u64, pub k: u64, pub decomp: Vec<Matrix> }
@@ -414,9 +419,13 @@ pub fn cross_validate(x: Matrix, y: [f64], k: u64, shuffle: bool, mut rng: Rng, 
 pub enum PlotTheme { Light, Dark, Minimal }
 pub enum ColorPalette { Default, OkabeIto, Viridis, Monochrome }
 pub enum LegendPos { TopRight, TopLeft, BottomRight, BottomLeft, OutsideRight }
-pub struct PlotConfig { pub width: f64 = 800.0, pub height: f64 = 500.0, pub title: str = "", pub subtitle: str = "", pub x_label: str = "", pub y_label: str = "", pub show_grid: bool = true, pub show_legend: bool = true, pub legend_pos: LegendPos = .TopRight, pub legend_title: str = "", pub theme: PlotTheme = .Light, pub palette: ColorPalette = .Default, pub colors: Vec<str> = [], pub line_width: f64 = 2.0, pub point_radius: f64 = 3.5, pub fill_alpha: f64 = 0.22, pub x_min: Option<f64> = .None, pub x_max: Option<f64> = .None, pub x_step: Option<f64> = .None, pub y_min: Option<f64> = .None, pub y_max: Option<f64> = .None, pub y_step: Option<f64> = .None }
+pub struct CustomTheme { pub bg: Option<str> = .None, pub title: Option<str> = .None, pub subtitle: Option<str> = .None, pub label: Option<str> = .None, pub axis: Option<str> = .None, pub tick: Option<str> = .None, pub grid: Option<str> = .None, pub legend_bg: Option<str> = .None, pub legend_border: Option<str> = .None, pub legend_text: Option<str> = .None, pub panel_bg: Option<str> = .None, pub panel_border: Option<str> = .None, pub ink: Option<str> = .None, pub history: Option<str> = .None, pub fitted: Option<str> = .None, pub forecast: Option<str> = .None, pub forecast_text: Option<str> = .None, pub outlier: Option<str> = .None, pub outlier_stroke: Option<str> = .None, pub outlier_text: Option<str> = .None, pub ci_fill: Option<str> = .None, pub divider: Option<str> = .None }
+pub struct PlotConfig { pub width: f64 = 800.0, pub height: f64 = 500.0, pub title: str = "", pub subtitle: str = "", pub x_label: str = "", pub y_label: str = "", pub show_grid: bool = true, pub show_legend: bool = true, pub legend_pos: LegendPos = .TopRight, pub legend_title: str = "", pub theme: PlotTheme = .Light, pub palette: ColorPalette = .Default, pub colors: Vec<str> = [], pub line_width: f64 = 2.0, pub point_radius: f64 = 3.5, pub fill_alpha: f64 = 0.22, pub x_min: Option<f64> = .None, pub x_max: Option<f64> = .None, pub x_step: Option<f64> = .None, pub y_min: Option<f64> = .None, pub y_max: Option<f64> = .None, pub y_step: Option<f64> = .None, pub max_data_labels: Option<u64> = .None, pub max_outlier_labels: Option<u64> = .None, pub show_outliers: Option<bool> = .None, pub custom_theme: Option<CustomTheme> = .None }
 pub fn escape_xml(s: str) -> str
 pub fn write_svg(path: str, svg: str) needs { std.sys.Fs } fails { std.sys.IoError }
+pub fn calc_max_labels(span_px: f64, avg_label_w: f64, user_max: Option<u64>, default_cap: u64) -> u64
+pub fn label_placer_new(pad: f64) -> LabelPlacer
+pub fn place_point_label(mut placer: LabelPlacer, px: f64, py: f64, text: str, font_size: f64, pb: PlotBounds, allow_skip: bool) -> Option<(f64, f64, u64)>
 pub fn svg_histogram_kde(data: [f64], bins: u64, cfg: PlotConfig) -> str fails { StatsError }
 pub fn svg_boxplot(groups: [Vec<f64>], group_labels: [str], cfg: PlotConfig) -> str fails { StatsError }
 pub fn svg_violin_plot(groups: [Vec<f64>], group_labels: [str], cfg: PlotConfig) -> str fails { StatsError }
@@ -424,6 +433,8 @@ pub fn svg_ecdf(groups: [Vec<f64>], group_labels: [str], cfg: PlotConfig) -> str
 pub fn svg_qq_plot(data: [f64], cfg: PlotConfig) -> str fails { StatsError }
 pub fn svg_forecast(history: [f64], forecast: [f64], lower_bands: [Vec<f64>], upper_bands: [Vec<f64>], band_labels: [str], cfg: PlotConfig) -> str fails { StatsError }
 pub fn svg_forecast_xy(x_hist: [f64], history: [f64], x_fc: [f64], forecast: [f64], lower_bands: [Vec<f64>], upper_bands: [Vec<f64>], band_labels: [str], cfg: PlotConfig) -> str fails { StatsError }
+pub fn svg_forecast_with_fitted(history: [f64], fitted: [f64], forecast: [f64], lower_bands: [Vec<f64>], upper_bands: [Vec<f64>], band_labels: [str], cfg: PlotConfig) -> str fails { StatsError }
+pub fn svg_forecast_with_fitted_xy(x_hist: [f64], history: [f64], fitted: [f64], x_fc: [f64], forecast: [f64], lower_bands: [Vec<f64>], upper_bands: [Vec<f64>], band_labels: [str], cfg: PlotConfig) -> str fails { StatsError }
 pub fn svg_arima_forecast(history: [f64], fc: bstats.timeseries.ArimaForecast, cfg: PlotConfig) -> str fails { StatsError }
 pub fn svg_arima_forecast_xy(x_hist: [f64], history: [f64], x_fc: [f64], fc: bstats.timeseries.ArimaForecast, cfg: PlotConfig) -> str fails { StatsError }
 pub fn svg_garch_forecast(history: [f64], fc: bstats.timeseries.GarchForecast, cfg: PlotConfig) -> str fails { StatsError }
