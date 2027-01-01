@@ -216,6 +216,16 @@ priv fn run_examples_inner() needs { std.sys.Fs, std.sys.Stdio } fails { bstats.
     let svg_resid = bstats.viz.svg_residuals_fitted(ols_simple_res.fitted, ols_simple_res.residuals, cfg_resid)?
     bstats.viz.write_svg("examples/output/reg_residuals.svg", svg_resid)?
 
+    let x_simple_mat = bstats.core.Matrix.from_vec(n_reg, 1, x_reg.clone())?
+    let cfg_lm_diag = bstats.viz.PlotConfig {
+        width: 960.0,
+        height: 700.0,
+        title: "OLS 4-Panel Diagnostics",
+        show_grid: true,
+    }
+    let svg_lm_diag = bstats.viz.svg_lm_diagnostics(x_simple_mat, ols_simple_res, cfg_lm_diag)?
+    bstats.viz.write_svg("examples/output/reg_lm_diagnostics.svg", svg_lm_diag)?
+
     let sw = bstats.tests.shapiro_wilk(ols_simple_res.residuals)?
     print_line("Shapiro-Wilk(OLS residuals): W=${std.text.show(sw.statistic)}, p=${std.text.show(sw.p_value)}")?
 

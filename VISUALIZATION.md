@@ -133,14 +133,17 @@ pub struct CustomTheme {
 |---|---|---|---|
 | `svg_scatter_regression` | `plot(x, y); abline(lm)` | `svg_scatter_regression(x: [f64], y: [f64], slope: f64, intercept: f64, cfg: PlotConfig) -> str fails { StatsError }` | [reg_scatter.svg](./examples/output/reg_scatter.svg) |
 | `svg_residuals_fitted` | `plot(lm, which=1)` | `svg_residuals_fitted(fitted: [f64], residuals: [f64], cfg: PlotConfig) -> str fails { StatsError }` | [reg_residuals.svg](./examples/output/reg_residuals.svg) |
-| `svg_lm_diagnostics` | `plot(lm)` (4-panel) | `svg_lm_diagnostics(x: Matrix, model: RegressionResult, cfg: PlotConfig) -> str fails { StatsError }` | — |
-| `svg_lm_diagnostics` | `par(mfrow=c(2,2)); plot(lm)` | `svg_lm_diagnostics(x: Matrix, model: OlsResult, cfg: PlotConfig) -> str fails { StatsError }` | — |
+| `svg_lm_diagnostics` | `par(mfrow=c(2,2)); plot(lm)` | `svg_lm_diagnostics(x: Matrix, model: OlsResult, cfg: PlotConfig) -> str fails { StatsError }` | [reg_lm_diagnostics.svg](./examples/output/reg_lm_diagnostics.svg) |
 | `svg_coef_plot` | `coefplot()` / forest plot | `svg_coef_plot(labels: [str], estimates: [f64], ci_lower: [f64], ci_upper: [f64], cfg: PlotConfig) -> str fails { StatsError }` | — |
 | `svg_roc_curve` | `pROC::roc()` | `svg_roc_curve(y_true: [u64], y_score: [f64], cfg: PlotConfig) -> str fails { StatsError }` | — |
 
 | Scatter + OLS Fit | Residuals vs. Fitted |
 |---|---|
 | ![Scatter + OLS](./examples/output/reg_scatter.svg) | ![Residuals vs Fitted](./examples/output/reg_residuals.svg) |
+
+| LM 4-Panel Diagnostics |
+|---|
+| ![LM 4-Panel Diagnostics](./examples/output/reg_lm_diagnostics.svg) |
 
 ---
 
