@@ -209,9 +209,13 @@ Generated files under `report_output/`:
 
 Generated directly by `bstats.viz` with zero external graphics dependencies (`examples/output/`):
 
-| SARIMA Forecast | STL Decomposition |
+| SARIMA Forecast (Light) | SARIMA Forecast (Dark) |
 |---|---|
-| ![SARIMA Forecast](./examples/output/ts_sarima_forecast.svg) | ![STL Decomposition](./examples/output/ts_stl_decomposition.svg) |
+| ![SARIMA Forecast](./examples/output/ts_sarima_forecast.svg) | ![SARIMA Forecast Dark](./examples/output/ts_sarima_forecast_dark.svg) |
+
+| GARCH Volatility | STL Decomposition |
+|---|---|
+| ![GARCH Volatility](./examples/output/ts_garch_volatility.svg) | ![STL Decomposition](./examples/output/ts_stl_decomposition.svg) |
 
 ## References & Acknowledgments
 

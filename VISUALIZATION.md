@@ -36,6 +36,8 @@ pub struct PlotConfig {
     pub y_min: Option<f64> = .None
     pub y_max: Option<f64> = .None
     pub y_step: Option<f64> = .None
+    pub max_data_labels: Option<u64> = .None
+    pub max_outlier_labels: Option<u64> = .None
 }
 ```
 
@@ -43,6 +45,8 @@ pub struct PlotConfig {
 |---|---|---|
 | `write_svg` | `pub fn write_svg(path: str, svg: str) needs { std.sys.Fs } fails { std.sys.IoError }` | Writes rendered SVG string atomically to disk. |
 | `escape_xml` | `pub fn escape_xml(s: str) -> str` | Escapes `&`, `<`, `>`, `"`, `'` for safe XML labels. |
+| `calc_max_labels` | `pub fn calc_max_labels(span_px: f64, avg_label_w: f64, user_max: Option<u64>, default_cap: u64) -> u64` | Auto-computes non-crowded label count from pixel span or respects explicit cap. |
+| `place_point_label` | `pub fn place_point_label(mut placer: LabelPlacer, px: f64, py: f64, text: str, font_size: f64, pb: PlotBounds, allow_skip: bool) -> Option<(f64, f64, u64)>` | Greedy 8-offset collision-avoidance placer for point data labels. |
 
 > **Security & Bounds (`0.2.0`)**: `PlotConfig.colors` is validated against an allowlist (hex `#rgb`/`#rrggbb`/`#rrggbbaa` or ASCII color names `<= 32` chars) and XML-escaped on emission. `svg_scatter_matrix` caps dimensions at `k <= 12` and subsamples deterministically to keep total `<circle>` elements `<= 20_000`.
 
@@ -74,7 +78,8 @@ pub struct PlotConfig {
 | `svg_decomposition` | `plot(stl(...))` / `plot(decompose(...))` | `svg_decomposition(decomp: DecomposeResult, cfg: PlotConfig) -> str fails { StatsError }` | [ts_stl_decomposition.svg](./examples/output/ts_stl_decomposition.svg) |
 | `svg_forecast` | `plot(forecast(...))` | `svg_forecast(history: [f64], forecast: [f64], lower_bands: [Vec<f64>], upper_bands: [Vec<f64>], band_labels: [str], cfg: PlotConfig) -> str fails { StatsError }` | — |
 | `svg_forecast_xy` | `plot(forecast(...))` (custom X axis) | `svg_forecast_xy(x_history: [f64], history: [f64], x_forecast: [f64], forecast: [f64], lower_bands: [Vec<f64>], upper_bands: [Vec<f64>], band_labels: [str], cfg: PlotConfig) -> str fails { StatsError }` | — |
-| `svg_arima_forecast` | `plot(forecast(Arima(...)))` | `svg_arima_forecast(history: [f64], fc: ArimaForecast, cfg: PlotConfig) -> str fails { StatsError }` | [ts_sarima_forecast.svg](./examples/output/ts_sarima_forecast.svg) |
+| `svg_arima_forecast` | `plot(forecast(Arima(...)))` | `svg_arima_forecast(history: [f64], fc: ArimaForecast, cfg: PlotConfig) -> str fails { StatsError }` | [ts_sarima_forecast.svg](./examples/output/ts_sarima_forecast.svg) · [Dark](./examples/output/ts_sarima_forecast_dark.svg) |
+| `svg_forecast_with_fitted` | `plot(forecast(...))` + fitted | `svg_forecast_with_fitted(history: [f64], fitted: [f64], forecast: [f64], lower_bands: [Vec<f64>], upper_bands: [Vec<f64>], band_labels: [str], cfg: PlotConfig) -> str fails { StatsError }` | — |
 | `svg_arima_forecast_xy` | `plot(forecast(Arima(...)))` (custom X axis) | `svg_arima_forecast_xy(x_history: [f64], history: [f64], x_forecast: [f64], fc: ArimaForecast, cfg: PlotConfig) -> str fails { StatsError }` | — |
 | `svg_garch_forecast` | `plot(ugarchforecast(...))` | `svg_garch_forecast(history: [f64], fc: GarchForecast, cfg: PlotConfig) -> str fails { StatsError }` | — |
 | `svg_garch_volatility` | `plot(sigma(...))` | `svg_garch_volatility(history_vol: [f64], fc: GarchForecast, cfg: PlotConfig) -> str fails { StatsError }` | [ts_garch_volatility.svg](./examples/output/ts_garch_volatility.svg) |
@@ -85,9 +90,13 @@ pub struct PlotConfig {
 |---|---|
 | ![ACF](./examples/output/ts_acf.svg) | ![STL Decomposition](./examples/output/ts_stl_decomposition.svg) |
 
-| SARIMA Forecast | GARCH Volatility |
+| SARIMA Forecast (Light) | SARIMA Forecast (Dark) |
 |---|---|
-| ![SARIMA Forecast](./examples/output/ts_sarima_forecast.svg) | ![GARCH Volatility](./examples/output/ts_garch_volatility.svg) |
+| ![SARIMA Forecast](./examples/output/ts_sarima_forecast.svg) | ![SARIMA Forecast Dark](./examples/output/ts_sarima_forecast_dark.svg) |
+
+| GARCH Volatility |
+|---|
+| ![GARCH Volatility](./examples/output/ts_garch_volatility.svg) |
 
 ---
 
@@ -97,6 +106,7 @@ pub struct PlotConfig {
 |---|---|---|---|
 | `svg_scatter_regression` | `plot(x, y); abline(lm)` | `svg_scatter_regression(x: [f64], y: [f64], slope: f64, intercept: f64, cfg: PlotConfig) -> str fails { StatsError }` | [reg_scatter.svg](./examples/output/reg_scatter.svg) |
 | `svg_residuals_fitted` | `plot(lm, which=1)` | `svg_residuals_fitted(fitted: [f64], residuals: [f64], cfg: PlotConfig) -> str fails { StatsError }` | [reg_residuals.svg](./examples/output/reg_residuals.svg) |
+| `svg_lm_diagnostics` | `plot(lm)` (4-panel) | `svg_lm_diagnostics(x: Matrix, model: RegressionResult, cfg: PlotConfig) -> str fails { StatsError }` | — |
 | `svg_lm_diagnostics` | `par(mfrow=c(2,2)); plot(lm)` | `svg_lm_diagnostics(x: Matrix, model: OlsResult, cfg: PlotConfig) -> str fails { StatsError }` | — |
 | `svg_coef_plot` | `coefplot()` / forest plot | `svg_coef_plot(labels: [str], estimates: [f64], ci_lower: [f64], ci_upper: [f64], cfg: PlotConfig) -> str fails { StatsError }` | — |
 | `svg_roc_curve` | `pROC::roc()` | `svg_roc_curve(y_true: [u64], y_score: [f64], cfg: PlotConfig) -> str fails { StatsError }` | — |
