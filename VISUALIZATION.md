@@ -1,6 +1,6 @@
 # Visualization Guide (`bstats.viz`)
 
-`bstats.viz` provides **26 standalone SVG chart families** written 100% in pure Blood with zero external graphics dependencies.
+`bstats.viz` provides **27 standalone SVG chart families** written 100% in pure Blood with zero external graphics dependencies.
 
 Every rendering function is **pure** (`caps: []`): it takes numeric arrays or fitted model structs plus a `PlotConfig` and returns an SVG XML `str`. Only `write_svg` performs filesystem I/O (`needs { std.sys.Fs }`).
 
@@ -44,7 +44,7 @@ pub struct PlotConfig {
 | `write_svg` | `pub fn write_svg(path: str, svg: str) needs { std.sys.Fs } fails { std.sys.IoError }` | Writes rendered SVG string atomically to disk. |
 | `escape_xml` | `pub fn escape_xml(s: str) -> str` | Escapes `&`, `<`, `>`, `"`, `'` for safe XML labels. |
 
-> **Security & Bounds (`0.1.2`)**: `PlotConfig.colors` is validated against an allowlist (hex `#rgb`/`#rrggbb`/`#rrggbbaa` or ASCII color names `<= 32` chars) and XML-escaped on emission. `svg_scatter_matrix` caps dimensions at `k <= 12` and subsamples deterministically to keep total `<circle>` elements `<= 20_000`.
+> **Security & Bounds (`0.2.0`)**: `PlotConfig.colors` is validated against an allowlist (hex `#rgb`/`#rrggbb`/`#rrggbbaa` or ASCII color names `<= 32` chars) and XML-escaped on emission. `svg_scatter_matrix` caps dimensions at `k <= 12` and subsamples deterministically to keep total `<circle>` elements `<= 20_000`.
 
 ---
 

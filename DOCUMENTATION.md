@@ -1,8 +1,8 @@
-# Complete Technical Manual — `bstats` (`0.1.1`)
+# Complete Technical Manual — `bstats` (`0.2.0`)
 
-**`bstats`** is a production-grade statistical and numerical modeling library written entirely in **Blood** (`>= 0.0.28`), inspired by R's core (`stats`, `forecast`, `tseries`) and `SciPy.stats`, with a primary focus on **Time Series**, standalone SVG/ASCII visualization, and an **Auto-EDA** pipeline (`bstats.report`) capable of ingesting arrays, CSV, and SQLite to generate `REPORT.md` reports and `.svg` charts with no external graphics dependencies.
+**`bstats`** is a production-grade statistical and numerical modeling library written entirely in **Blood** (`>= 0.0.28`), inspired by R's core (`stats`, `forecast`, `tseries`) and `SciPy.stats`, with a primary focus on **Time Series**, standalone SVG visualization, and an **Auto-EDA** pipeline (`bstats.report`) capable of ingesting arrays, CSV, and SQLite to generate `REPORT.md` reports and `.svg` charts with no external graphics dependencies.
 
-> **Source of truth**: all documentation of signatures, preconditions, numerical limits, effects, and error variants in this manual has been verified directly against the source code in `src/**/*.blood` (14 modules, 60 public types/constants, and 282 public functions).
+> **Source of truth**: all documentation of signatures, preconditions, numerical limits, effects, and error variants in this manual has been verified directly against the source code in `src/**/*.blood` (14 modules, 94 public types/constants, and 352 public functions).
 
 ---
 
@@ -53,7 +53,7 @@ In Blood `0.0.28`, the root manifest `package.blood` of `bstats` declares:
 ```blood
 Package {
     name: "bstats"
-    version: "0.1.0"
+    version: "0.2.0"
     caps: [.Clock, .Fs, .Random, .Stdio]
     batches: [
         Batch { name: "lib", include: ["src/*"] },
@@ -95,16 +95,17 @@ blood build mi_app.main --release -o mi_app.exe
 
 A core architectural guarantee of `bstats` is the **strict separation between pure computation and system effects**:
 
-- **274 of the 282 public functions are 100% pure** (no `needs` clause, no I/O, no mutable global state). This includes all routines in `core`, `linalg`, `optim`, `metrics`, `preprocess`, `descriptive`, `distributions`, `tests`, `timeseries`, `regression`, `multivariate`, `resampling`, all SVG string and ASCII chart generation in `viz` (`svg_*`, `ascii_*`, `escape_xml`), the `report.parse_csv` parser, the `TabularDataset.*` constructors, the `report.auto_eda` / `report.auto_eda_series` analytical pipeline, and `report.render_markdown`.
-- **Only 8 public functions declare effects (`needs { std.sys.Fs }`)**:
+- **343 of the 352 public functions are 100% pure** (no `needs` clause, no I/O, no mutable global state). This includes all routines in `core`, `linalg`, `optim`, `metrics`, `preprocess`, `descriptive`, `distributions`, `tests`, `timeseries`, `regression`, `multivariate`, `resampling`, all SVG string generation in `viz` (`svg_*`, `escape_xml`), the `report.parse_csv` parser, the `TabularDataset.*` constructors, the `report.auto_eda` / `report.auto_eda_series` / `report.auto_regression_report` analytical pipelines, and `report.render_markdown` / `report.render_regression_markdown`.
+- **Only 9 public functions declare effects (`needs { std.sys.Fs }`)**:
   1. `bstats.viz.write_svg`
   2. `bstats.report.load_csv_file`
   3. `bstats.report.load_sqlite_from_db`
   4. `bstats.report.load_sqlite_query`
   5. `bstats.report.load_sqlite_table`
   6. `bstats.report.export_report`
-  7. `bstats.report.run_auto_eda_csv`
-  8. `bstats.report.run_auto_eda_sqlite`
+  7. `bstats.report.export_regression_report`
+  8. `bstats.report.run_auto_eda_csv`
+  9. `bstats.report.run_auto_eda_sqlite`
 
 In real application entry points, the `std.sys.Fs` effect (and optionally `std.sys.Stdio`) is provided by the host runtime:
 
@@ -137,12 +138,12 @@ flowchart TD
     Preproc["5. preprocess (Imputation, Outliers, Scaling)"]
     Desc["6. descriptive (Summary, Quantiles, Correlations)"]
     Dist["7. distributions (Special, 10 distributions)"]
-    Tests["8. tests (19 hypothesis tests)"]
-    TS["9. timeseries (Ops, STL, ADF/KPSS, ETS, ARIMA/SARIMA, GARCH)"]
-    Reg["10. regression (OLS, Poly, Logistic, Ridge, Lasso)"]
+    Tests["8. tests (35 hypothesis & diagnostic functions)"]
+    TS["9. timeseries (Ops, STL, ADF/PP/KPSS, ETS, ARIMA/ARIMAX, VAR, GARCH)"]
+    Reg["10. regression (OLS, WLS/GLS/2SLS, Poly, Logistic, Poisson, RLM, Ridge/Lasso)"]
     Multi["11. multivariate (PCA, K-Means++)"]
     Resamp["12. resampling (Sampling, Bootstrap, k-fold CV)"]
-    Viz["13. viz (Pure SVG + Heatmap + ASCII/Unicode)"]
+    Viz["13. viz (27 Pure SVG Chart Families)"]
     Report["14. report (Auto-EDA: CSV, SQLite, REPORT.md)"]
 
     Core --> Linalg
@@ -284,7 +285,7 @@ pub enum ReportError {
 ### 2.2 Cross-cutting numerical validation rules
 
 1. **Special IEEE-754 values (`NaN`, `+Inf`, `-Inf`)**:
-   - **No** statistical, matrix, optimization, or SVG/ASCII visualization function accepts `NaN` or `±Inf` as valid data, **except** the explicit routines designed to clean or tolerate missing values:
+   - **No** statistical, matrix, optimization, or SVG visualization function accepts `NaN` or `±Inf` as valid data, **except** the explicit routines designed to clean or tolerate missing values:
      - `core.is_nan`, `core.is_finite`, `core.approx_eq` (accepts `NaN`/`±Inf` with IEEE-safe semantics).
      - `core.sort_f64` (rejects `NaN` with `ContainsNan`, allows `±Inf`).
      - `preprocess.drop_nan` (preserves `±Inf`, removes `NaN`), `preprocess.drop_non_finite` (removes `NaN` and `±Inf`), `preprocess.from_options` (`None` -> `NaN`).
@@ -342,13 +343,15 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
 - **Source files**: `src/core/types.blood`, `src/core/rng.blood`
 - **Effects (`needs`)**: none (100% pure).
 - **DAG dependencies**: base layer (no internal dependencies).
-- **Inventory summary**: 4 public types/constants, 28 public functions.
+- **Inventory summary**: 5 public types/constants, 32 public functions.
 
 #### Constants, Enums, and Structs
 
 1. **`pub const EPS: f64 = 2.220446049250313e-16`**
    Machine epsilon for IEEE-754 `f64` ($2^{-52}$).
-2. **`pub enum StatsError`** (`@derive(Eq, Show)`)
+2. **`pub const MAX_SAMPLE_ALLOC: u64 = 10000000`**
+   Maximum allowed sample allocation count enforced by `check_sample_count`.
+3. **`pub enum StatsError`** (`@derive(Eq, Show)`)
    11-variant enum described in [Section 2.1.A](#a-bstatscorestatserror-11-variants).
 3. **`pub struct Matrix`** (`@derive(Show)`)
    Dense matrix in *row-major* storage (`data[r * cols + c]`).
@@ -358,7 +361,7 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
 4. **`pub struct Rng`** (`@derive(Copy, Eq, Show)`)
    Deterministic **Xoshiro256\*\*** pseudorandom number generator with 256 bits of internal state (`priv s0..s3: u64`), seeded via **SplitMix64**.
 
-#### Public Functions (`bstats.core` — 28 functions)
+#### Public Functions (`bstats.core` — 32 functions)
 
 ##### 1. `Rng.from_seed`
 - **Signature**: `pub fn Rng.from_seed(seed: u64) -> Rng`
@@ -678,6 +681,24 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
   let s = bstats.core.sort_f64([3.0, 1.0, 2.0])?
   ```
 
+##### 29. `Matrix.validate`
+- **Signature**: `pub fn Matrix.validate(m: Matrix) fails { StatsError }`
+- **Description**: Verifies that `m.rows * m.cols` does not overflow `u64` and matches `m.data.len()`.
+- **Errors**: `OutOfRange`, `InvalidLength`.
+
+##### 30. `check_sample_count`
+- **Signature**: `pub fn check_sample_count(n: u64, param: str) fails { StatsError }`
+- **Description**: Rejects sample counts exceeding `MAX_SAMPLE_ALLOC` (`10_000_000`).
+- **Errors**: `OutOfRange`.
+
+##### 31. `checked_mul_u64`
+- **Signature**: `pub fn checked_mul_u64(a: u64, b: u64, context: str) -> u64 fails { StatsError }`
+- **Description**: Overflow-checked `u64` multiplication returning `StatsError.OutOfRange` on overflow.
+
+##### 32. `mul_u64_or_abort`
+- **Signature**: `pub fn mul_u64_or_abort(a: u64, b: u64) -> u64`
+- **Description**: Overflow-checked `u64` multiplication that aborts on overflow (used for internal invariants).
+
 ---
 
 ### 3.2 `bstats.linalg`
@@ -686,7 +707,7 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
 - **Effects (`needs`)**: none (100% pure).
 - **DAG dependencies**: `bstats.core`.
 - **Tolerances validated vs. `numpy.linalg` / `scipy.linalg`**: `1e-10` in `lu`, `cholesky`, `qr`, `solve`, `det`, `inv`, `log_det_spd`; `1e-9` in `svd`, `pinv`, `eigen_sym`, `eigenvalues_general`, `lstsq`.
-- **Inventory summary**: 6 public structs, 30 public functions.
+- **Inventory summary**: 6 public structs, 31 public functions.
 
 #### Public Structs
 
@@ -703,7 +724,7 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
 6. **`pub struct SvdResult`**: `{ pub u: Matrix, pub s: Vec<f64>, pub vt: Matrix }`
    Thin SVD $A = U \operatorname{diag}(s) V^T$: `u` is `m x k`, `s` has length `k = min(m, n)` (sorted descending $\ge 0$), and `vt` is `k x n`.
 
-#### Public Functions (`bstats.linalg` — 30 functions)
+#### Public Functions (`bstats.linalg` — 31 functions)
 
 ##### 1. `dot`
 - **Signature**: `pub fn dot(a: [f64], b: [f64]) -> f64 fails { StatsError }`
@@ -1047,6 +1068,11 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
   let ap = bstats.linalg.pinv(a, 1e-12)?
   ```
 
+##### 31. `solve_cholesky_factor`
+- **Signature**: `pub fn solve_cholesky_factor(chol: CholeskyResult, b: [f64]) -> Vec<f64> fails { StatsError }`
+- **Description**: Solves $Ax = b$ from a precomputed `CholeskyResult` ($A = L L^T$) via forward and backward substitution without refactoring $A$.
+- **Errors**: `EmptyInput`, `DimensionMismatch`, `ContainsNan`, `NonFinite`.
+
 
 ---
 
@@ -1056,11 +1082,12 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
 - **Effects (`needs`)**: none (100% pure).
 - **DAG dependencies**: `bstats.core`, `bstats.linalg`.
 - **Tolerances validated vs. R `stats::optim`**: `1e-6` (`bfgs`, `mle_maximize`, `mle_se`); `1e-5` (`nelder_mead`).
-- **Inventory summary**: 2 public structs, 9 public functions.
+- **Inventory summary**: 3 public types, 10 public functions.
 
-#### Public Structs
+#### Public Types and Structs
 
-1. **`pub struct OptimOptions`** (`@derive(Copy, Show)`)
+1. **`pub enum ToleranceProfile`** (`@derive(Copy, Eq, Show)`): `Strict`, `Fast`.
+2. **`pub struct OptimOptions`** (`@derive(Copy, Show)`)
    - `pub max_iter: u64 = 1000`: maximum iterations.
    - `pub tol: f64 = 1e-8`: convergence tolerance on function value / step or simplex size (`> 0` and finite).
    - `pub grad_tol: f64 = 1e-7`: tolerance on the infinity norm of the gradient in BFGS (`> 0` and finite).
@@ -1071,7 +1098,7 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
    - `pub iterations: u64`: iterations executed.
    - `pub converged: bool`: `true` if a stopping criterion was met before exhausting `max_iter`.
 
-#### Public Functions (`bstats.optim` — 9 functions)
+#### Public Functions (`bstats.optim` — 10 functions)
 
 ##### 1. `grad_fd`
 - **Signature**: `pub fn grad_fd(x: [f64], eps: f64, f: [f64] -> f64) -> Vec<f64>`
@@ -1184,6 +1211,10 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
   ```blood
   let se = bstats.optim.mle_se([4.0], { p => -0.5 * (p[0] - 4.0) * (p[0] - 4.0) })?
   ```
+
+##### 10. `OptimOptions.for_profile`
+- **Signature**: `pub fn OptimOptions.for_profile(profile: ToleranceProfile) -> OptimOptions`
+- **Description**: Returns preset `OptimOptions` for `.Strict` (`tol = 1e-12`, `grad_tol = 1e-10`, `max_iter = 1000`) or `.Fast` (`tol = 1e-8`, `grad_tol = 1e-7`, `max_iter = 400`).
 
 ---
 
@@ -1886,7 +1917,7 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
   - Finite location parameters (`mean`, `min`, `max`): `NaN` → `NonFinite`; `±Inf` → `OutOfRange` (also `min < max` for Uniform).
   - Probabilities (`p`, `prob`): `NaN` or outside `[0.0, 1.0]` → `OutOfRange` (in `qpois`, `p` must be in `[0.0, 1.0)`).
   - Evaluation arguments (`x` in `d*`, `q` in `p*`): `NaN` → `NonFinite`; `±Inf` returns the exact mathematical limit (`0.0`, `1.0`, or `-Inf` in `dnorm_log`).
-- **Inventory summary**: 0 public types, 50 public functions (8 special + 34 continuous + 8 discrete).
+- **Inventory summary**: 0 public types, 52 public functions (8 special + 36 continuous + 8 discrete).
 
 #### Special Functions (`special.blood` — 8 functions)
 
@@ -2314,21 +2345,33 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
 - **Errors**: `NonFinite`, `OutOfRange { param: "lambda" }`.
 - **Example**: `let draws = bstats.distributions.rpois(100, 12.0, mut rng)?`
 
+##### 51. `ptukey`
+- **Signature**: `pub fn ptukey(q: f64, nmeans: f64, df: f64) -> f64 fails { StatsError }`
+- **Description**: Cumulative distribution function of the Studentized Range distribution (matching R `stats::ptukey`).
+- **Errors**: `NonFinite`, `OutOfRange`.
+
+##### 52. `qtukey`
+- **Signature**: `pub fn qtukey(p: f64, nmeans: f64, df: f64) -> f64 fails { StatsError }`
+- **Description**: Quantile function of the Studentized Range distribution (matching R `stats::qtukey`), used by `tukey_hsd`.
+- **Errors**: `OutOfRange`, `NonFinite`.
+
 ---
 
 ### 3.8 `bstats.tests`
 
-- **Source files**: `src/tests/{types,normality,compare_tests,contingency,diagnostics}.blood`
+- **Source files**: `src/tests/{types,normality,compare_tests,contingency,diagnostics,econometric_tests,inference_tests}.blood`
 - **Effects (`needs`)**: none (100% pure).
 - **DAG dependencies**: `bstats.core`, `bstats.linalg`, `bstats.descriptive`, `bstats.distributions`.
 - **Tolerances validated vs. R `stats`/`tseries`/`lmtest`/`car` and `scipy.stats.anderson`**: statistics `1e-7` (`1e-6` for `shapiro_wilk`), `p_value` `1e-5`.
-- **Inventory summary**: 2 public types, 19 public functions.
+- **Inventory summary**: 7 public types, 35 public functions.
 
 #### Public Enums and Structs
 
 1. **`pub enum Alternative`** (`@derive(Copy, Eq, Show)`)
    Direction of the alternative hypothesis: `TwoSided`, `Less`, `Greater`.
-2. **`pub struct TestResult`** (`@derive(Show)`)
+2. **`pub enum PAdjustMethod`** (`@derive(Copy, Eq, Show)`)
+   Multiple-testing correction: `Bonferroni`, `Holm`, `BH`, `BY`, `None`.
+3. **`pub struct TestResult`** (`@derive(Show)`)
    - `pub statistic: f64`: test statistic.
    - `pub p_value: f64`: p-value clamped to `[0.0, 1.0]`.
    - `pub df1: Option<f64>`: numerator degrees of freedom or single degrees-of-freedom parameter.
@@ -2337,8 +2380,12 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
    - `pub ci_lower: Option<f64>`: lower confidence interval bound (`t` tests).
    - `pub ci_upper: Option<f64>`: upper confidence interval bound (`t` tests).
    - `pub method: str`: descriptive name of the test executed.
+4. **`pub struct DwBounds`**: `{ pub dl: f64, pub du: f64, pub n: u64, pub k: u64, pub alpha: f64 }`.
+5. **`pub struct CusumResult`**: `{ pub recursive_residuals: Vec<f64>, pub cusum: Vec<f64>, pub upper_bound_5pct: Vec<f64>, pub lower_bound_5pct: Vec<f64>, pub statistic: f64, pub p_value: f64 }`.
+6. **`pub struct TukeyPair`**: `{ pub group_i: u64, pub group_j: u64, pub diff: f64, pub ci_lower: f64, pub ci_upper: f64, pub p_adj: f64 }`.
+7. **`pub struct TukeyHsdResult`**: `{ pub pairs: Vec<TukeyPair>, pub conf_level: f64, pub df_within: f64, pub mse: f64 }`.
 
-#### Public Functions (`bstats.tests` — 19 functions)
+#### Public Functions (`bstats.tests` — 35 functions)
 
 ##### 1. `shapiro_wilk`
 - **Signature**: `pub fn shapiro_wilk(xs: [f64]) -> TestResult fails { StatsError }`
@@ -2573,36 +2620,64 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
   let wt = bstats.tests.white_test(x_mat, ols_res.residuals, true)?
   ```
 
+##### 22–35. Additional Econometric Diagnostics, Inference & Post-Hoc Functions
+- `pub fn breusch_godfrey(x: Matrix, residuals: [f64], order: u64, add_intercept: bool) -> TestResult fails { StatsError }` — Breusch-Godfrey LM test for higher-order serial correlation.
+- `pub fn reset_test(x: Matrix, y: [f64], max_power: u64, add_intercept: bool) -> TestResult fails { StatsError }` — Ramsey RESET test for functional form misspecification.
+- `pub fn arch_lm_test(residuals: [f64], lags: u64) -> TestResult fails { StatsError }` — Engle's ARCH-LM test for conditional heteroscedasticity.
+- `pub fn goldfeld_quandt(x: Matrix, y: [f64], fraction: f64, add_intercept: bool, alt: Alternative) -> TestResult fails { StatsError }` — Goldfeld-Quandt variance-ratio test across split subsamples.
+- `pub fn chow_test(x: Matrix, y: [f64], split_index: u64, add_intercept: bool) -> TestResult fails { StatsError }` — Chow structural break F-test at `split_index`.
+- `pub fn cusum_test(x: Matrix, y: [f64], add_intercept: bool) -> CusumResult fails { StatsError }` — Brown-Durbin-Evans CUSUM test on recursive OLS residuals.
+- `pub fn cor_test(x: [f64], y: [f64], method: CorMethod, alt: Alternative, conf_level: f64) -> TestResult fails { StatsError }` — Correlation significance test (Pearson, Spearman, Kendall) with Fisher-z CI for Pearson.
+- `pub fn var_test(x: [f64], y: [f64], ratio: f64, alt: Alternative, conf_level: f64) -> TestResult fails { StatsError }` — Two-sample F-test for variance ratio.
+- `pub fn p_adjust(p_values: [f64], method: PAdjustMethod) -> Vec<f64> fails { StatsError }` — Multiple-comparison p-value adjustment (`Bonferroni`, `Holm`, `BH`, `BY`, `None`).
+- `pub fn prop_test_one(successes: u64, trials: u64, p0: f64, alt: Alternative, conf_level: f64, correct: bool) -> TestResult fails { StatsError }` — One-sample proportion score/chi-square test with Wilson CI.
+- `pub fn prop_test_two(x1: u64, n1: u64, x2: u64, n2: u64, alt: Alternative, conf_level: f64, correct: bool) -> TestResult fails { StatsError }` — Two-sample proportion test with optional Yates correction.
+- `pub fn binom_test(successes: u64, trials: u64, p0: f64, alt: Alternative, conf_level: f64) -> TestResult fails { StatsError }` — Exact binomial test with Clopper-Pearson CI.
+- `pub fn mcnemar_test(a: u64, b: u64, c: u64, d: u64, correct: bool) -> TestResult fails { StatsError }` — McNemar's paired 2x2 symmetry test.
+- `pub fn tukey_hsd(groups: [Vec<f64>], conf_level: f64) -> TukeyHsdResult fails { StatsError }` — Tukey's Honest Significant Difference pairwise post-hoc intervals and adjusted p-values.
+
 ---
 
 ### 3.9 `bstats.timeseries`
 
-- **Source files**: `src/timeseries/{ops,decompose,stationarity,smoothing,arima,garch}.blood`
+- **Source files**: `src/timeseries/{ops,decompose,stationarity,smoothing,arima,arimax_auto,econometrics_ts,var_johansen,garch}.blood`
 - **Effects (`needs`)**: none (100% pure).
 - **DAG dependencies**: `bstats.core`, `bstats.linalg`, `bstats.optim`, `bstats.metrics`, `bstats.descriptive`, `bstats.distributions`, `bstats.tests`.
 - **Tolerances validated vs. R `stats`/`forecast`/`tseries` and Python QML**: `1e-10` in ops/ACF/PACF/smoothing; `1e-8` in `decompose_classical`; `1e-6` in `stl`, `adf_test`; `1e-7` in `kpss_test`, `ljung_box`; `5e-3` in ARIMA/GARCH parameters, `2e-2` in SARIMA/GARCH loglik.
-- **Inventory summary**: 10 public types, 21 public functions.
+- **Inventory summary**: 22 public types, 43 public functions.
 
 #### Public Enums and Structs
 
 1. **`pub enum DecomposeType`** (`@derive(Copy, Eq, Show)`): `Additive`, `Multiplicative`.
 2. **`pub enum KpssNull`** (`@derive(Copy, Eq, Show)`): `Level`, `Trend`.
-3. **`pub struct DecomposeResult`** (`@derive(Show)`):
+3. **`pub enum AdfType`** (`@derive(Copy, Eq, Show)`): `None`, `Drift`, `Trend`.
+4. **`pub enum PpType`** (`@derive(Copy, Eq, Show)`): `ZAlpha`, `ZTAlpha`.
+5. **`pub enum JohansenDet`** (`@derive(Copy, Eq, Show)`): `None`, `Const`, `Trend`.
+6. **`pub struct DecomposeResult`** (`@derive(Show)`):
    `{ pub observed: Vec<f64>, pub trend: Vec<f64>, pub seasonal: Vec<f64>, pub remainder: Vec<f64>, pub period: u64, pub kind: DecomposeType }`
-4. **`pub struct SmoothingForecast`** (`@derive(Show)`):
+7. **`pub struct CcfResult`** (`@derive(Show)`): `{ pub lags: Vec<i64>, pub values: Vec<f64> }`.
+8. **`pub struct SmoothingForecast`** (`@derive(Show)`):
    `{ pub fitted: Vec<f64>, pub residuals: Vec<f64>, pub mean: Vec<f64>, pub lower_80: Vec<f64>, pub upper_80: Vec<f64>, pub lower_95: Vec<f64>, pub upper_95: Vec<f64>, pub alpha: f64, pub beta: Option<f64>, pub gamma: Option<f64>, pub sigma: f64, pub aic: f64 }`
-5. **`pub struct ArimaOrder`** (`@derive(Copy, Eq, Show)`): `{ pub p: u64, pub d: u64, pub q: u64 }`.
-6. **`pub struct SeasonalOrder`** (`@derive(Copy, Eq, Show)`): `{ pub p: u64, pub d: u64, pub q: u64, pub period: u64 }`.
-7. **`pub struct ArimaModel`** (`@derive(Show)`):
-   `{ pub order: ArimaOrder, pub seasonal: SeasonalOrder, pub ar: Vec<f64>, pub ma: Vec<f64>, pub sar: Vec<f64>, pub sma: Vec<f64>, pub intercept: f64, pub include_mean: bool, pub sigma2: f64, pub loglik: f64, pub aic: f64, pub aicc: f64, pub bic: f64, pub se: Vec<f64>, pub residuals: Vec<f64>, pub fitted: Vec<f64>, pub x_orig: Vec<f64>, pub n_used: u64 }`
-8. **`pub struct ArimaForecast`** (`@derive(Show)`):
-   `{ pub mean: Vec<f64>, pub se: Vec<f64>, pub levels: Vec<f64>, pub lower: Vec<Vec<f64>>, pub upper: Vec<Vec<f64>> }`
-9. **`pub struct GarchModel`** (`@derive(Show)`):
-   `{ pub p: u64, pub q: u64, pub mean: f64, pub omega: f64, pub alpha: Vec<f64>, pub beta: Vec<f64>, pub loglik: f64, pub aic: f64, pub bic: f64, pub sigma_t: Vec<f64>, pub residuals: Vec<f64>, pub std_residuals: Vec<f64>, pub se: Vec<f64> }`
-10. **`pub struct GarchForecast`** (`@derive(Show)`):
+9. **`pub struct ArimaOrder`** (`@derive(Copy, Eq, Show)`): `{ pub p: u64, pub d: u64, pub q: u64 }`.
+10. **`pub struct SeasonalOrder`** (`@derive(Copy, Eq, Show)`): `{ pub p: u64, pub d: u64, pub q: u64, pub period: u64 }`.
+11. **`pub struct ArimaModel`** (`@derive(Show)`):
+    `{ pub order: ArimaOrder, pub seasonal: SeasonalOrder, pub ar: Vec<f64>, pub ma: Vec<f64>, pub sar: Vec<f64>, pub sma: Vec<f64>, pub intercept: f64, pub include_mean: bool, pub sigma2: f64, pub loglik: f64, pub aic: f64, pub aicc: f64, pub bic: f64, pub se: Vec<f64>, pub residuals: Vec<f64>, pub fitted: Vec<f64>, pub x_orig: Vec<f64>, pub n_used: u64 }`
+12. **`pub struct ArimaForecast`** (`@derive(Show)`):
+    `{ pub mean: Vec<f64>, pub se: Vec<f64>, pub levels: Vec<f64>, pub lower: Vec<Vec<f64>>, pub upper: Vec<Vec<f64>> }`
+13. **`pub struct ArimaxModel`**: `{ pub arima: ArimaModel, pub xreg_coefs: Vec<f64>, pub xreg_orig: Matrix, pub y_orig: Vec<f64> }`.
+14. **`pub struct AutoArimaConfig`**: `{ pub max_p: u64 = 5, pub max_q: u64 = 5, pub max_d: u64 = 2, pub max_sp: u64 = 2, pub max_sq: u64 = 2, pub max_sd: u64 = 1, pub period: u64 = 1, pub max_order: u64 = 5, pub stepwise: bool = true }`.
+15. **`pub struct EngleGrangerOptions`**: `{ pub demean: bool = true, pub lshort: bool = true, pub adf_lag: Option<u64> = .None }`.
+16. **`pub struct EngleGrangerResult`**: `{ pub statistic: f64, pub p_value: f64, pub adf_stat: f64, pub adf_lag: u64, pub truncation_lag: u64, pub coint_coefficients: Vec<f64>, pub residuals: Vec<f64> }`.
+17. **`pub struct VarModel`**: `{ pub lags: u64, pub k: u64, pub n_eff: u64, pub include_const: bool, pub a_mats: Vec<Matrix>, pub intercept: Vec<f64>, pub sigma: Matrix, pub sigma_mle: Matrix, pub residuals: Matrix, pub fitted: Matrix, pub aic: f64, pub bic: f64, pub hq: f64, pub is_stable: bool, pub y_tail: Matrix }`.
+18. **`pub struct IrfResult`**: `{ pub horizon: u64, pub k: u64, pub orthogonalized: bool, pub responses: Vec<Matrix> }`.
+19. **`pub struct FevdResult`**: `{ pub horizon: u64, pub k: u64, pub decomp: Vec<Matrix> }`.
+20. **`pub struct JohansenResult`**: `{ pub k: u64, pub lags: u64, pub det: JohansenDet, pub eigenvalues: Vec<f64>, pub eigenvectors: Matrix, pub trace_stats: Vec<f64>, pub max_eigen_stats: Vec<f64>, pub trace_crit_10: Vec<f64>, pub trace_crit_5: Vec<f64>, pub trace_crit_1: Vec<f64>, pub max_eigen_crit_10: Vec<f64>, pub max_eigen_crit_5: Vec<f64>, pub max_eigen_crit_1: Vec<f64> }`.
+21. **`pub struct GarchModel`** (`@derive(Show)`):
+    `{ pub p: u64, pub q: u64, pub mean: f64, pub omega: f64, pub alpha: Vec<f64>, pub beta: Vec<f64>, pub loglik: f64, pub aic: f64, pub bic: f64, pub sigma_t: Vec<f64>, pub residuals: Vec<f64>, pub std_residuals: Vec<f64>, pub se: Vec<f64> }`
+22. **`pub struct GarchForecast`** (`@derive(Show)`):
     `{ pub mean: Vec<f64>, pub variance: Vec<f64>, pub volatility: Vec<f64>, pub lower_95: Vec<f64>, pub upper_95: Vec<f64> }`
 
-#### Public Functions (`bstats.timeseries` — 21 functions)
+#### Public Functions (`bstats.timeseries` — 43 functions)
 
 ##### 1. `diff`
 - **Signature**: `pub fn diff(x: [f64], lag: u64, differences: u64) -> Vec<f64> fails { StatsError }`
@@ -2788,27 +2863,53 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
 - **Errors**: `EmptyInput`, `ContainsNan`, `NonFinite`, `InsufficientData`, `OutOfRange` (`lag`, `fitdf`), `ZeroVariance`.
 - **Example**: `let bp = bstats.timeseries.box_pierce(resid, 4, 0)?`
 
+##### 23–43. Additional Econometrics, ARIMAX, Auto-ARIMA, VAR, Johansen & Profile Variants
+- `pub fn ccf(x: [f64], y: [f64], max_lag: u64) -> CcfResult fails { StatsError }` — Cross-correlation function across lags `-max_lag..=max_lag`.
+- `pub fn adf_test_with(x: [f64], kind: AdfType, max_lag: Option<u64>) -> bstats.tests.TestResult fails { StatsError }` — Augmented Dickey-Fuller test with explicit deterministic component (`None`, `Drift`, `Trend`).
+- `pub fn pp_test(x: [f64], kind: PpType, lshort: bool) -> bstats.tests.TestResult fails { StatsError }` — Phillips-Perron unit-root test (`ZAlpha` / `ZTAlpha`).
+- `pub fn granger_test(x: [f64], y: [f64], order: u64) -> bstats.tests.TestResult fails { StatsError }` — Granger causality F-test (`x` Granger-causes `y`).
+- `pub fn engle_granger(y: [f64], x: Matrix, opts: EngleGrangerOptions) -> EngleGrangerResult fails { StatsError }` — Engle-Granger two-step cointegration test.
+- `pub fn arima_fit_with_profile(x: [f64], order: ArimaOrder, include_mean: bool, profile: bstats.optim.ToleranceProfile) -> ArimaModel fails { StatsError }` — ARIMA MLE with configurable `ToleranceProfile`.
+- `pub fn arima_fit_no_se(x: [f64], order: ArimaOrder, include_mean: bool) -> ArimaModel fails { StatsError }` — ARIMA MLE skipping numerical Hessian SEs.
+- `pub fn arima_fit_no_se_with_profile(x: [f64], order: ArimaOrder, include_mean: bool, profile: bstats.optim.ToleranceProfile) -> ArimaModel fails { StatsError }` — ARIMA MLE skipping SEs with configurable `ToleranceProfile`.
+- `pub fn sarima_fit_with_profile(x: [f64], order: ArimaOrder, seasonal: SeasonalOrder, include_mean: bool, profile: bstats.optim.ToleranceProfile) -> ArimaModel fails { StatsError }` — SARIMA MLE with configurable `ToleranceProfile`.
+- `pub fn sarima_fit_no_se(x: [f64], order: ArimaOrder, seasonal: SeasonalOrder, include_mean: bool) -> ArimaModel fails { StatsError }` — SARIMA MLE skipping numerical Hessian SEs.
+- `pub fn sarima_fit_no_se_with_profile(x: [f64], order: ArimaOrder, seasonal: SeasonalOrder, include_mean: bool, profile: bstats.optim.ToleranceProfile) -> ArimaModel fails { StatsError }` — SARIMA MLE skipping SEs with configurable `ToleranceProfile`.
+- `pub fn arimax_fit(y: [f64], xreg: Matrix, order: ArimaOrder, seasonal: SeasonalOrder, include_mean: bool) -> ArimaxModel fails { StatsError }` — Regression with ARIMA/SARIMA errors.
+- `pub fn arimax_fit_with_profile(y: [f64], xreg: Matrix, order: ArimaOrder, seasonal: SeasonalOrder, include_mean: bool, profile: bstats.optim.ToleranceProfile) -> ArimaxModel fails { StatsError }` — ARIMAX with configurable `ToleranceProfile`.
+- `pub fn arimax_forecast(model: ArimaxModel, xreg_new: Matrix, h: u64, levels: [f64]) -> ArimaForecast fails { StatsError }` — Out-of-sample ARIMAX forecast given future `xreg_new`.
+- `pub fn auto_arima(x: [f64], cfg: AutoArimaConfig) -> ArimaModel fails { StatsError }` — Hyndman-Khandakar automatic ARIMA/SARIMA order selection by AICc.
+- `pub fn var_fit(y: Matrix, lags: u64, include_const: bool) -> VarModel fails { StatsError }` — Vector Autoregression `VAR(p)` by multivariate OLS.
+- `pub fn var_forecast(model: VarModel, h: u64) -> Matrix fails { StatsError }` — Multi-step `VAR(p)` forecast (`h x k` matrix).
+- `pub fn irf(model: VarModel, horizon: u64, orthogonalized: bool) -> IrfResult fails { StatsError }` — Impulse Response Functions (reduced-form or Cholesky-orthogonalized).
+- `pub fn fevd(model: VarModel, horizon: u64) -> FevdResult fails { StatsError }` — Forecast Error Variance Decomposition.
+- `pub fn johansen_test(y: Matrix, lags: u64, det: JohansenDet) -> JohansenResult fails { StatsError }` — Johansen cointegration trace & max-eigenvalue tests.
+- `pub fn garch_fit_no_se(x: [f64], p: u64, q: u64, demean: bool) -> GarchModel fails { StatsError }` — GARCH(p, q) QML estimation skipping numerical Hessian SEs.
+
 ---
 
 ### 3.10 `bstats.regression`
 
-- **Source files**: `src/regression/{ols,logistic,regularized}.blood`
+- **Source files**: `src/regression/{ols,logistic,regularized,econometrics,diagnostics,wls_gls_iv,glm_rlm}.blood`
 - **Effects (`needs`)**: none (100% pure).
-- **DAG dependencies**: `bstats.core`, `bstats.linalg`, `bstats.metrics`, `bstats.descriptive`, `bstats.distributions`.
+- **DAG dependencies**: `bstats.core`, `bstats.linalg`, `bstats.metrics`, `bstats.descriptive`, `bstats.distributions`, `bstats.tests`.
 - **Tolerances validated vs. R `stats::lm`/`glm` and Ridge/Lasso KKT conditions**: `1e-8` (`ols`, `ols_simple`, `poly_fit`), `1e-7` (`ridge_fit`), `1e-6` (`logistic_fit`, `lasso_fit`).
-- **Inventory summary**: 3 public structs, 10 public functions.
+- **Inventory summary**: 18 public types, 33 public functions.
 
-#### Public Structs
+#### Public Enums and Structs
 
 1. **`pub struct OlsResult`** (`@derive(Show)`):
-   `{ pub coefficients: Vec<f64>, pub se: Vec<f64>, pub t_stats: Vec<f64>, pub p_values: Vec<f64>, pub r_squared: f64, pub adj_r_squared: f64, pub f_stat: f64, pub f_p_value: f64, pub residuals: Vec<f64>, pub fitted: Vec<f64>, pub sigma: f64, pub df_resid: u64, pub aic: f64, pub bic: f64, pub has_intercept: bool }`
+   `{ pub coefficients: Vec<f64>, pub se: Vec<f64>, pub t_stats: Vec<f64>, pub p_values: Vec<f64>, pub r_squared: f64, pub adj_r_squared: f64, pub f_stat: f64, pub f_p_value: f64, pub residuals: Vec<f64>, pub fitted: Vec<f64>, pub sigma: f64, pub df_resid: u64, pub aic: f64, pub bic: f64, pub has_intercept: bool, pub xtx_inv: Matrix }`
    *(If `has_intercept = true`, `coefficients[0]` is the intercept.)*
 2. **`pub struct LogisticResult`** (`@derive(Show)`):
    `{ pub coefficients: Vec<f64>, pub se: Vec<f64>, pub z_stats: Vec<f64>, pub p_values: Vec<f64>, pub deviance: f64, pub null_deviance: f64, pub aic: f64, pub probs: Vec<f64>, pub iterations: u64, pub converged: bool, pub has_intercept: bool }`
-3. **`pub struct RegularizedResult`** (`@derive(Show)`):
+3. **`pub struct RegularizedOptions`**: `{ pub standardize: bool = true, pub add_intercept: bool = true }`.
+4. **`pub struct RegularizedResult`** (`@derive(Show)`):
    `{ pub intercept: f64, pub coefficients: Vec<f64>, pub lambda: f64, pub iterations: u64 }`
+5. **`pub struct VifResult`**, **`pub struct ConfIntResult`**, **`pub enum HcType`**, **`pub enum HacCorrection`**, **`pub struct CoefTestResult`**, **`pub struct Ar1FglsResult`** (robust inference & FGLS).
+6. **`pub struct ConditionResult`**, **`pub enum IntervalKind`**, **`pub struct PredictIntervalResult`**, **`pub struct WaldTestResult`**, **`pub struct AnovaModelsResult`**, **`pub struct Iv2slsResult`**, **`pub struct PoissonGlmResult`**, **`pub struct RlmResult`** (diagnostics, intervals, hypothesis tests, WLS/GLS/2SLS, Poisson GLM, and Huber RLM).
 
-#### Public Functions (`bstats.regression` — 10 functions)
+#### Public Functions (`bstats.regression` — 33 functions)
 
 ##### 1. `ols`
 - **Signature**: `pub fn ols(x: Matrix, y: [f64], add_intercept: bool) -> OlsResult fails { StatsError }`
@@ -2946,6 +3047,24 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
 - **Errors**: `EmptyInput`, `DimensionMismatch`, `ContainsNan`, `NonFinite`, `OutOfRange`, `InsufficientData`, `SingularMatrix`.
 - **Example**: `let co = bstats.regression.cochrane_orcutt(x_mat, y, 100, 1e-8)?`
 
+##### 18–33. Additional Diagnostics, Hypothesis Tests, WLS/GLS/2SLS, Poisson GLM & Robust Regression
+- `pub fn condition_number(x: Matrix, add_intercept: bool) -> ConditionResult fails { StatsError }` — Belsley-Kuh-Welsch condition number and singular-value indices.
+- `pub fn hatvalues(x: Matrix, add_intercept: bool) -> Vec<f64> fails { StatsError }` — OLS leverage diagonal $h_{ii}$.
+- `pub fn rstandard(x: Matrix, model: OlsResult) -> Vec<f64> fails { StatsError }` — Internally studentized residuals.
+- `pub fn rstudent(x: Matrix, model: OlsResult) -> Vec<f64> fails { StatsError }` — Externally studentized (deleted) residuals.
+- `pub fn cooks_distance(x: Matrix, model: OlsResult) -> Vec<f64> fails { StatsError }` — Cook's distance influence measure.
+- `pub fn dffits(x: Matrix, model: OlsResult) -> Vec<f64> fails { StatsError }` — DFFITS influence diagnostic.
+- `pub fn ols_predict_interval(model: OlsResult, x_new: Matrix, level: f64, kind: IntervalKind) -> PredictIntervalResult fails { StatsError }` — Confidence or prediction intervals for new observations.
+- `pub fn wald_test(coefficients: [f64], vcov: Matrix, r_mat: Matrix, q: [f64], df_resid: Option<u64>) -> WaldTestResult fails { StatsError }` — General linear Wald test $R\beta = q$.
+- `pub fn linear_hypothesis(model: OlsResult, r_mat: Matrix, q: [f64]) -> WaldTestResult fails { StatsError }` — Linear hypothesis F/chi2 test on an `OlsResult`.
+- `pub fn anova_models(m_restricted: OlsResult, m_full: OlsResult) -> AnovaModelsResult fails { StatsError }` — Nested-model F-test (`anova(m1, m2)`).
+- `pub fn wls(x: Matrix, y: [f64], weights: [f64], add_intercept: bool) -> OlsResult fails { StatsError }` — Weighted Least Squares.
+- `pub fn gls(x: Matrix, y: [f64], omega: Matrix, add_intercept: bool) -> OlsResult fails { StatsError }` — Generalized Least Squares via Cholesky whitening of `omega`.
+- `pub fn iv_2sls(x: Matrix, z: Matrix, y: [f64], add_intercept: bool) -> Iv2slsResult fails { StatsError }` — Two-Stage Least Squares (`ivreg`) with Sargan overidentification test.
+- `pub fn glm_poisson(x: Matrix, y: [f64], add_intercept: bool, max_iter: u64, tol: f64) -> PoissonGlmResult fails { StatsError }` — Poisson GLM (log link) via IRLS.
+- `pub fn glm_poisson_predict(model: PoissonGlmResult, x_new: Matrix) -> Vec<f64> fails { StatsError }` — Predicted counts $\exp(X_{\text{new}}\hat{\beta})$.
+- `pub fn rlm(x: Matrix, y: [f64], add_intercept: bool, k: f64, max_iter: u64, tol: f64) -> RlmResult fails { StatsError }` — Huber M-estimation robust linear regression via IRLS.
+
 ---
 
 ### 3.11 `bstats.multivariate`
@@ -2954,14 +3073,15 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
 - **Effects (`needs`)**: none (100% pure).
 - **DAG dependencies**: `bstats.core`, `bstats.linalg`.
 - **Tolerances validated vs. R `stats::prcomp` and K-Means SSE**: `1e-8` (PCA `sdev` and cosine alignment), `1e-6` (K-Means `inertia`).
-- **Inventory summary**: 2 public structs, 3 public functions.
+- **Inventory summary**: 3 public structs, 3 public functions.
 
 #### Public Structs
 
-1. **`pub struct PcaResult`** (`@derive(Show)`):
+1. **`pub struct PcaOptions`** (`@derive(Copy, Show)`): `{ pub center: bool = true, pub scale: bool = false, pub n_components: Option<u64> = .None }`.
+2. **`pub struct PcaResult`** (`@derive(Show)`):
    `{ pub components: Matrix, pub explained_variance: Vec<f64>, pub explained_variance_ratio: Vec<f64>, pub sdev: Vec<f64>, pub scores: Matrix, pub mean: Vec<f64>, pub scale_factors: Vec<f64> }`
    *(Components in `components` are stored as `k x p` rows with a deterministic sign convention: the largest-magnitude entry in each row is positive.)*
-2. **`pub struct KmeansResult`** (`@derive(Show)`):
+3. **`pub struct KmeansResult`** (`@derive(Show)`):
    `{ pub centroids: Matrix, pub labels: Vec<u64>, pub inertia: f64, pub iterations: u64 }`
 
 #### Public Functions (`bstats.multivariate` — 3 functions)
@@ -2969,10 +3089,10 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
 ##### 1. `pca`
 - **Signature**: `pub fn pca(x: Matrix, opts: PcaOptions) -> PcaResult fails { StatsError }`
 - **Description**: Principal Component Analysis based on `linalg.svd` (equivalent to `stats::prcomp`).
-- **Parameters**: `x: Matrix` (`rows >= 2`, `cols >= 1`, finite); `center: bool`; `scale: bool` (if `true`, no column may have zero variance); `n_components: Option<u64>` (if `.Some(nc)`, must be in `1..=min(rows, cols)`; if `.None`, keeps `min(rows, cols)`).
+- **Parameters**: `x: Matrix` (`rows >= 2`, `cols >= 1`, finite); `opts: PcaOptions` (`center`, `scale`, `n_components` in `1..=min(rows, cols)` or `.None`).
 - **Returns**: `PcaResult`.
 - **Errors**: `EmptyInput`, `InsufficientData` (`rows < 2`), `ContainsNan`, `NonFinite`, `OutOfRange { param: "n_components" }`, `ZeroVariance` (when `scale = true` on a constant column).
-- **Example**: `let pc = bstats.multivariate.pca(x_mat, true, true, .Some(2))?`
+- **Example**: `let pc = bstats.multivariate.pca(x_mat, bstats.multivariate.PcaOptions { center: true, scale: true, n_components: .Some(2) })?`
 
 ##### 2. `pca_transform`
 - **Signature**: `pub fn pca_transform(model: PcaResult, x_new: Matrix) -> Matrix fails { StatsError }`
@@ -3075,15 +3195,18 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
 
 ### 3.13 `bstats.viz`
 
-- **Source files**: `src/viz/{svg_core,svg_charts,svg_charts_extra,svg_lm_diagnostics}.blood`
+- **Source files**: `src/viz/{svg_core,svg_charts,svg_charts_extra,svg_charts_stat,svg_lm_diagnostics}.blood`
 - **Effects (`needs`)**: all functions are **100% pure** except `write_svg` (`needs { std.sys.Fs }`).
-- **DAG dependencies**: `bstats.core`, `bstats.descriptive`, `bstats.distributions`, `bstats.timeseries`.
-- **Guarantees**: emits well-formed standalone SVG 1.0 XML (`width`, `height`, `viewBox`, white background `#ffffff`, axes, grids, optional legends, and labels escaped via `escape_xml`), never emitting `NaN` or `Infinity` in SVG attributes.
-- **Inventory summary**: 1 public struct, 21 public functions.
+- **DAG dependencies**: `bstats.core`, `bstats.descriptive`, `bstats.distributions`, `bstats.timeseries`, `bstats.regression`.
+- **Guarantees**: emits well-formed standalone SVG 1.0 XML (`width`, `height`, `viewBox`, background, axes, grids, optional legends, and labels escaped via `escape_xml`), never emitting `NaN` or `Infinity` in SVG attributes.
+- **Inventory summary**: 4 public types (`PlotTheme`, `ColorPalette`, `LegendPos`, `PlotConfig`), 29 public functions (27 `svg_*` chart families + `escape_xml` + `write_svg`). See [VISUALIZATION.md](./VISUALIZATION.md) for the complete visual catalog.
 
-#### Public Struct
+#### Public Types and Structs
 
-1. **`pub struct PlotConfig`** (`@derive(Show)`):
+1. **`pub enum PlotTheme`**: `Light`, `Dark`, `Minimal`.
+2. **`pub enum ColorPalette`**: `Default`, `OkabeIto`, `Viridis`, `Monochrome`.
+3. **`pub enum LegendPos`**: `TopRight`, `TopLeft`, `BottomRight`, `BottomLeft`, `OutsideRight`.
+4. **`pub struct PlotConfig`** (`@derive(Show)`):
    - `pub width: f64 = 800.0`: canvas width in pixels (`> 0.0` and finite).
    - `pub height: f64 = 500.0`: canvas height in pixels (`> 0.0` and finite).
    - `pub title: str = ""`: centered top title (XML-escaped).
@@ -3092,7 +3215,7 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
    - `pub show_grid: bool = true`: draws subtle grid lines (`#e2e8f0`).
    - `pub show_legend: bool = true`: draws the legend box or color bar.
 
-#### Public Functions (`bstats.viz` — 21 functions)
+#### Public Functions (`bstats.viz` — 29 functions)
 
 ##### 1. `escape_xml`
 - **Signature**: `pub fn escape_xml(s: str) -> str`
@@ -3263,16 +3386,26 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
 - **Errors**: `OutOfRange` (`cfg`, `explained_ratio` outside `[0.0, 1.0]`), `EmptyInput`, `ContainsNan`, `NonFinite`.
 - **Example**: `let svg = bstats.viz.svg_scree_plot(pca_res.explained_variance_ratio, cfg)?`
 
+##### 24–29. Additional Statistical & Econometric SVG Chart Families
+- `pub fn svg_violin_plot(groups: [Vec<f64>], group_labels: [str], cfg: PlotConfig) -> str fails { StatsError }` — Multi-group violin plot with KDE density and embedded median/IQR box.
+- `pub fn svg_ecdf(groups: [Vec<f64>], group_labels: [str], cfg: PlotConfig) -> str fails { StatsError }` — Multi-group empirical cumulative distribution function step curves.
+- `pub fn svg_forecast_xy(x_hist: [f64], history: [f64], x_fc: [f64], forecast: [f64], lower_bands: [Vec<f64>], upper_bands: [Vec<f64>], band_labels: [str], cfg: PlotConfig) -> str fails { StatsError }` — Forecast fan chart with custom numeric X-axis coordinates.
+- `pub fn svg_arima_forecast_xy(x_hist: [f64], history: [f64], x_fc: [f64], fc: bstats.timeseries.ArimaForecast, cfg: PlotConfig) -> str fails { StatsError }` — `ArimaForecast` fan chart with custom X-axis coordinates.
+- `pub fn svg_irf(irf_res: bstats.timeseries.IrfResult, impulse_idx: u64, response_idx: u64, var_names: [str], cfg: PlotConfig) -> str fails { StatsError }` — VAR Impulse Response Function chart.
+- `pub fn svg_fevd(fevd_res: bstats.timeseries.FevdResult, target_idx: u64, var_names: [str], cfg: PlotConfig) -> str fails { StatsError }` — VAR Forecast Error Variance Decomposition stacked chart.
+- `pub fn svg_roc_curve(y_true: [u64], y_score: [f64], cfg: PlotConfig) -> str fails { StatsError }` — Binary classification ROC curve with AUC annotation.
+- `pub fn svg_lm_diagnostics(x: Matrix, model: bstats.regression.OlsResult, cfg: PlotConfig) -> str fails { StatsError }` — 2x2 OLS diagnostic panel (Residuals vs Fitted, Normal Q-Q, Scale-Location, Residuals vs Leverage).
+
 ---
 
 ### 3.14 `bstats.report`
 
-- **Source files**: `src/report/{types,loaders,pipeline,markdown,export}.blood`
-- **Effects (`needs`)**: `TabularDataset.*`, `parse_csv`, `auto_eda`, `auto_eda_series`, and `render_markdown` are **100% pure**. Only `load_csv_file`, `load_sqlite_from_db`, `load_sqlite_query`, `load_sqlite_table`, `export_report`, `run_auto_eda_csv`, and `run_auto_eda_sqlite` declare `needs { std.sys.Fs }`.
-- **DAG dependencies**: `core`, `preprocess`, `descriptive`, `distributions`, `tests`, `metrics`, `timeseries`, `viz`, plus `csv` and `bsqlite`.
-- **Inventory summary**: 19 public types, 15 public functions.
+- **Source files**: `src/report/{types,loaders,pipeline,markdown,export,regression_report}.blood`
+- **Effects (`needs`)**: `TabularDataset.*`, `validate_tabular_dataset`, `parse_csv`, `auto_eda`, `auto_eda_series`, `render_markdown`, `auto_regression_report`, and `render_regression_markdown` are **100% pure**. Only `load_csv_file`, `load_sqlite_from_db`, `load_sqlite_query`, `load_sqlite_table`, `export_report`, `export_regression_report`, `run_auto_eda_csv`, and `run_auto_eda_sqlite` declare `needs { std.sys.Fs }`.
+- **DAG dependencies**: `core`, `preprocess`, `descriptive`, `distributions`, `tests`, `metrics`, `timeseries`, `regression`, `viz`, plus `csv` and `bsqlite`.
+- **Inventory summary**: 22 public types, 20 public functions.
 
-#### Public Enums and Structs (19 types)
+#### Public Enums and Structs (22 types)
 
 1. **`pub enum ReportError`**: `Stats(StatsError)`, `Io(std.sys.IoError)`, `DataFormat { source: str, message: str }`.
 2. **`pub enum CsvHeader`**: `FirstRow`, `None`.
@@ -3301,8 +3434,11 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
 17. **`pub struct ReportArtifacts`**: `{ pub histogram_svg: str, pub qq_svg: str, pub correlation_svg: Option<str>, pub decomposition_svg: Option<str>, pub forecast_svg: str, pub markdown: str }`.
 18. **`pub struct AutoEdaReport`**: `{ pub dataset_name: str, pub n_rows_raw: u64, pub n_cols: u64, pub audits: Vec<ColumnAudit>, pub summaries: Vec<ColumnSummary>, pub correlations: Option<CorrelationAnalysis>, pub timeseries: TimeSeriesDiagnosis, pub forecast: AutoForecastResult, pub executive_summary: str, pub artifacts: ReportArtifacts }`.
 19. **`pub struct ExportedReport`**: `{ pub markdown_path: str, pub svg_paths: Vec<str> }`.
+20. **`pub struct AutoRegressionConfig`**: `{ pub target_col: u64 = 0, pub predictor_cols: Vec<u64> = Vec.new(), pub add_intercept: bool = true, pub alpha: f64 = 0.05, pub bg_order: u64 = 2, pub nw_lag: Option<u64> = .None, pub include_white_cross: bool = true }`.
+21. **`pub struct RegressionReportArtifacts`**: `{ pub lm_diagnostics_svg: str, pub residuals_hist_svg: str, pub residuals_acf_svg: str, pub correlation_svg: Option<str>, pub markdown: str }`.
+22. **`pub struct RegressionReport`**: `{ pub dataset_name: str, pub target_name: str, pub predictor_names: Vec<str>, pub n_obs: u64, pub ols: OlsResult, pub confint: ConfIntResult, pub vif: Option<VifResult>, pub condition: ConditionResult, pub shapiro: TestResult, pub jarque_bera: TestResult, pub anderson_darling: TestResult, pub dw: TestResult, pub bg: TestResult, pub bp: TestResult, pub white: TestResult, pub reset: TestResult, pub hc1: CoefTestResult, pub hc3: CoefTestResult, pub hac: CoefTestResult, pub max_leverage: f64, pub max_cooks_d: f64, pub executive_summary: str, pub artifacts: RegressionReportArtifacts }`.
 
-#### Public Functions (`bstats.report` — 15 functions)
+#### Public Functions (`bstats.report` — 20 functions)
 
 ##### 1. `TabularDataset.from_columns`
 - **Signature**: `pub fn TabularDataset.from_columns(name: str, move columns: Vec<str>, move data: Vec<Vec<f64>>) -> TabularDataset fails { StatsError }`
@@ -3449,6 +3585,13 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
 - **Effects**: `needs { std.sys.Fs }`.
 - **Errors**: `ReportError` (`Io`, `DataFormat`, or `Stats`).
 - **Example**: `let exp = bstats.report.run_auto_eda_sqlite("datos.db", "SELECT y, x FROM t;", "t", bstats.report.AutoEdaConfig {}, "out")?`
+
+##### 16–20. Dataset Lookup, Validation & Auto-Regression Reporting
+- `pub fn TabularDataset.col_by_name(ds: TabularDataset, col_name: str) -> Vec<f64> fails { StatsError }` — Returns a clone of the named column or `OutOfRange` if missing.
+- `pub fn validate_tabular_dataset(ds: TabularDataset, context: str) fails { StatsError }` — Validates non-empty, equal-length columns in `ds`.
+- `pub fn auto_regression_report(ds: TabularDataset, cfg: AutoRegressionConfig) -> RegressionReport fails { StatsError }` — Runs OLS + VIF/condition number + normality/autocorrelation/heteroscedasticity/RESET diagnostics + HC1/HC3/HAC robust SEs + leverage/Cook's D + 4 SVGs + Markdown.
+- `pub fn render_regression_markdown(report: RegressionReport, svg_dir_rel: str) -> str` — Pure Markdown renderer for `RegressionReport`.
+- `pub fn export_regression_report(report: RegressionReport, output_dir: str) -> ExportedReport needs { std.sys.Fs } fails { std.sys.IoError }` — Exports `REPORT.md` and SVG charts to `output_dir`.
 
 ---
 

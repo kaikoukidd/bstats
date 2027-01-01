@@ -1,8 +1,8 @@
 # API Reference — bstats (`0.2.0`)
 
-Structured reference for the complete public API of `bstats` (R1–R7). For a compact format optimized for AI agents, see [llms.txt](./llms.txt).
+Structured reference for the complete public API of `bstats` (14 modules, 94 public types/constants, 352 public functions). For a compact format optimized for AI agents, see [llms.txt](./llms.txt) and for the full technical manual see [DOCUMENTATION.md](./DOCUMENTATION.md).
 
-> **Purity & effects**: all mathematical, statistical, modeling, and SVG generation functions are **pure** (no `needs` clause). Only explicit I/O helpers declare `needs { std.sys.Fs }`.
+> **Purity & effects**: **343 of 352** public functions are **pure** (no `needs` clause). Only 9 explicit I/O helpers declare `needs { std.sys.Fs }`.
 
 ---
 
@@ -10,7 +10,7 @@ Structured reference for the complete public API of `bstats` (R1–R7). For a co
 
 Constants, error types, dense matrices, numerical helpers, and deterministic pure PRNG (SplitMix64 + Xoshiro256**).
 
-- **Constant**: `pub const EPS: f64 = 2.220446049250313e-16`
+- **Constants**: `pub const EPS: f64 = 2.220446049250313e-16`, `pub const MAX_SAMPLE_ALLOC: u64 = 10000000`
 - **Errors**:
   ```blood
   pub enum StatsError {
@@ -31,8 +31,8 @@ Constants, error types, dense matrices, numerical helpers, and deterministic pur
   - `Matrix { pub rows: u64, pub cols: u64, pub data: Vec<f64> }` (row-major)
   - `Rng { priv s0..s3: u64 }`
 - **`Rng` methods**: `from_seed(seed: u64) -> Rng`, `next_u64(mut r) -> u64`, `next_f64(mut r) -> f64`, `next_open01(mut r) -> f64`, `next_below(mut r, bound: u64) -> u64 fails { StatsError }`, `next_normal(mut r) -> f64`, `shuffle<T: ?Discard>(mut r, mut xs: [T])`.
-- **`Matrix` methods**: `zeros`, `filled`, `identity`, `from_vec(rows, cols, move data) fails { StatsError }`, `from_rows(rows_data: [Vec<f64>]) fails { StatsError }`, `from_diag(diag: [f64])`, `get`, `get_checked fails { StatsError }`, `set`, `row fails { StatsError }`, `col fails { StatsError }`, `diag`, `is_square`.
-- **Helpers**: `is_nan`, `is_finite`, `approx_eq(a, b, abs_tol, rel_tol)`, `check_non_empty`, `check_finite`, `check_min_len`, `check_matrix_finite`, `sort_f64`.
+- **`Matrix` methods**: `zeros`, `filled`, `identity`, `from_vec(rows, cols, move data) fails { StatsError }`, `from_rows(rows_data: [Vec<f64>]) fails { StatsError }`, `from_diag(diag: [f64])`, `get`, `get_checked fails { StatsError }`, `set`, `row fails { StatsError }`, `col fails { StatsError }`, `diag`, `is_square`, `validate fails { StatsError }`.
+- **Helpers**: `is_nan`, `is_finite`, `approx_eq(a, b, abs_tol, rel_tol)`, `check_non_empty`, `check_finite`, `check_min_len`, `check_matrix_finite`, `check_sample_count`, `checked_mul_u64`, `mul_u64_or_abort`, `sort_f64`.
 
 ---
 
@@ -57,7 +57,8 @@ Matrix engine validated against `numpy.linalg` / `scipy.linalg` (`1e-10` for LU/
 
 Numerical optimizers and MLE validated against R `stats::optim` (`1e-6` BFGS/MLE; `1e-5` Nelder-Mead).
 
-- `OptimOptions { pub max_iter: u64 = 1000, pub tol: f64 = 1e-8, pub grad_tol: f64 = 1e-7, pub step_size: f64 = 1e-6 }`
+- `ToleranceProfile { Strict, Fast }`
+- `OptimOptions { pub max_iter: u64 = 1000, pub tol: f64 = 1e-8, pub grad_tol: f64 = 1e-7, pub step_size: f64 = 1e-6 }` (`OptimOptions.for_profile(profile)`)
 - `OptimResult { pub params: Vec<f64>, pub value: f64, pub iterations: u64, pub converged: bool }`
 - Functions: `grad_fd`, `hessian_fd`, `nelder_mead`, `nelder_mead_fallible`, `bfgs`, `bfgs_grad`, `bfgs_fallible`, `mle_maximize`, `mle_se`.
 
@@ -122,11 +123,15 @@ Validated against R `stats` (`1e-9` / `1e-8`) + KS GoF (`p >= 0.005`) for random
 
 ## `bstats.tests`
 
-21 statistical tests validated against R (`stat: 1e-7`, Shapiro-Wilk `1e-6`, `p_value: 1e-5`) and `scipy.stats.anderson`.
+35 public test, diagnostic, and post-hoc functions validated against R (`stat: 1e-7`, Shapiro-Wilk `1e-6`, `p_value: 1e-5`) and `scipy.stats.anderson`.
 
 - `pub enum Alternative { TwoSided, Less, Greater }`
+- `pub enum PAdjustMethod { Bonferroni, Holm, BH, BY, None }`
 - `pub struct TestResult { pub statistic: f64, pub p_value: f64, pub df1: Option<f64>, pub df2: Option<f64>, pub estimate: Option<f64>, pub ci_lower: Option<f64>, pub ci_upper: Option<f64>, pub method: str }`
 - `pub struct DwBounds { pub dl: f64, pub du: f64, pub n: u64, pub k: u64, pub alpha: f64 }`
+- `pub struct CusumResult { pub recursive_residuals: Vec<f64>, pub cusum: Vec<f64>, pub upper_bound_5pct: Vec<f64>, pub lower_bound_5pct: Vec<f64>, pub statistic: f64, pub p_value: f64 }`
+- `pub struct TukeyPair { pub group_i: u64, pub group_j: u64, pub diff: f64, pub ci_lower: f64, pub ci_upper: f64, pub p_adj: f64 }`
+- `pub struct TukeyHsdResult { pub pairs: Vec<TukeyPair>, pub conf_level: f64, pub df_within: f64, pub mse: f64 }`
 - Normality: `shapiro_wilk` (AS R94), `jarque_bera`, `ks_test_normal(xs, mean, sd)`, `ks_test_two_sample(x, y)`, `anderson_darling`.
 - Comparison: `t_test_one_sample(xs, mu, alt, conf_level)`, `t_test_two_sample(x, y, var_equal, alt, conf_level)`, `t_test_paired(x, y, alt, conf_level)`, `anova_one_way(groups)`, `mann_whitney_u(x, y, alt, exact)`, `wilcoxon_signed_rank(x, y, alt, exact)`, `kruskal_wallis(groups)`.
 - Contingency & goodness-of-fit: `chisq_gof(observed, expected_probs)`, `chisq_independence(table, yates)`, `fisher_exact(a, b, c, d, alt)`.
@@ -139,12 +144,12 @@ Validated against R `stats` (`1e-9` / `1e-8`) + KS GoF (`p >= 0.005`) for random
 
 Validated against R `stats` / `forecast` / `tseries` and Python QML `GARCH(1,1)`.
 
-- **Types**: `DecomposeType { Additive, Multiplicative }`, `KpssNull { Level, Trend }`, `AdfType { None, Drift, Trend }`, `DecomposeResult`, `SmoothingForecast`, `ArimaOrder { p, d, q }`, `SeasonalOrder { p, d, q, period }`, `ArimaModel`, `ArimaForecast`, `GarchModel`, `GarchForecast`.
+- **Types**: `DecomposeType { Additive, Multiplicative }`, `KpssNull { Level, Trend }`, `AdfType { None, Drift, Trend }`, `PpType { ZAlpha, ZTAlpha }`, `JohansenDet { None, Const, Trend }`, `DecomposeResult`, `CcfResult`, `SmoothingForecast`, `ArimaOrder { p, d, q }`, `SeasonalOrder { p, d, q, period }`, `ArimaModel`, `ArimaForecast`, `ArimaxModel`, `AutoArimaConfig`, `EngleGrangerOptions`, `EngleGrangerResult`, `VarModel`, `IrfResult`, `FevdResult`, `JohansenResult`, `GarchModel`, `GarchForecast`.
 - **Operators & autocorrelation** (`1e-10`): `diff(x, lag, differences)`, `sma(x, window)`, `sma_valid(x, window)`, `ema(x, window)`, `ema_alpha(x, alpha)`, `wma(x, weights)`, `acf(x, max_lag)`, `pacf(x, max_lag)`, `ccf(x, y, max_lag)`.
 - **Decomposition**: `decompose_classical(x, period, kind)` (`1e-8`), `stl(x, period, s_window, t_window, robust)` (`1e-6`).
 - **Stationarity, unit root & causality**: `adf_test(x, max_lag)` (`1e-6`), `adf_test_with(x, kind, max_lag)`, `pp_test(x, kind, lshort)` (`1e-6`), `kpss_test(x, null_type, lshort)` (`1e-7`), `ljung_box(x, lag, fitdf)` (`1e-7`), `box_pierce(x, lag, fitdf)` (`1e-7`), `granger_test(x, y, order)`, `engle_granger(y, x, opts)`.
 - **Exponential smoothing**: `ses(x, h, alpha)`, `holt(x, h, damped, alpha, beta)`, `holt_winters(x, period, h, kind)`.
-- **ARIMA / SARIMA / ARIMAX**: `arima_fit(x, order, include_mean)`, `arima_fit_no_se(x, order, include_mean)`, `sarima_fit(x, order, seasonal, include_mean)`, `sarima_fit_no_se(x, order, seasonal, include_mean)`, `arima_forecast(model, h, levels)`, `arimax_fit(y, xreg, order, seasonal, include_mean)`, `arimax_forecast(model, xreg_new, h, levels)`, `auto_arima(x, cfg)`.
+- **ARIMA / SARIMA / ARIMAX**: `arima_fit(x, order, include_mean)`, `arima_fit_with_profile(x, order, include_mean, profile)`, `arima_fit_no_se(x, order, include_mean)`, `arima_fit_no_se_with_profile(x, order, include_mean, profile)`, `sarima_fit(x, order, seasonal, include_mean)`, `sarima_fit_with_profile(x, order, seasonal, include_mean, profile)`, `sarima_fit_no_se(x, order, seasonal, include_mean)`, `sarima_fit_no_se_with_profile(x, order, seasonal, include_mean, profile)`, `arima_forecast(model, h, levels)`, `arimax_fit(y, xreg, order, seasonal, include_mean)`, `arimax_fit_with_profile(y, xreg, order, seasonal, include_mean, profile)`, `arimax_forecast(model, xreg_new, h, levels)`, `auto_arima(x, cfg)`.
 - **Multivariate VAR & cointegration**: `var_fit(y, lags, include_const)`, `var_forecast(model, h)`, `irf(model, horizon, orthogonalized)`, `fevd(model, horizon)`, `johansen_test(y, lags, det)`.
 - **GARCH volatility**: `garch_fit(x, p, q, demean)`, `garch_fit_no_se(x, p, q, demean)`, `garch_forecast(model, h)`.
 
@@ -154,7 +159,7 @@ Validated against R `stats` / `forecast` / `tseries` and Python QML `GARCH(1,1)`
 
 Validated against R `lm`/`glm` and Ridge/Lasso KKT conditions (`1e-8` OLS/poly; `1e-6` logistic/Lasso; `1e-7` Ridge).
 
-- `OlsResult`, `LogisticResult`, `RegularizedResult`, `VifResult`, `ConfIntResult`, `HcType { HC0, HC1, HC2, HC3 }`, `HacCorrection { None, SmallSample }`, `CoefTestResult`, `Ar1FglsResult`.
+- `OlsResult`, `RegularizedOptions`, `LogisticResult`, `RegularizedResult`, `VifResult`, `ConfIntResult`, `HcType { HC0, HC1, HC2, HC3 }`, `HacCorrection { None, SmallSample }`, `CoefTestResult`, `Ar1FglsResult`, `ConditionResult`, `IntervalKind { Confidence, Prediction }`, `PredictIntervalResult`, `WaldTestResult`, `AnovaModelsResult`, `Iv2slsResult`, `PoissonGlmResult`, `RlmResult`.
 - `ols(x, y, add_intercept)`, `ols_simple(x, y)`, `ols_predict(model, x_new)`.
 - `poly_fit(x, y, degree)`, `poly_predict(model, x_new, degree)`.
 - `logistic_fit(x, y, add_intercept, max_iter, tol)`, `logistic_predict_prob(model, x_new)`, `logistic_predict_class(model, x_new, threshold)`.
@@ -192,7 +197,7 @@ Validated against R `prcomp` (`1e-8`) and exact K-Means SSE (`1e-6`).
 
 ## `bstats.viz`
 
-100% pure Blood with zero external dependencies. Only `write_svg` requires `needs { std.sys.Fs }`.
+27 standalone SVG chart families (29 public functions total) in 100% pure Blood with zero external dependencies. Only `write_svg` requires `needs { std.sys.Fs }`. See [VISUALIZATION.md](./VISUALIZATION.md) for previews and full signatures.
 
 - `PlotTheme { Light, Dark, Minimal }`, `ColorPalette { Default, OkabeIto, Viridis, Monochrome }`, `LegendPos { TopRight, TopLeft, BottomRight, BottomLeft, OutsideRight }`.
 - `PlotConfig { width: f64 = 800.0, height: f64 = 500.0, title: str = "", subtitle: str = "", x_label: str = "", y_label: str = "", show_grid: bool = true, show_legend: bool = true, legend_pos: LegendPos = .TopRight, legend_title: str = "", theme: PlotTheme = .Light, palette: ColorPalette = .Default, colors: Vec<str> = [], line_width: f64 = 2.0, point_radius: f64 = 3.5, fill_alpha: f64 = 0.22, x_min: Option<f64> = .None, x_max: Option<f64> = .None, x_step: Option<f64> = .None, y_min: Option<f64> = .None, y_max: Option<f64> = .None, y_step: Option<f64> = .None }`
@@ -203,7 +208,7 @@ Validated against R `prcomp` (`1e-8`) and exact K-Means SSE (`1e-6`).
 
 ## `bstats.report` (R7 — Auto-EDA & `REPORT.md`)
 
-High-level pipeline with native ingestion (`csv`, `bsqlite`), 5 integrated statistical stages, and export to `REPORT.md` + `charts/*.svg`.
+High-level pipeline with native ingestion (`csv`, `bsqlite`), 6-stage Auto-EDA + Auto-Regression diagnostics, and export to `REPORT.md` + `charts/*.svg`.
 
 - **Errors**: `ReportError { Stats(StatsError), Io(std.sys.IoError), DataFormat { source: str, message: str } }`.
 - **Configuration**:
@@ -212,7 +217,8 @@ High-level pipeline with native ingestion (`csv`, `bsqlite`), 5 integrated stati
   - `OutlierMethod { Iqr { k: f64 }, Mad { threshold: f64 }, None }`.
   - `ForecastCriterion { Aicc, Rmse }`.
   - `AutoEdaConfig { target_col = 0, impute = .Linear, outlier_method = .Iqr { k: 1.5 }, alpha = 0.05, seasonal_period = .None, forecast_horizon = 12, criterion = .Aicc, confidence_levels = [80.0, 95.0] }`.
-- **Data**: `TabularDataset` (`from_columns`, `from_series`, `from_matrix`, `col_index`, `col_by_name`).
+- **Data**: `TabularDataset` (`from_columns`, `from_series`, `from_matrix`, `col_index`, `col_by_name`), `validate_tabular_dataset(ds, context)`.
+- **Report Types**: `ColumnAudit`, `NormalityDiagnosis`, `ColumnSummary`, `SignificantCorrelation`, `CorrelationAnalysis`, `TimeSeriesDiagnosis`, `ModelEvaluation`, `AutoForecastResult`, `ReportArtifacts`, `AutoEdaReport`, `ExportedReport`, `AutoRegressionConfig`, `RegressionReportArtifacts`, `RegressionReport`.
 - **Loaders** *(hardened: `parse_csv` capped at 64 MiB / 1M rows / 10M cells; `load_sqlite_query` enforces read-only `SELECT`/`WITH`; `export_*` rejects `..` traversal in `output_dir`; `render_*` escapes HTML/Markdown and sanitizes `svg_dir_rel`)*:
   - `parse_csv(name, content, opts) -> TabularDataset fails { ReportError }` *(pure)*
   - `load_csv_file(path, name, opts) needs { std.sys.Fs } fails { ReportError }`

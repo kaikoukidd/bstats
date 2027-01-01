@@ -1,8 +1,8 @@
-# bstats (bstats 0.1.0) — Compact API Reference for AI Agents
+# bstats (bstats 0.2.0) — Compact API Reference for AI Agents
 
 Pure Blood (`>= 0.0.28`) statistical library inspired by R (`stats`, `forecast`, `tseries`) and `SciPy.stats`, prioritizing time series, pure SVG visualization, and end-to-end Auto-EDA reporting (`REPORT.md` + `charts/*.svg`).
 Deps: `csv` (pure), `bsqlite` (`[.Clock, .Fs, .Random, .Stdio]`).
-All math/stats/modeling/viz-rendering functions are 100% pure (no `needs`). Only `viz.write_svg`, `report.load_csv_file`, `report.load_sqlite_*`, `report.export_report`, and `report.run_auto_eda_*` declare `needs { std.sys.Fs }`.
+All math/stats/modeling/viz-rendering functions are 100% pure (no `needs`). Only `viz.write_svg`, `report.load_csv_file`, `report.load_sqlite_*`, `report.export_report`, `report.export_regression_report`, and `report.run_auto_eda_*` declare `needs { std.sys.Fs }`.
 
 ## Blood 0.0.28 Conventions Used Here
 - Package dep: `Dep { name: "bstats", caps: [.Clock, .Fs, .Random, .Stdio] }`.
@@ -17,6 +17,10 @@ All math/stats/modeling/viz-rendering functions are 100% pure (no `needs`). Only
 
 ## bstats.core
 pub const EPS: f64 = 2.220446049250313e-16
+pub const MAX_SAMPLE_ALLOC: u64 = 10000000
+pub fn check_sample_count(n: u64, param: str) fails { StatsError }
+pub fn checked_mul_u64(a: u64, b: u64, context: str) -> u64 fails { StatsError }
+pub fn mul_u64_or_abort(a: u64, b: u64) -> u64
 pub enum StatsError { EmptyInput { context: str }, InvalidLength { expected: u64, got: u64, context: str }, DimensionMismatch { rows_a: u64, cols_a: u64, rows_b: u64, cols_b: u64 }, OutOfRange { param: str, message: str }, ContainsNan { context: str }, NonFinite { context: str }, SingularMatrix { context: str }, NotPositiveDefinite { context: str }, ZeroVariance { context: str }, ConvergenceFailed { method: str, iterations: u64 }, InsufficientData { min_required: u64, got: u64, context: str } }
 pub struct Matrix { pub rows: u64, pub cols: u64, pub data: Vec<f64> }
 pub struct Rng { priv s0: u64, priv s1: u64, priv s2: u64, priv s3: u64 }
@@ -40,6 +44,7 @@ pub fn Matrix.row(m: Matrix, r: u64) -> Vec<f64> fails { StatsError }
 pub fn Matrix.col(m: Matrix, c: u64) -> Vec<f64> fails { StatsError }
 pub fn Matrix.diag(m: Matrix) -> Vec<f64>
 pub fn Matrix.is_square(m: Matrix) -> bool
+pub fn Matrix.validate(m: Matrix) fails { StatsError }
 pub fn is_nan(x: f64) -> bool
 pub fn is_finite(x: f64) -> bool
 pub fn approx_eq(a: f64, b: f64, abs_tol: f64, rel_tol: f64) -> bool
@@ -78,6 +83,7 @@ pub fn qr(a: Matrix) -> QrResult fails { StatsError }
 pub fn solve(a: Matrix, b: [f64]) -> Vec<f64> fails { StatsError }
 pub fn solve_mat(a: Matrix, b: Matrix) -> Matrix fails { StatsError }
 pub fn solve_cholesky(a: Matrix, b: [f64]) -> Vec<f64> fails { StatsError }
+pub fn solve_cholesky_factor(chol: CholeskyResult, b: [f64]) -> Vec<f64> fails { StatsError }
 pub fn lstsq(a: Matrix, b: [f64]) -> Vec<f64> fails { StatsError }
 pub fn inv(a: Matrix) -> Matrix fails { StatsError }
 pub fn det(a: Matrix) -> f64 fails { StatsError }
@@ -88,7 +94,9 @@ pub fn svd(a: Matrix) -> SvdResult fails { StatsError }
 pub fn pinv(a: Matrix, rcond: f64) -> Matrix fails { StatsError }
 
 ## bstats.optim
+pub enum ToleranceProfile { Strict, Fast }
 pub struct OptimOptions { pub max_iter: u64 = 1000, pub tol: f64 = 1e-8, pub grad_tol: f64 = 1e-7, pub step_size: f64 = 1e-6 }
+pub fn OptimOptions.for_profile(profile: ToleranceProfile) -> OptimOptions
 pub struct OptimResult { pub params: Vec<f64>, pub value: f64, pub iterations: u64, pub converged: bool }
 pub fn grad_fd(x: [f64], eps: f64, f: [f64] -> f64) -> Vec<f64>
 pub fn hessian_fd(x: [f64], eps: f64, f: [f64] -> f64) -> Matrix
@@ -295,9 +303,16 @@ pub fn ses(x: [f64], h: u64, alpha: Option<f64>) -> SmoothingForecast fails { St
 pub fn holt(x: [f64], h: u64, damped: bool, alpha: Option<f64>, beta: Option<f64>) -> SmoothingForecast fails { StatsError }
 pub fn holt_winters(x: [f64], period: u64, h: u64, kind: DecomposeType) -> SmoothingForecast fails { StatsError }
 pub fn arima_fit(x: [f64], order: ArimaOrder, include_mean: bool) -> ArimaModel fails { StatsError }
+pub fn arima_fit_with_profile(x: [f64], order: ArimaOrder, include_mean: bool, profile: bstats.optim.ToleranceProfile) -> ArimaModel fails { StatsError }
+pub fn arima_fit_no_se(x: [f64], order: ArimaOrder, include_mean: bool) -> ArimaModel fails { StatsError }
+pub fn arima_fit_no_se_with_profile(x: [f64], order: ArimaOrder, include_mean: bool, profile: bstats.optim.ToleranceProfile) -> ArimaModel fails { StatsError }
 pub fn sarima_fit(x: [f64], order: ArimaOrder, seasonal: SeasonalOrder, include_mean: bool) -> ArimaModel fails { StatsError }
+pub fn sarima_fit_with_profile(x: [f64], order: ArimaOrder, seasonal: SeasonalOrder, include_mean: bool, profile: bstats.optim.ToleranceProfile) -> ArimaModel fails { StatsError }
+pub fn sarima_fit_no_se(x: [f64], order: ArimaOrder, seasonal: SeasonalOrder, include_mean: bool) -> ArimaModel fails { StatsError }
+pub fn sarima_fit_no_se_with_profile(x: [f64], order: ArimaOrder, seasonal: SeasonalOrder, include_mean: bool, profile: bstats.optim.ToleranceProfile) -> ArimaModel fails { StatsError }
 pub fn arima_forecast(model: ArimaModel, h: u64, levels: [f64]) -> ArimaForecast fails { StatsError }
 pub fn garch_fit(x: [f64], p: u64, q: u64, demean: bool) -> GarchModel fails { StatsError }
+pub fn garch_fit_no_se(x: [f64], p: u64, q: u64, demean: bool) -> GarchModel fails { StatsError }
 pub fn garch_forecast(model: GarchModel, h: u64) -> GarchForecast fails { StatsError }
 pub struct CcfResult { pub lags: Vec<i64>, pub values: Vec<f64> }
 pub enum PpType { ZAlpha, ZTAlpha }
@@ -315,6 +330,7 @@ pub fn pp_test(x: [f64], kind: PpType, lshort: bool) -> bstats.tests.TestResult 
 pub fn granger_test(x: [f64], y: [f64], order: u64) -> bstats.tests.TestResult fails { StatsError }
 pub fn engle_granger(y: [f64], x: Matrix, opts: EngleGrangerOptions) -> EngleGrangerResult fails { StatsError }
 pub fn arimax_fit(y: [f64], xreg: Matrix, order: ArimaOrder, seasonal: SeasonalOrder, include_mean: bool) -> ArimaxModel fails { StatsError }
+pub fn arimax_fit_with_profile(y: [f64], xreg: Matrix, order: ArimaOrder, seasonal: SeasonalOrder, include_mean: bool, profile: bstats.optim.ToleranceProfile) -> ArimaxModel fails { StatsError }
 pub fn arimax_forecast(model: ArimaxModel, xreg_new: Matrix, h: u64, levels: [f64]) -> ArimaForecast fails { StatsError }
 pub fn auto_arima(x: [f64], cfg: AutoArimaConfig) -> ArimaModel fails { StatsError }
 pub fn var_fit(y: Matrix, lags: u64, include_const: bool) -> VarModel fails { StatsError }
@@ -443,6 +459,7 @@ pub fn TabularDataset.from_series(name: str, series_name: str, values: [f64]) ->
 pub fn TabularDataset.from_matrix(name: str, move columns: Vec<str>, m: Matrix) -> TabularDataset fails { StatsError }
 pub fn TabularDataset.col_index(ds: TabularDataset, col_name: str) -> Option<u64>
 pub fn TabularDataset.col_by_name(ds: TabularDataset, col_name: str) -> Vec<f64> fails { StatsError }
+pub fn validate_tabular_dataset(ds: TabularDataset, context: str) fails { StatsError }
 pub struct ColumnAudit { pub name: str, pub n_total: u64, pub n_missing: u64, pub missing_pct: f64, pub n_outliers: u64, pub n_clean: u64, pub clean_values: Vec<f64>, pub aligned_values: Vec<f64> }
 pub struct NormalityDiagnosis { pub shapiro_w: f64, pub shapiro_p: f64, pub jarque_bera_stat: f64, pub jarque_bera_p: f64, pub is_normal: bool, pub interpretation: str }
 pub struct ColumnSummary { pub name: str, pub n: u64, pub mean: f64, pub sd: f64, pub min: f64, pub q1: f64, pub median: f64, pub q3: f64, pub max: f64, pub iqr: f64, pub skewness: f64, pub kurtosis: f64, pub normality: NormalityDiagnosis }
@@ -504,8 +521,8 @@ let gfc = bstats.timeseries.garch_forecast(gm, 10)?
 ### 4. Regression & Multivariate
 ```blood
 let reg = bstats.regression.ols(x_mat, y, true)?
-let ridge = bstats.regression.ridge_fit(x_mat, y, 1.0, true, true)?
-let pca_m = bstats.multivariate.pca(x_mat, true, true, .Some(2))?
+let ridge = bstats.regression.ridge_fit(x_mat, y, 1.0, bstats.regression.RegularizedOptions { standardize: true, add_intercept: true })?
+let pca_m = bstats.multivariate.pca(x_mat, bstats.multivariate.PcaOptions { center: true, scale: true, n_components: .Some(2) })?
 let km = bstats.multivariate.kmeans(pca_m.scores, 3, 100, 5, 1e-6, mut rng)?
 ```
 
