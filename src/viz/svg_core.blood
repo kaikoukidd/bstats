@@ -48,6 +48,8 @@ pub struct PlotConfig {
     pub y_min: Option<f64> = .None
     pub y_max: Option<f64> = .None
     pub y_step: Option<f64> = .None
+    pub max_data_labels: Option<u64> = .None
+    pub max_outlier_labels: Option<u64> = .None
 }
 
 pub fn escape_xml(s: str) -> str {
@@ -970,6 +972,20 @@ priv fn rect_in_bounds(r: LabelRect, pb: PlotBounds) -> bool {
 
 pub fn label_anchor_str(anchor: u64) -> str {
     if anchor == 1 { "start" } else if anchor == 2 { "end" } else { "middle" }
+}
+
+/// Computes the maximum number of data labels that can fit cleanly across `span_px`.
+/// Respects explicit `user_max` when provided; otherwise auto-scales and caps at `default_cap`.
+pub fn calc_max_labels(span_px: f64, avg_label_w: f64, user_max: Option<u64>, default_cap: u64) -> u64 {
+    match user_max {
+        .Some(m) => m,
+        .None => {
+            let slot = std.f64.max(16.0, avg_label_w + 12.0)
+            let raw = (std.f64.max(0.0, span_px) / slot).to_u64()
+            let auto_n = if span_px >= 24.0 && raw < 2 { 2 } else if raw < 1 { 1 } else { raw }
+            if auto_n > default_cap { default_cap } else { auto_n }
+        }
+    }
 }
 
 /// Pure greedy collision-avoidance placer for point data labels.

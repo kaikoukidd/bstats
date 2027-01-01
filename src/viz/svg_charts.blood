@@ -719,8 +719,40 @@ priv fn svg_forecast_xy_impl(
     }
     sb.push_str("\"/>\n")
 
-    // History points and highlighted outliers
-    let placer = label_placer_new(2.0)
+    // History points and highlighted outliers (label only top-k most extreme)
+    let placer = label_placer_new(4.0)
+    let max_out_lbls = calc_max_labels(b.w, 36.0, cfg.max_outlier_labels, 3)
+    let label_outlier: Vec<bool> = Vec.with_capacity(n_hist)
+    for _i in 0..n_hist {
+        label_outlier.push(false)
+    }
+    if has_outliers && max_out_lbls > 0 {
+        // Compute local/global severity score for flagged outliers
+        let picked_out: u64 = 0
+        while picked_out < max_out_lbls {
+            let best_idx: u64 = 0
+            let best_score: f64 = -1.0
+            let found_one = false
+            for i in 0..n_hist {
+                if outliers[i] && !label_outlier[i] {
+                    let prev = if i > 0 { history[i - 1] } else { history[i] }
+                    let next = if i + 1 < n_hist { history[i + 1] } else { history[i] }
+                    let local_ref = 0.5 * (prev + next)
+                    let score = std.f64.abs(history[i] - local_ref) + 0.25 * std.f64.abs(history[i])
+                    if !found_one || score > best_score {
+                        best_score = score
+                        best_idx = i
+                        found_one = true
+                    }
+                }
+            }
+            if !found_one {
+                break
+            }
+            label_outlier[best_idx] = true
+            picked_out += 1
+        }
+    }
     sb.push_str("<g class=\"history-points\">\n")
     for i in 0..n_hist {
         let px = map_x(x_history[i], x_scale.min, x_scale.max, b)
@@ -731,20 +763,22 @@ priv fn svg_forecast_xy_impl(
             sb.push_str("\" cy=\"")
             sb.push_str(fmt_coord(py))
             sb.push_str("\" r=\"4.8\" fill=\"#dc2626\" stroke=\"#7f1d1d\" stroke-width=\"1.2\"/>\n")
-            let lbl = fmt_tick(history[i])
-            match place_point_label(mut placer, px, py, lbl, 10.0, b, false) {
-                .Some((lx, ly, la)) => {
-                    sb.push_str("<text class=\"outlier-label\" x=\"")
-                    sb.push_str(fmt_coord(lx))
-                    sb.push_str("\" y=\"")
-                    sb.push_str(fmt_coord(ly))
-                    sb.push_str("\" text-anchor=\"")
-                    sb.push_str(label_anchor_str(la))
-                    sb.push_str("\" font-family=\"sans-serif\" font-size=\"10\" font-weight=\"600\" fill=\"#b91c1c\">")
-                    sb.push_str(lbl)
-                    sb.push_str("</text>\n")
+            if label_outlier[i] {
+                let lbl = fmt_tick(history[i])
+                match place_point_label(mut placer, px, py, lbl, 10.0, b, true) {
+                    .Some((lx, ly, la)) => {
+                        sb.push_str("<text class=\"outlier-label\" x=\"")
+                        sb.push_str(fmt_coord(lx))
+                        sb.push_str("\" y=\"")
+                        sb.push_str(fmt_coord(ly))
+                        sb.push_str("\" text-anchor=\"")
+                        sb.push_str(label_anchor_str(la))
+                        sb.push_str("\" font-family=\"sans-serif\" font-size=\"10\" font-weight=\"600\" fill=\"#b91c1c\">")
+                        sb.push_str(lbl)
+                        sb.push_str("</text>\n")
+                    }
+                    .None => {}
                 }
-                .None => {}
             }
         } else if n_hist <= 120 {
             sb.push_str("<circle cx=\"")
@@ -769,8 +803,26 @@ priv fn svg_forecast_xy_impl(
     }
     sb.push_str("\"/>\n")
 
-    // Forecast points & collision-free data value labels (prioritize endpoints)
-    let fc_label_stride: u64 = if h <= 24 { 1 } else { (h + 11) / 12 }
+    // Forecast points & collision-free data value labels capped by max_data_labels
+    let fc_span_px = if h >= 2 {
+        std.f64.abs(
+            map_x(x_forecast[h - 1], x_scale.min, x_scale.max, b)
+            - map_x(x_forecast[0], x_scale.min, x_scale.max, b)
+        )
+    } else {
+        0.0
+    }
+    let max_fc_lbls = match cfg.max_data_labels {
+        .Some(m) => m,
+        .None => if h <= 3 { h } else { calc_max_labels(fc_span_px, 34.0, .None, 6) },
+    }
+    let fc_label_stride: u64 = if max_fc_lbls <= 2 || h <= 2 {
+        h
+    } else {
+        let s = (h - 1) / (max_fc_lbls - 1)
+        if s < 1 { 1 } else { s }
+    }
+    let emitted_fc: u64 = 0
     sb.push_str("<g class=\"forecast-points\">\n")
     for k in 0..h {
         let px = map_x(x_forecast[k], x_scale.min, x_scale.max, b)
@@ -782,7 +834,7 @@ priv fn svg_forecast_xy_impl(
         sb.push_str("\" r=\"4\" fill=\"#059669\" stroke=\"#064e3b\" stroke-width=\"1\"/>\n")
     }
     // Priority 1: last forecast point, then first forecast point
-    if h >= 1 {
+    if h >= 1 && emitted_fc < max_fc_lbls {
         let k_last = h - 1
         let px = map_x(x_forecast[k_last], x_scale.min, x_scale.max, b)
         let py = map_y(forecast[k_last], y_scale.min, y_scale.max, b)
@@ -798,11 +850,12 @@ priv fn svg_forecast_xy_impl(
                 sb.push_str("\" font-family=\"sans-serif\" font-size=\"10\" font-weight=\"600\" fill=\"#047857\">")
                 sb.push_str(lbl)
                 sb.push_str("</text>\n")
+                emitted_fc += 1
             }
             .None => {}
         }
     }
-    if h >= 2 {
+    if h >= 2 && emitted_fc < max_fc_lbls {
         let px = map_x(x_forecast[0], x_scale.min, x_scale.max, b)
         let py = map_y(forecast[0], y_scale.min, y_scale.max, b)
         let lbl = fmt_tick(forecast[0])
@@ -817,13 +870,17 @@ priv fn svg_forecast_xy_impl(
                 sb.push_str("\" font-family=\"sans-serif\" font-size=\"10\" font-weight=\"600\" fill=\"#047857\">")
                 sb.push_str(lbl)
                 sb.push_str("</text>\n")
+                emitted_fc += 1
             }
             .None => {}
         }
     }
-    // Remaining intermediate forecast points (skip if overlapping)
-    if h >= 3 {
+    // Remaining intermediate forecast points (respecting max_fc_lbls and non-overlap)
+    if h >= 3 && emitted_fc < max_fc_lbls {
         for k in 1..(h - 1) {
+            if emitted_fc >= max_fc_lbls {
+                break
+            }
             if k % fc_label_stride == 0 {
                 let px = map_x(x_forecast[k], x_scale.min, x_scale.max, b)
                 let py = map_y(forecast[k], y_scale.min, y_scale.max, b)
@@ -839,6 +896,7 @@ priv fn svg_forecast_xy_impl(
                         sb.push_str("\" font-family=\"sans-serif\" font-size=\"10\" font-weight=\"600\" fill=\"#047857\">")
                         sb.push_str(lbl)
                         sb.push_str("</text>\n")
+                        emitted_fc += 1
                     }
                     .None => {}
                 }

@@ -758,4 +758,19 @@ test "svg_forecast dense points avoid label overlap via LabelPlacer" {
     assert n_lbls >= 2
     assert n_lbls < 12
     assert svg.contains(">83.3<")
+
+    // Explicit user cap via PlotConfig.max_data_labels and max_outlier_labels
+    let cfg_capped = bstats.viz.PlotConfig {
+        width: 800.0,
+        height: 500.0,
+        title: "Capped Labels",
+        max_data_labels: .Some(2),
+        max_outlier_labels: .Some(0),
+    }
+    let svg_cap = bstats.viz.svg_forecast(hist, fc, lo_bands, hi_bands, b_labels, cfg_capped)?
+    assert_valid_svg(svg_cap)
+    assert count_occurrences(svg_cap, "class=\"forecast-label\"") == 2
+    assert count_occurrences(svg_cap, "class=\"outlier-label\"") == 0
+    assert bstats.viz.calc_max_labels(40.0, 34.0, .None, 6) == 2
+    assert bstats.viz.calc_max_labels(40.0, 34.0, .Some(4), 6) == 4
 }
