@@ -137,6 +137,19 @@ priv fn run_examples_inner() needs { std.sys.Fs, std.sys.Stdio } fails { bstats.
     let svg_sarima_dark = bstats.viz.svg_arima_forecast(ts, sarima_fc, cfg_sarima_dark)?
     bstats.viz.write_svg("examples/output/ts_sarima_forecast_dark.svg", svg_sarima_dark)?
 
+    let cfg_sarima_min = bstats.viz.PlotConfig {
+        width: 820.0,
+        height: 480.0,
+        title: "SARIMA(1,1,1)(1,1,0)[12] 12-Step Forecast (Minimal)",
+        x_label: "Time",
+        y_label: "Value",
+        show_grid: true,
+        show_legend: true,
+        theme: .Minimal,
+    }
+    let svg_sarima_min = bstats.viz.svg_arima_forecast(ts, sarima_fc, cfg_sarima_min)?
+    bstats.viz.write_svg("examples/output/ts_sarima_forecast_minimal.svg", svg_sarima_min)?
+
     // 2. GARCH Volatility Modeling
     let returns = make_garch_returns(150, mut rng)?
 

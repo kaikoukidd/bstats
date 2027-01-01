@@ -38,6 +38,33 @@ pub struct PlotConfig {
     pub y_step: Option<f64> = .None
     pub max_data_labels: Option<u64> = .None
     pub max_outlier_labels: Option<u64> = .None
+    pub show_outliers: Option<bool> = .None
+    pub custom_theme: Option<CustomTheme> = .None
+}
+
+pub struct CustomTheme {
+    pub bg: Option<str> = .None
+    pub title: Option<str> = .None
+    pub subtitle: Option<str> = .None
+    pub label: Option<str> = .None
+    pub axis: Option<str> = .None
+    pub tick: Option<str> = .None
+    pub grid: Option<str> = .None
+    pub legend_bg: Option<str> = .None
+    pub legend_border: Option<str> = .None
+    pub legend_text: Option<str> = .None
+    pub panel_bg: Option<str> = .None
+    pub panel_border: Option<str> = .None
+    pub ink: Option<str> = .None
+    pub history: Option<str> = .None
+    pub fitted: Option<str> = .None
+    pub forecast: Option<str> = .None
+    pub forecast_text: Option<str> = .None
+    pub outlier: Option<str> = .None
+    pub outlier_stroke: Option<str> = .None
+    pub outlier_text: Option<str> = .None
+    pub ci_fill: Option<str> = .None
+    pub divider: Option<str> = .None
 }
 ```
 
@@ -78,7 +105,7 @@ pub struct PlotConfig {
 | `svg_decomposition` | `plot(stl(...))` / `plot(decompose(...))` | `svg_decomposition(decomp: DecomposeResult, cfg: PlotConfig) -> str fails { StatsError }` | [ts_stl_decomposition.svg](./examples/output/ts_stl_decomposition.svg) |
 | `svg_forecast` | `plot(forecast(...))` | `svg_forecast(history: [f64], forecast: [f64], lower_bands: [Vec<f64>], upper_bands: [Vec<f64>], band_labels: [str], cfg: PlotConfig) -> str fails { StatsError }` | — |
 | `svg_forecast_xy` | `plot(forecast(...))` (custom X axis) | `svg_forecast_xy(x_history: [f64], history: [f64], x_forecast: [f64], forecast: [f64], lower_bands: [Vec<f64>], upper_bands: [Vec<f64>], band_labels: [str], cfg: PlotConfig) -> str fails { StatsError }` | — |
-| `svg_arima_forecast` | `plot(forecast(Arima(...)))` | `svg_arima_forecast(history: [f64], fc: ArimaForecast, cfg: PlotConfig) -> str fails { StatsError }` | [ts_sarima_forecast.svg](./examples/output/ts_sarima_forecast.svg) · [Dark](./examples/output/ts_sarima_forecast_dark.svg) |
+| `svg_arima_forecast` | `plot(forecast(Arima(...)))` | `svg_arima_forecast(history: [f64], fc: ArimaForecast, cfg: PlotConfig) -> str fails { StatsError }` | [ts_sarima_forecast.svg](./examples/output/ts_sarima_forecast.svg) · [Dark](./examples/output/ts_sarima_forecast_dark.svg) · [Minimal](./examples/output/ts_sarima_forecast_minimal.svg) |
 | `svg_forecast_with_fitted` | `plot(forecast(...))` + fitted | `svg_forecast_with_fitted(history: [f64], fitted: [f64], forecast: [f64], lower_bands: [Vec<f64>], upper_bands: [Vec<f64>], band_labels: [str], cfg: PlotConfig) -> str fails { StatsError }` | — |
 | `svg_arima_forecast_xy` | `plot(forecast(Arima(...)))` (custom X axis) | `svg_arima_forecast_xy(x_history: [f64], history: [f64], x_forecast: [f64], fc: ArimaForecast, cfg: PlotConfig) -> str fails { StatsError }` | — |
 | `svg_garch_forecast` | `plot(ugarchforecast(...))` | `svg_garch_forecast(history: [f64], fc: GarchForecast, cfg: PlotConfig) -> str fails { StatsError }` | — |
@@ -90,9 +117,9 @@ pub struct PlotConfig {
 |---|---|
 | ![ACF](./examples/output/ts_acf.svg) | ![STL Decomposition](./examples/output/ts_stl_decomposition.svg) |
 
-| SARIMA Forecast (Light) | SARIMA Forecast (Dark) |
-|---|---|
-| ![SARIMA Forecast](./examples/output/ts_sarima_forecast.svg) | ![SARIMA Forecast Dark](./examples/output/ts_sarima_forecast_dark.svg) |
+| SARIMA Forecast (Light) | SARIMA Forecast (Dark) | SARIMA Forecast (Minimal) |
+|---|---|---|
+| ![SARIMA Forecast](./examples/output/ts_sarima_forecast.svg) | ![SARIMA Forecast Dark](./examples/output/ts_sarima_forecast_dark.svg) | ![SARIMA Forecast Minimal](./examples/output/ts_sarima_forecast_minimal.svg) |
 
 | GARCH Volatility |
 |---|
@@ -142,6 +169,27 @@ let cfg = bstats.viz.PlotConfig {
 let svg = try { bstats.viz.svg_histogram_kde(data, 12u64, cfg)? }
 // Pure string in memory; save with:
 // try { bstats.viz.write_svg("hist.svg", svg)? }
+```
+
+## Themes, Labels & Custom Styling
+
+- **Built-in themes (`PlotTheme`)**: `.Light` (default), `.Dark` (high-contrast `#0f172a` canvas), and `.Minimal` (clean monochrome-neutral `#ffffff` / `#111827` axes and `#f3f4f6` grid).
+- **Custom theme overrides (`CustomTheme`)**: override any subset of colors on top of `cfg.theme`; unspecified `.None` fields inherit from the base theme. All values are validated by `is_valid_svg_color`.
+- **Label & outlier controls**: `max_data_labels` / `max_outlier_labels` (`.None` = auto by pixel span, `.Some(0)` = hidden, `.Some(n)` = cap at `n`) and `show_outliers` (`.None` = auto, `.Some(true/false)` = force on/off).
+
+```blood
+// Minimal theme + custom forecast accent + explicit label caps
+let cfg = bstats.viz.PlotConfig {
+    title: "Latency Forecast",
+    theme: .Minimal,
+    custom_theme: .Some(bstats.viz.CustomTheme {
+        bg: .Some("#fafafa"),
+        forecast: .Some("#0284c7"),
+        forecast_text: .Some("#0369a1"),
+    }),
+    max_data_labels: .Some(4),
+    show_outliers: .Some(true),
+}
 ```
 
 To regenerate all showcase SVGs in `examples/output/`, run:
