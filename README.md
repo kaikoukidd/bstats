@@ -237,6 +237,7 @@ Any additional reference library or algorithm added to `tests/compare/` or docum
 ## Documentation
 
 - [API_REFERENCE.md](./API_REFERENCE.md) — full human API reference (types, signatures, errors, effects, and tolerances).
+- [VISUALIZATION.md](./VISUALIZATION.md) — catalog of all 21 SVG chart families and 2 ASCII/Unicode plotters with previews.
 - [DOCUMENTATION.md](./DOCUMENTATION.md) — complete technical usage guide (266 public functions, 53 types/constants).
 - [BENCHMARK.md](./BENCHMARK.md) — multi-language benchmark report (Blood vs C vs R vs Python).
 - [llms.txt](./llms.txt) — compact exact-signature index and recipes optimized for AI agents.

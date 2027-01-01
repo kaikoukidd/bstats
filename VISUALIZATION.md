@@ -1,0 +1,130 @@
+# Visualization Guide (`bstats.viz`)
+
+`bstats.viz` provides **21 standalone SVG chart families** and **2 ASCII/Unicode terminal plotters** written 100% in pure Blood with zero external graphics dependencies.
+
+Every rendering function is **pure** (`caps: []`): it takes numeric arrays or fitted model structs plus a `PlotConfig` and returns an SVG XML `str` (or terminal `str`). Only `write_svg` performs filesystem I/O (`needs { std.sys.Fs }`).
+
+---
+
+## Configuration & I/O (`src/viz/svg_core.blood`)
+
+```blood
+pub struct PlotConfig {
+    pub width: f64 = 800.0
+    pub height: f64 = 500.0
+    pub title: str = ""
+    pub x_label: str = ""
+    pub y_label: str = ""
+    pub show_grid: bool = true
+    pub show_legend: bool = true
+    pub x_min: Option<f64> = .None
+    pub x_max: Option<f64> = .None
+    pub x_step: Option<f64> = .None
+    pub y_min: Option<f64> = .None
+    pub y_max: Option<f64> = .None
+    pub y_step: Option<f64> = .None
+}
+```
+
+| Helper | Signature | Notes |
+|---|---|---|
+| `write_svg` | `pub fn write_svg(path: str, svg: str) needs { std.sys.Fs } fails { std.sys.IoError }` | Writes rendered SVG string atomically to disk. |
+| `escape_xml` | `pub fn escape_xml(s: str) -> str` | Escapes `&`, `<`, `>`, `"`, `'` for safe XML labels. |
+
+---
+
+## 1. Distributions & Diagnostics
+
+| Function | R Equivalent | Signature | Preview |
+|---|---|---|---|
+| `svg_histogram_kde` | `hist()` + `density()` | `svg_histogram_kde(data: [f64], bins: u64, cfg: PlotConfig) -> str fails { StatsError }` | [diag_hist_kde.svg](./examples/output/diag_hist_kde.svg) |
+| `svg_boxplot` | `boxplot()` | `svg_boxplot(groups: [Vec<f64>], group_labels: [str], cfg: PlotConfig) -> str fails { StatsError }` | [diag_boxplot.svg](./examples/output/diag_boxplot.svg) |
+| `svg_qq_plot` | `qqnorm()` + `qqline()` | `svg_qq_plot(data: [f64], cfg: PlotConfig) -> str fails { StatsError }` | [diag_qq.svg](./examples/output/diag_qq.svg) |
+
+| Histogram + KDE | Boxplot | Q-Q Plot |
+|---|---|---|
+| ![Histogram + KDE](./examples/output/diag_hist_kde.svg) | ![Boxplot](./examples/output/diag_boxplot.svg) | ![Q-Q Plot](./examples/output/diag_qq.svg) |
+
+---
+
+## 2. Time Series & Forecasting
+
+| Function | R Equivalent | Signature | Preview |
+|---|---|---|---|
+| `svg_line_series` | `plot(x, y, type="l")` | `svg_line_series(x: [f64], y: [f64], cfg: PlotConfig) -> str fails { StatsError }` | — |
+| `svg_multi_line` | `matplot(..., type="l")` | `svg_multi_line(x: [f64], series: [Vec<f64>], labels: [str], cfg: PlotConfig) -> str fails { StatsError }` | — |
+| `svg_correlogram` | `acf()` / `pacf()` | `svg_correlogram(values: [f64], n_obs: u64, include_lag0: bool, cfg: PlotConfig) -> str fails { StatsError }` | [ts_acf.svg](./examples/output/ts_acf.svg) |
+| `svg_decomposition` | `plot(stl(...))` / `plot(decompose(...))` | `svg_decomposition(decomp: DecomposeResult, cfg: PlotConfig) -> str fails { StatsError }` | [ts_stl_decomposition.svg](./examples/output/ts_stl_decomposition.svg) |
+| `svg_forecast` | `plot(forecast(...))` | `svg_forecast(history: [f64], forecast: [f64], lower_bands: [Vec<f64>], upper_bands: [Vec<f64>], band_labels: [str], cfg: PlotConfig) -> str fails { StatsError }` | — |
+| `svg_forecast_xy` | `plot(forecast(...))` (custom X axis) | `svg_forecast_xy(x_history: [f64], history: [f64], x_forecast: [f64], forecast: [f64], lower_bands: [Vec<f64>], upper_bands: [Vec<f64>], band_labels: [str], cfg: PlotConfig) -> str fails { StatsError }` | — |
+| `svg_arima_forecast` | `plot(forecast(Arima(...)))` | `svg_arima_forecast(history: [f64], fc: ArimaForecast, cfg: PlotConfig) -> str fails { StatsError }` | [ts_sarima_forecast.svg](./examples/output/ts_sarima_forecast.svg) |
+| `svg_arima_forecast_xy` | `plot(forecast(Arima(...)))` (custom X axis) | `svg_arima_forecast_xy(x_history: [f64], history: [f64], x_forecast: [f64], fc: ArimaForecast, cfg: PlotConfig) -> str fails { StatsError }` | — |
+| `svg_garch_forecast` | `plot(ugarchforecast(...))` | `svg_garch_forecast(history: [f64], fc: GarchForecast, cfg: PlotConfig) -> str fails { StatsError }` | — |
+| `svg_garch_volatility` | `plot(sigma(...))` | `svg_garch_volatility(history_vol: [f64], fc: GarchForecast, cfg: PlotConfig) -> str fails { StatsError }` | [ts_garch_volatility.svg](./examples/output/ts_garch_volatility.svg) |
+
+| Correlogram (ACF/PACF) | STL Decomposition |
+|---|---|
+| ![ACF](./examples/output/ts_acf.svg) | ![STL Decomposition](./examples/output/ts_stl_decomposition.svg) |
+
+| SARIMA Forecast | GARCH Volatility |
+|---|---|
+| ![SARIMA Forecast](./examples/output/ts_sarima_forecast.svg) | ![GARCH Volatility](./examples/output/ts_garch_volatility.svg) |
+
+---
+
+## 3. Regression & Econometrics
+
+| Function | R Equivalent | Signature | Preview |
+|---|---|---|---|
+| `svg_scatter_regression` | `plot(x, y); abline(lm)` | `svg_scatter_regression(x: [f64], y: [f64], slope: f64, intercept: f64, cfg: PlotConfig) -> str fails { StatsError }` | [reg_scatter.svg](./examples/output/reg_scatter.svg) |
+| `svg_residuals_fitted` | `plot(lm, which=1)` | `svg_residuals_fitted(fitted: [f64], residuals: [f64], cfg: PlotConfig) -> str fails { StatsError }` | [reg_residuals.svg](./examples/output/reg_residuals.svg) |
+| `svg_lm_diagnostics` | `par(mfrow=c(2,2)); plot(lm)` | `svg_lm_diagnostics(x: Matrix, model: OlsResult, cfg: PlotConfig) -> str fails { StatsError }` | — |
+| `svg_coef_plot` | `coefplot()` / forest plot | `svg_coef_plot(labels: [str], estimates: [f64], ci_lower: [f64], ci_upper: [f64], cfg: PlotConfig) -> str fails { StatsError }` | — |
+
+| Scatter + OLS Fit | Residuals vs. Fitted |
+|---|---|
+| ![Scatter + OLS](./examples/output/reg_scatter.svg) | ![Residuals vs Fitted](./examples/output/reg_residuals.svg) |
+
+---
+
+## 4. Multivariate & Exploratory
+
+| Function | R Equivalent | Signature | Preview |
+|---|---|---|---|
+| `svg_correlation_heatmap` | `corrplot()` / `heatmap(cor)` | `svg_correlation_heatmap(cor: Matrix, labels: [str], cfg: PlotConfig) -> str fails { StatsError }` | — |
+| `svg_scatter_matrix` | `pairs()` | `svg_scatter_matrix(columns: [Vec<f64>], labels: [str], cfg: PlotConfig) -> str fails { StatsError }` | — |
+| `svg_cluster_2d` | `fviz_cluster()` | `svg_cluster_2d(xs: [f64], ys: [f64], labels: [u64], centroids_x: [f64], centroids_y: [f64], cfg: PlotConfig) -> str fails { StatsError }` | [multi_pca_kmeans.svg](./examples/output/multi_pca_kmeans.svg) |
+| `svg_scree_plot` | `screeplot()` | `svg_scree_plot(explained_ratio: [f64], cfg: PlotConfig) -> str fails { StatsError }` | — |
+| `svg_bar_chart` | `barplot()` | `svg_bar_chart(labels: [str], values: [f64], ref_line: Option<f64>, cfg: PlotConfig) -> str fails { StatsError }` | — |
+
+![PCA + K-Means 2D Cluster](./examples/output/multi_pca_kmeans.svg)
+
+---
+
+## 5. Terminal ASCII / Unicode (`src/viz/ascii.blood`)
+
+| Function | Signature | Description |
+|---|---|---|
+| `ascii_series` | `ascii_series(values: [f64], width: u64, height: u64, title: str) -> str fails { StatsError }` | Braille-resolution Unicode line plot with Y-axis ticks and min/max summary. |
+| `ascii_histogram` | `ascii_histogram(data: [f64], bins: u64, width: u64, title: str) -> str fails { StatsError }` | Horizontal Unicode bar histogram with bin ranges and counts. |
+
+---
+
+## Minimal Example
+
+```blood
+let cfg = bstats.viz.PlotConfig {
+    title: "Monthly Sales Histogram",
+    x_label: "Sales",
+    y_label: "Density",
+}
+let svg = try { bstats.viz.svg_histogram_kde(data, 12u64, cfg)? }
+// Pure string in memory; save with:
+// try { bstats.viz.write_svg("hist.svg", svg)? }
+```
+
+To regenerate all showcase SVGs in `examples/output/`, run:
+
+```powershell
+blood run blood_stats_examples.main
+```
