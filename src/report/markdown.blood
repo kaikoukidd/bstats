@@ -21,7 +21,7 @@ priv fn md_fmt_num(x: f64, decimals: u64) -> str {
         if decimals == 0 {
             return "0"
         }
-        let zb = std.text.Builder.new()
+        let zb = std.text.Builder.with_capacity(decimals + 2)
         zb.push_str("0.")
         for _ in 0..decimals {
             zb.push_str("0")
@@ -30,7 +30,7 @@ priv fn md_fmt_num(x: f64, decimals: u64) -> str {
     }
     let int_part = scaled / pow10
     let frac_part = scaled % pow10
-    let b = std.text.Builder.new()
+    let b = std.text.Builder.with_capacity(24 + decimals)
     if x < 0.0 {
         b.push_str("-")
     }
@@ -109,6 +109,7 @@ priv fn sanitize_svg_dir_rel(svg_dir_rel: str) -> str {
 }
 
 priv fn push_matrix_table(mut sb: std.text.Builder, cols: [str], m: bstats.core.Matrix) {
+    sb.reserve((m.rows + 2) * (m.cols * 12 + 24))
     sb.push_str("| Variable |")
     for c in cols {
         sb.push_str(" ")
@@ -135,7 +136,18 @@ priv fn push_matrix_table(mut sb: std.text.Builder, cols: [str], m: bstats.core.
 
 pub fn render_markdown(report: AutoEdaReport, svg_dir_rel: str) -> str {
     let dir = sanitize_svg_dir_rel(svg_dir_rel)
-    let sb = std.text.Builder.new()
+    let corr_est: u64 = match report.correlations {
+        .None => 0
+        .Some(corr) => corr.columns.len() * corr.columns.len() * 24 + corr.significant_pairs.len() * 100 + 512
+    }
+    let est_cap: u64 = 2048
+        + report.executive_summary.len()
+        + report.audits.len() * 80
+        + report.summaries.len() * 240
+        + corr_est
+        + report.forecast.candidates.len() * 80
+        + report.forecast.horizon * (24 + report.forecast.levels.len() * 24)
+    let sb = std.text.Builder.with_capacity(est_cap)
 
     sb.push_str("# Informe Automático de Análisis Estadístico — ")
     sb.push_str(md_escape_text(report.dataset_name))

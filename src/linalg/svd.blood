@@ -56,6 +56,18 @@ pub fn svd(a: bstats.core.Matrix) -> SvdResult fails { bstats.core.StatsError } 
         }
     }
 
+    // For tall matrices (m > 2*n), Thin QR reduces A = Q * R so Jacobi runs on n x n R.
+    if m > 2 * n {
+        let qr_res = qr(a)?
+        let r_svd = svd(qr_res.r)?
+        let u = matmul(qr_res.q, r_svd.u)?
+        return SvdResult {
+            u: u,
+            s: r_svd.s,
+            vt: r_svd.vt,
+        }
+    }
+
     // One-sided Jacobi SVD on m x n matrix (m >= n), stored column-major
     // so every dot product and Givens rotation is unit-stride contiguous.
     let nm = bstats.core.checked_mul_u64(n, m, "svd: dimension overflow")?

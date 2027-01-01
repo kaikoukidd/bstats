@@ -81,6 +81,28 @@ priv fn garch_qml_eval(
     alpha: [f64],
     beta: [f64],
 ) -> (bool, f64, Vec<f64>) {
+    garch_qml_eval_core(eps2, v0, omega, alpha, beta, true)
+}
+
+priv fn garch_qml_eval_nll(
+    eps2: [f64],
+    v0: f64,
+    omega: f64,
+    alpha: [f64],
+    beta: [f64],
+) -> (bool, f64) {
+    let (ok, ll, _) = garch_qml_eval_core(eps2, v0, omega, alpha, beta, false)
+    (ok, ll)
+}
+
+priv fn garch_qml_eval_core(
+    eps2: [f64],
+    v0: f64,
+    omega: f64,
+    alpha: [f64],
+    beta: [f64],
+    need_s2: bool,
+) -> (bool, f64, Vec<f64>) {
     let n = eps2.len()
     let p = beta.len()
     let q = alpha.len()
@@ -104,7 +126,9 @@ priv fn garch_qml_eval(
         return (false, std.f64.NEG_INFINITY, Vec.new())
     }
 
-    let s2: Vec<f64> = Vec.with_capacity(n)
+    let s2: Vec<f64> = if need_s2 { Vec.with_capacity(n) } else { Vec.new() }
+    let s2_ring: Vec<f64> = if !need_s2 && p > 1 { Vec.filled(p, v0) } else { Vec.new() }
+    let s2_prev = v0
     let ll: f64 = 0.0
     let ln2pi = std.f64.ln(2.0 * std.f64.PI)
 
@@ -114,14 +138,30 @@ priv fn garch_qml_eval(
             let e2_lag = if t >= i { eps2[t - i] } else { v0 }
             v += alpha[i - 1] * e2_lag
         }
-        for j in 1..=p {
-            let s2_lag = if t >= j { s2[t - j] } else { v0 }
-            v += beta[j - 1] * s2_lag
+        if need_s2 {
+            for j in 1..=p {
+                let s2_lag = if t >= j { s2[t - j] } else { v0 }
+                v += beta[j - 1] * s2_lag
+            }
+        } else if p == 1 {
+            let s2_lag = if t >= 1 { s2_prev } else { v0 }
+            v += beta[0] * s2_lag
+        } else if p > 1 {
+            for j in 1..=p {
+                let s2_lag = if t >= j { s2_ring[(t - j) % p] } else { v0 }
+                v += beta[j - 1] * s2_lag
+            }
         }
         if !std.f64.is_finite(v) || v <= 1e-30 {
             return (false, std.f64.NEG_INFINITY, Vec.new())
         }
-        s2.push(v)
+        if need_s2 {
+            s2.push(v)
+        } else if p == 1 {
+            s2_prev = v
+        } else if p > 1 {
+            s2_ring[t % p] = v
+        }
         ll -= 0.5 * (ln2pi + std.f64.ln(v) + eps2[t] / v)
     }
     if !std.f64.is_finite(ll) {
@@ -142,7 +182,7 @@ priv fn garch_nat_nll(
     for i in 0..q { al.push(th[1 + i]) }
     let be: Vec<f64> = Vec.with_capacity(p)
     for j in 0..p { be.push(th[1 + q + j]) }
-    let (ok, ll, _) = garch_qml_eval(eps2, v0, om, al, be)
+    let (ok, ll) = garch_qml_eval_nll(eps2, v0, om, al, be)
     if ok { -ll } else { std.f64.NAN }
 }
 
@@ -154,7 +194,7 @@ priv fn garch_eta_nll(
     eta: [f64],
 ) -> f64 {
     let (om, al, be) = unpack_garch_eta(eta, p, q)
-    let (ok, ll, _) = garch_qml_eval(eps2, v0, om, al, be)
+    let (ok, ll) = garch_qml_eval_nll(eps2, v0, om, al, be)
     if ok { -ll } else { 1e30 }
 }
 
@@ -169,8 +209,9 @@ priv fn garch_eta_nll_grad(
     let m = q + p
     let n_params = 1 + m
     let (om, al, be) = unpack_garch_eta(eta, p, q)
-    let h: Vec<f64> = Vec.with_capacity(n)
-    let dh: Vec<f64> = Vec.filled(n * n_params, 0.0)
+    let ring_len = if p > 0 { p } else { 1 }
+    let h_ring: Vec<f64> = Vec.filled(ring_len, v0)
+    let dh_ring: Vec<f64> = Vec.filled(ring_len * n_params, 0.0)
     let g_th: Vec<f64> = Vec.filled(n_params, 0.0)
 
     for t in 0..n {
@@ -180,48 +221,51 @@ priv fn garch_eta_nll_grad(
             ht += al[i - 1] * e2_lag
         }
         for j in 1..=p {
-            let h_lag = if t >= j { h[t - j] } else { v0 }
+            let h_lag = if t >= j { h_ring[(t - j) % p] } else { v0 }
             ht += be[j - 1] * h_lag
         }
         if !std.f64.is_finite(ht) || ht <= 1e-30 {
             return Vec.filled(n_params, 0.0)
         }
-        h.push(ht)
 
-        let row_off = t * n_params
+        let cur_slot = if p > 0 { t % p } else { 0 }
+        let row_off = cur_slot * n_params
         let d_om: f64 = 1.0
         for j in 1..=p {
             if t >= j {
-                d_om += be[j - 1] * dh[(t - j) * n_params]
+                d_om += be[j - 1] * dh_ring[((t - j) % p) * n_params]
             }
         }
-        dh[row_off] = d_om
+        dh_ring[row_off] = d_om
 
         for i in 0..q {
             let d_ai = if t >= i + 1 { eps2[t - i - 1] } else { v0 }
             let col_idx = 1 + i
             for j in 1..=p {
                 if t >= j {
-                    d_ai += be[j - 1] * dh[(t - j) * n_params + col_idx]
+                    d_ai += be[j - 1] * dh_ring[((t - j) % p) * n_params + col_idx]
                 }
             }
-            dh[row_off + col_idx] = d_ai
+            dh_ring[row_off + col_idx] = d_ai
         }
 
         for mm in 0..p {
-            let d_bm = if t >= mm + 1 { h[t - mm - 1] } else { v0 }
+            let d_bm = if t >= mm + 1 { h_ring[(t - mm - 1) % p] } else { v0 }
             let col_idx = 1 + q + mm
             for j in 1..=p {
                 if t >= j {
-                    d_bm += be[j - 1] * dh[(t - j) * n_params + col_idx]
+                    d_bm += be[j - 1] * dh_ring[((t - j) % p) * n_params + col_idx]
                 }
             }
-            dh[row_off + col_idx] = d_bm
+            dh_ring[row_off + col_idx] = d_bm
+        }
+        if p > 0 {
+            h_ring[cur_slot] = ht
         }
 
         let factor = 0.5 * (1.0 - eps2[t] / ht) / ht
         for k in 0..n_params {
-            g_th[k] += factor * dh[row_off + k]
+            g_th[k] += factor * dh_ring[row_off + k]
         }
     }
 
@@ -408,6 +452,25 @@ pub fn garch_fit(
     q: u64,
     demean: bool,
 ) -> GarchModel fails { bstats.core.StatsError } {
+    garch_fit_impl(x, p, q, demean, true)?
+}
+
+pub fn garch_fit_no_se(
+    x: [f64],
+    p: u64,
+    q: u64,
+    demean: bool,
+) -> GarchModel fails { bstats.core.StatsError } {
+    garch_fit_impl(x, p, q, demean, false)?
+}
+
+priv fn garch_fit_impl(
+    x: [f64],
+    p: u64,
+    q: u64,
+    demean: bool,
+    with_se: bool,
+) -> GarchModel fails { bstats.core.StatsError } {
     bstats.core.check_non_empty(x, "garch_fit")?
     bstats.core.check_finite(x, "garch_fit")?
     if q == 0 {
@@ -592,7 +655,11 @@ pub fn garch_fit(
         std_residuals.push(residuals[t] / sig)
     }
 
-    let se = compute_garch_se(eps2, v0, p, q, omega, alpha, beta, chosen.params)
+    let se = if with_se {
+        compute_garch_se(eps2, v0, p, q, omega, alpha, beta, chosen.params)
+    } else {
+        Vec.new()
+    }
     let k_aic = 1 + q + p + (if demean { 1 } else { 0 })
     let aic_val = bstats.metrics.aic(ll, k_aic)
     let bic_val = bstats.metrics.bic(ll, k_aic, n)?

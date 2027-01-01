@@ -580,3 +580,44 @@ test "security hardening: timeseries overflows, caps, and model invariants" {
     let bad_granger = try { bstats.timeseries.granger_test(xs, xs, u64_max)? }
     match move bad_granger { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
 }
+
+test "garch_fit_no_se matches garch_fit point estimates, skips SE, and handles p=0,1,2" {
+    let rng = bstats.core.Rng.from_seed(202607)
+    let n_g: u64 = 200
+    let eps: Vec<f64> = Vec.with_capacity(n_g)
+    let s2 = 0.1 / (1.0 - 0.15 - 0.75)
+    for _ in 0..n_g {
+        let z = rng.next_normal()
+        let e = std.f64.sqrt(s2) * z
+        eps.push(e)
+        s2 = 0.1 + 0.15 * (e * e) + 0.75 * s2
+    }
+
+    let g_se = bstats.timeseries.garch_fit(eps, 1, 1, false)?
+    let g_nose = bstats.timeseries.garch_fit_no_se(eps, 1, 1, false)?
+
+    assert g_se.se.len() == 3
+    assert g_nose.se.len() == 0
+    assert_close(g_nose.mean, g_se.mean, 1e-12, 1e-12)
+    assert_close(g_nose.omega, g_se.omega, 1e-12, 1e-12)
+    assert_close(g_nose.alpha[0], g_se.alpha[0], 1e-12, 1e-12)
+    assert_close(g_nose.beta[0], g_se.beta[0], 1e-12, 1e-12)
+    assert_close(g_nose.loglik, g_se.loglik, 1e-12, 1e-12)
+    assert_close(g_nose.aic, g_se.aic, 1e-12, 1e-12)
+    assert_close(g_nose.bic, g_se.bic, 1e-12, 1e-12)
+
+    let fc_se = bstats.timeseries.garch_forecast(g_se, 10)?
+    let fc_nose = bstats.timeseries.garch_forecast(g_nose, 10)?
+    assert_vec_close(fc_nose.variance, fc_se.variance, 1e-12, 1e-12)
+
+    // Exercise p=2 ring buffer and p=0 ARCH(1) paths
+    let g_p2 = bstats.timeseries.garch_fit_no_se(eps, 2, 1, true)?
+    assert g_p2.se.len() == 0
+    assert g_p2.omega > 0.0 && g_p2.beta.len() == 2
+    assert std.f64.is_finite(g_p2.loglik)
+
+    let g_p0 = bstats.timeseries.garch_fit_no_se(eps, 0, 1, false)?
+    assert g_p0.se.len() == 0
+    assert g_p0.omega > 0.0 && g_p0.beta.len() == 0
+    assert std.f64.is_finite(g_p0.loglik)
+}

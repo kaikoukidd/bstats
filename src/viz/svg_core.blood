@@ -312,7 +312,7 @@ priv fn fmt_fixed(x: f64, decimals: u64, strip_trailing: bool) -> str {
     let int_part = scaled / pow10
     let frac_part = scaled % pow10
 
-    let b = std.text.Builder.new()
+    let b = std.text.Builder.with_capacity(16 + decimals)
     if x < 0.0 {
         b.push_str("-")
     }
@@ -370,7 +370,7 @@ priv fn fmt_tick(x: f64) -> str {
             mant /= 10.0
             exp_i += 1
         }
-        let b = std.text.Builder.new()
+        let b = std.text.Builder.with_capacity(16)
         if x < 0.0 {
             b.push_str("-")
         }
@@ -508,6 +508,7 @@ priv fn map_y(val: f64, y_min: f64, y_max: f64, b: PlotBounds) -> f64 {
 }
 
 priv fn push_svg_header(mut sb: std.text.Builder, cfg: PlotConfig) {
+    sb.reserve(8192)
     let tc = get_theme_colors(cfg.theme)
     let ws = fmt_coord(cfg.width)
     let hs = fmt_coord(cfg.height)
@@ -625,6 +626,7 @@ priv fn push_xy_grid_and_axes_themed(
     draw_x_ticks: bool,
     theme: PlotTheme,
 ) {
+    sb.reserve((xs.ticks.len() + ys.ticks.len()) * 160 + 512)
     let tc = get_theme_colors(theme)
     let x0 = fmt_coord(b.x)
     let x1 = fmt_coord(b.x + b.w)
@@ -782,6 +784,7 @@ priv fn push_legend_cfg(mut sb: std.text.Builder, cfg: PlotConfig, b: PlotBounds
         .BottomLeft => std.f64.max(b.y + 6.0, b.y + b.h - box_h - 8.0),
     }
 
+    sb.reserve(entries.len() * 180 + 256)
     sb.push_str("<g class=\"legend\">\n")
     sb.push_str("<rect x=\"")
     sb.push_str(fmt_coord(lx))

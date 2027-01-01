@@ -616,3 +616,143 @@ test "svd U * Sigma * V^T = A and pinv vs scipy.linalg.svd and scipy.linalg.pinv
         .Err(_) => assert false
     }
 }
+
+test "svd tall rectangular (m > 2*n) Thin QR path" {
+    // 200x12 full-rank tall matrix
+    let m: u64 = 200
+    let n: u64 = 12
+    let data: Vec<f64> = Vec.with_capacity(m * n)
+    for i in 0..m {
+        for j in 0..n {
+            let angle = (i * 7 + j * 13 + 1).to_f64() * 0.17
+            data.push(std.f64.sin(angle) + (if i % n == j { 2.0 } else { 0.0 }))
+        }
+    }
+    let tall = match move (try { bstats.core.Matrix.from_vec(m, n, move data)? }) {
+        .Ok(mat) => mat
+        .Err(_) => {
+            assert false
+            bstats.core.Matrix.identity(1)
+        }
+    }
+    match move (try { bstats.linalg.svd(tall)? }) {
+        .Ok(sv) => {
+            assert sv.u.rows == m && sv.u.cols == n
+            assert sv.s.len() == n
+            assert sv.vt.rows == n && sv.vt.cols == n
+            for k in 0..n {
+                assert sv.s[k] >= 0.0
+                if k + 1 < n {
+                    assert sv.s[k] >= sv.s[k + 1]
+                }
+            }
+            let ut = bstats.linalg.transpose(sv.u)
+            match move (try { bstats.linalg.matmul(ut, sv.u)? }) {
+                .Ok(utu) => assert_mat_close(utu, bstats.core.Matrix.identity(n), 1e-10, 1e-10)
+                .Err(_) => assert false
+            }
+            let v = bstats.linalg.transpose(sv.vt)
+            match move (try { bstats.linalg.matmul(sv.vt, v)? }) {
+                .Ok(vtv) => assert_mat_close(vtv, bstats.core.Matrix.identity(n), 1e-10, 1e-10)
+                .Err(_) => assert false
+            }
+            let smat = bstats.core.Matrix.from_diag(sv.s)
+            match move (try { bstats.linalg.matmul(sv.u, smat)? }) {
+                .Ok(us) => {
+                    match move (try { bstats.linalg.matmul(us, sv.vt)? }) {
+                        .Ok(rec) => assert_mat_close(rec, tall, 1e-9, 1e-9)
+                        .Err(_) => assert false
+                    }
+                }
+                .Err(_) => assert false
+            }
+        }
+        .Err(_) => assert false
+    }
+
+    // 30x5 rank-deficient tall matrix (rank 3)
+    let rm: u64 = 30
+    let rn: u64 = 5
+    let rdata: Vec<f64> = Vec.with_capacity(rm * rn)
+    for i in 0..rm {
+        let c0 = std.f64.sin(i.to_f64() * 0.3 + 0.1)
+        let c1 = std.f64.cos(i.to_f64() * 0.5 + 0.2)
+        let c2 = (i % 7).to_f64() * 0.25 - 0.5
+        rdata.push(c0)
+        rdata.push(c1)
+        rdata.push(c2)
+        rdata.push(2.0 * c0 - c1)
+        rdata.push(c1 + 0.5 * c2)
+    }
+    let tall_def = match move (try { bstats.core.Matrix.from_vec(rm, rn, move rdata)? }) {
+        .Ok(mat) => mat
+        .Err(_) => {
+            assert false
+            bstats.core.Matrix.identity(1)
+        }
+    }
+    match move (try { bstats.linalg.svd(tall_def)? }) {
+        .Ok(sv) => {
+            assert sv.u.rows == rm && sv.u.cols == rn
+            assert sv.s.len() == rn
+            assert sv.vt.rows == rn && sv.vt.cols == rn
+            assert sv.s[2] > 1.0
+            assert sv.s[3] < 1e-10
+            assert sv.s[4] < 1e-10
+            let ut = bstats.linalg.transpose(sv.u)
+            match move (try { bstats.linalg.matmul(ut, sv.u)? }) {
+                .Ok(utu) => assert_mat_close(utu, bstats.core.Matrix.identity(rn), 1e-10, 1e-10)
+                .Err(_) => assert false
+            }
+            let v = bstats.linalg.transpose(sv.vt)
+            match move (try { bstats.linalg.matmul(sv.vt, v)? }) {
+                .Ok(vtv) => assert_mat_close(vtv, bstats.core.Matrix.identity(rn), 1e-10, 1e-10)
+                .Err(_) => assert false
+            }
+            let smat = bstats.core.Matrix.from_diag(sv.s)
+            match move (try { bstats.linalg.matmul(sv.u, smat)? }) {
+                .Ok(us) => {
+                    match move (try { bstats.linalg.matmul(us, sv.vt)? }) {
+                        .Ok(rec) => assert_mat_close(rec, tall_def, 1e-9, 1e-9)
+                        .Err(_) => assert false
+                    }
+                }
+                .Err(_) => assert false
+            }
+        }
+        .Err(_) => assert false
+    }
+
+    // 4x30 wide matrix (n > 2*m, exercises transpose -> Thin QR SVD path)
+    let wide = bstats.linalg.transpose(tall_def)
+    let wm = wide.rows
+    let wn = wide.cols
+    match move (try { bstats.linalg.svd(wide)? }) {
+        .Ok(sv) => {
+            assert sv.u.rows == wm && sv.u.cols == wm
+            assert sv.s.len() == wm
+            assert sv.vt.rows == wm && sv.vt.cols == wn
+            let ut = bstats.linalg.transpose(sv.u)
+            match move (try { bstats.linalg.matmul(ut, sv.u)? }) {
+                .Ok(utu) => assert_mat_close(utu, bstats.core.Matrix.identity(wm), 1e-10, 1e-10)
+                .Err(_) => assert false
+            }
+            let v = bstats.linalg.transpose(sv.vt)
+            match move (try { bstats.linalg.matmul(sv.vt, v)? }) {
+                .Ok(vtv) => assert_mat_close(vtv, bstats.core.Matrix.identity(wm), 1e-10, 1e-10)
+                .Err(_) => assert false
+            }
+            let smat = bstats.core.Matrix.from_diag(sv.s)
+            match move (try { bstats.linalg.matmul(sv.u, smat)? }) {
+                .Ok(us) => {
+                    match move (try { bstats.linalg.matmul(us, sv.vt)? }) {
+                        .Ok(rec) => assert_mat_close(rec, wide, 1e-9, 1e-9)
+                        .Err(_) => assert false
+                    }
+                }
+                .Err(_) => assert false
+            }
+        }
+        .Err(_) => assert false
+    }
+}

@@ -193,7 +193,7 @@ priv fn kalman_arima_eval(
     theta_star: [f64],
     mu: f64,
 ) -> (bool, f64, f64, Vec<f64>) {
-    kalman_arima_eval_with_tol(diffed, phi_star, theta_star, mu, 1e-15)
+    kalman_arima_eval_core(diffed, phi_star, theta_star, mu, 1e-15, true)
 }
 
 priv fn kalman_arima_eval_with_tol(
@@ -202,6 +202,28 @@ priv fn kalman_arima_eval_with_tol(
     theta_star: [f64],
     mu: f64,
     lyapunov_tol: f64,
+) -> (bool, f64, f64, Vec<f64>) {
+    kalman_arima_eval_core(diffed, phi_star, theta_star, mu, lyapunov_tol, true)
+}
+
+priv fn kalman_arima_eval_nll(
+    diffed: [f64],
+    phi_star: [f64],
+    theta_star: [f64],
+    mu: f64,
+    lyapunov_tol: f64,
+) -> (bool, f64) {
+    let (ok, ll, _, _) = kalman_arima_eval_core(diffed, phi_star, theta_star, mu, lyapunov_tol, false)
+    (ok, ll)
+}
+
+priv fn kalman_arima_eval_core(
+    diffed: [f64],
+    phi_star: [f64],
+    theta_star: [f64],
+    mu: f64,
+    lyapunov_tol: f64,
+    need_innov: bool,
 ) -> (bool, f64, f64, Vec<f64>) {
     let n = diffed.len()
     let nf = n.to_f64()
@@ -213,11 +235,13 @@ priv fn kalman_arima_eval_with_tol(
     let r = if p_star > q_star + 1 { p_star } else { q_star + 1 }
 
     if r == 0 {
-        let innov: Vec<f64> = Vec.with_capacity(n)
+        let innov: Vec<f64> = if need_innov { Vec.with_capacity(n) } else { Vec.new() }
         let ssq: f64 = 0.0
         for t in 0..n {
             let v = diffed[t] - mu
-            innov.push(v)
+            if need_innov {
+                innov.push(v)
+            }
             ssq += v * v
         }
         let sigma2 = if ssq / nf > 1e-30 { ssq / nf } else { 1e-30 }
@@ -300,10 +324,12 @@ priv fn kalman_arima_eval_with_tol(
                 }
             }
         }
-        for idx in 0..(r * r) {
-            p_mat[idx] = p_next[idx]
-            a_mat[idx] = a_next[idx]
-        }
+        let tmp_p = p_mat
+        p_mat = p_next
+        p_next = tmp_p
+        let tmp_a = a_mat
+        a_mat = a_next
+        a_next = tmp_a
         if !std.f64.is_finite(max_p) || max_p > 1e18 {
             return (false, std.f64.NEG_INFINITY, 0.0, Vec.new())
         }
@@ -317,7 +343,7 @@ priv fn kalman_arima_eval_with_tol(
     let state_next: Vec<f64> = Vec.filled(r, 0.0)
     let gain_k: Vec<f64> = Vec.filled(r, 0.0)
     let tp: Vec<f64> = Vec.filled(r * r, 0.0)
-    let innov: Vec<f64> = Vec.with_capacity(n)
+    let innov: Vec<f64> = if need_innov { Vec.with_capacity(n) } else { Vec.new() }
 
     let sum_v2_f: f64 = 0.0
     let sum_ln_f: f64 = 0.0
@@ -329,36 +355,52 @@ priv fn kalman_arima_eval_with_tol(
         if !std.f64.is_finite(f_t) || f_t <= 1e-14 {
             return (false, std.f64.NEG_INFINITY, 0.0, Vec.new())
         }
-        innov.push(v_t)
-        sum_v2_f += (v_t * v_t) / f_t
+        let inv_ft = 1.0 / f_t
+        if need_innov {
+            innov.push(v_t)
+        }
+        sum_v2_f += (v_t * v_t) * inv_ft
         sum_ln_f += std.f64.ln(f_t)
 
+        let p_mat0 = p_mat[0]
+        let state0 = state[0]
         for i in 0..r {
-            let p0 = p_mat[i * r]
-            let p_next_row = if i + 1 < r { p_mat[(i + 1) * r] } else { 0.0 }
-            gain_k[i] = (phi[i] * p_mat[0] + p_next_row) / f_t
-            let ta = phi[i] * state[0] + if i + 1 < r { state[i + 1] } else { 0.0 }
-            state_next[i] = ta + gain_k[i] * v_t
-            // Keep p0 referenced cleanly: tp[i, j] = phi[i]*P[0,j] + P[i+1,j]
-            let _ = p0
-            for j in 0..r {
-                let p_i1_j = if i + 1 < r { p_mat[(i + 1) * r + j] } else { 0.0 }
-                tp[i * r + j] = phi[i] * p_mat[j] + p_i1_j
+            let has_next = i + 1 < r
+            let p_next_row = if has_next { p_mat[(i + 1) * r] } else { 0.0 }
+            let ki = (phi[i] * p_mat0 + p_next_row) * inv_ft
+            gain_k[i] = ki
+            let ta = phi[i] * state0 + if has_next { state[i + 1] } else { 0.0 }
+            state_next[i] = ta + ki * v_t
+            let ri = i * r
+            let phi_i = phi[i]
+            if has_next {
+                let next_ri = (i + 1) * r
+                for j in 0..r {
+                    tp[ri + j] = phi_i * p_mat[j] + p_mat[next_ri + j]
+                }
+            } else {
+                for j in 0..r {
+                    tp[ri + j] = phi_i * p_mat[j]
+                }
             }
         }
         for i in 0..r {
-            state[i] = state_next[i]
             let ri = i * r
+            let tp_ri0 = tp[ri]
+            let ki = gain_k[i]
             for j in i..r {
                 let tp_j1 = if j + 1 < r { tp[ri + j + 1] } else { 0.0 }
-                let val = phi[j] * tp[ri] + tp_j1 - f_t * gain_k[i] * gain_k[j] + r_vec[i] * r_vec[j]
+                let val = phi[j] * tp_ri0 + tp_j1 - f_t * ki * gain_k[j] + r_vec[i] * r_vec[j]
                 p_next[ri + j] = val
                 p_next[j * r + i] = val
             }
         }
-        for idx in 0..(r * r) {
-            p_mat[idx] = p_next[idx]
-        }
+        let tmp_s = state
+        state = state_next
+        state_next = tmp_s
+        let tmp_p = p_mat
+        p_mat = p_next
+        p_next = tmp_p
     }
 
     let sigma2 = sum_v2_f / nf
@@ -642,8 +684,67 @@ priv fn arima_mle_nll_u_with_tol(
     let (ar_v, ma_v, sar_v, sma_v, mu_v) = unpack_u(u_vec, p, q, sp, sq, has_mean)
     let ps = expand_ar_poly(ar_v, sar_v, period)
     let qs = expand_ma_poly(ma_v, sma_v, period)
-    let (ok, ll, _, _) = kalman_arima_eval_with_tol(diffed, ps, qs, mu_v, lyapunov_tol)
+    let (ok, ll) = kalman_arima_eval_nll(diffed, ps, qs, mu_v, lyapunov_tol)
     if ok { -ll } else { 1e30 }
+}
+
+priv fn arima_mle_grad_fwd_central(
+    diffed: [f64],
+    u_vec: [f64],
+    p: u64,
+    q: u64,
+    sp: u64,
+    sq: u64,
+    period: u64,
+    has_mean: bool,
+    lyapunov_tol: f64,
+    eps: f64,
+) -> Vec<f64> {
+    let n = u_vec.len()
+    let f0 = arima_mle_nll_u_with_tol(diffed, u_vec, p, q, sp, sq, period, has_mean, lyapunov_tol)
+    let work: Vec<f64> = u_vec.to_vec()
+    let g: Vec<f64> = Vec.with_capacity(n)
+    let fp_vals: Vec<f64> = Vec.with_capacity(n)
+    let h_vals: Vec<f64> = Vec.with_capacity(n)
+    let max_g: f64 = 0.0
+    let all_fwd_ok = f0 < 1e29
+    for i in 0..n {
+        let xi = work[i]
+        let h = eps * std.f64.max(1.0, std.f64.abs(xi))
+        h_vals.push(h)
+        work[i] = xi + h
+        let fp = arima_mle_nll_u_with_tol(diffed, work, p, q, sp, sq, period, has_mean, lyapunov_tol)
+        work[i] = xi
+        fp_vals.push(fp)
+        if fp >= 1e29 {
+            all_fwd_ok = false
+        }
+        let gi = (fp - f0) / h
+        g.push(gi)
+        let ag = std.f64.abs(gi)
+        if ag > max_g {
+            max_g = ag
+        }
+    }
+    if all_fwd_ok && max_g > 1e-2 {
+        return g
+    }
+    for i in 0..n {
+        let xi = work[i]
+        let h = h_vals[i]
+        work[i] = xi - h
+        let fm = arima_mle_nll_u_with_tol(diffed, work, p, q, sp, sq, period, has_mean, lyapunov_tol)
+        work[i] = xi
+        let fp = fp_vals[i]
+        if fp < 1e29 && fm < 1e29 {
+            g[i] = (fp - fm) / (2.0 * h)
+        } else if fp < 1e29 && f0 < 1e29 {
+            g[i] = (fp - f0) / h
+        } else if fm < 1e29 && f0 < 1e29 {
+            g[i] = (f0 - fm) / h
+        }
+    }
+    g
 }
 
 priv fn arima_profile_params(
@@ -966,11 +1067,20 @@ priv fn sarima_fit_impl(
                     best_u = rnm.params.clone()
                 }
                 let bf_c: Result<bstats.optim.OptimResult, bstats.core.StatsError> = try {
-                    bstats.optim.bfgs(rnm.params, mle_opts, { u_vec =>
-                        arima_mle_nll_u_with_tol(
-                            diffed, u_vec, order.p, order.q, seasonal.p, seasonal.q, eff_period, has_mean, lyapunov_tol,
-                        )
-                    })?
+                    bstats.optim.bfgs_grad(
+                        rnm.params,
+                        mle_opts,
+                        { u_vec =>
+                            arima_mle_nll_u_with_tol(
+                                diffed, u_vec, order.p, order.q, seasonal.p, seasonal.q, eff_period, has_mean, lyapunov_tol,
+                            )
+                        },
+                        { u_vec =>
+                            arima_mle_grad_fwd_central(
+                                diffed, u_vec, order.p, order.q, seasonal.p, seasonal.q, eff_period, has_mean, lyapunov_tol, mle_opts.step_size,
+                            )
+                        },
+                    )?
                 }
                 if bf_c is .Ok(rc) {
                     if rc.value < best_nll {

@@ -1,4 +1,4 @@
-# API Reference — bstats (`0.1.2`)
+# API Reference — bstats (`0.2.0`)
 
 Structured reference for the complete public API of `bstats` (R1–R7). For a compact format optimized for AI agents, see [llms.txt](./llms.txt).
 
@@ -49,7 +49,7 @@ Matrix engine validated against `numpy.linalg` / `scipy.linalg` (`1e-10` for LU/
   - `SvdResult { pub u: Matrix, pub s: Vec<f64>, pub vt: Matrix }`
 - **Vectors**: `dot`, `norm2`, `norm1`, `vec_add`, `vec_sub`, `vec_scale`, `outer`.
 - **Matrices**: `transpose`, `matmul`, `matvec`, `mat_add`, `mat_sub`, `mat_scale`, `trace`, `frobenius_norm`, `xtx`.
-- **Decompositions & solvers**: `lu`, `cholesky`, `qr`, `solve`, `solve_mat`, `solve_cholesky`, `solve_cholesky_factor`, `lstsq`, `inv`, `det`, `log_det_spd`, `eigen_sym`, `eigenvalues_general`, `svd`, `pinv(a, rcond)`.
+- **Decompositions & solvers**: `lu`, `cholesky`, `qr`, `solve`, `solve_mat`, `solve_cholesky`, `solve_cholesky_factor`, `lstsq`, `inv`, `det`, `log_det_spd`, `eigen_sym`, `eigenvalues_general`, `svd` *(Thin QR pre-reduction when `m > 2*n`)*, `pinv(a, rcond)`.
 
 ---
 
@@ -146,7 +146,7 @@ Validated against R `stats` / `forecast` / `tseries` and Python QML `GARCH(1,1)`
 - **Exponential smoothing**: `ses(x, h, alpha)`, `holt(x, h, damped, alpha, beta)`, `holt_winters(x, period, h, kind)`.
 - **ARIMA / SARIMA / ARIMAX**: `arima_fit(x, order, include_mean)`, `arima_fit_no_se(x, order, include_mean)`, `sarima_fit(x, order, seasonal, include_mean)`, `sarima_fit_no_se(x, order, seasonal, include_mean)`, `arima_forecast(model, h, levels)`, `arimax_fit(y, xreg, order, seasonal, include_mean)`, `arimax_forecast(model, xreg_new, h, levels)`, `auto_arima(x, cfg)`.
 - **Multivariate VAR & cointegration**: `var_fit(y, lags, include_const)`, `var_forecast(model, h)`, `irf(model, horizon, orthogonalized)`, `fevd(model, horizon)`, `johansen_test(y, lags, det)`.
-- **GARCH volatility**: `garch_fit(x, p, q, demean)`, `garch_forecast(model, h)`.
+- **GARCH volatility**: `garch_fit(x, p, q, demean)`, `garch_fit_no_se(x, p, q, demean)`, `garch_forecast(model, h)`.
 
 ---
 

@@ -519,7 +519,7 @@ priv fn compute_aicc(aic_val: f64, n: u64, k: u64) -> f64 {
 priv fn smoothing_to_candidate(
     model_name: str,
     series: [f64],
-    sf: bstats.timeseries.SmoothingForecast,
+    move sf: bstats.timeseries.SmoothingForecast,
     k_params: u64,
     levels: [f64],
 ) -> Option<ForecastCandidate> {
@@ -571,7 +571,7 @@ priv fn smoothing_to_candidate(
             mae: mae_v,
             converged: true,
         },
-        mean: sf.mean.clone(),
+        mean: sf.mean,
         lower,
         upper,
     })
@@ -591,26 +591,52 @@ priv fn arima_to_candidate(
         .Ok(f) => f
         .Err(_) => return .None
     }
-    let act: Vec<f64> = Vec.new()
-    let pred: Vec<f64> = Vec.new()
     let n = series.len()
-    for i in 0..n {
-        if i < model.fitted.len() && std.f64.is_finite(model.fitted[i]) {
-            act.push(series[i])
-            pred.push(model.fitted[i])
+    let all_fitted_finite = model.fitted.len() == n
+    if all_fitted_finite {
+        for i in 0..n {
+            if !std.f64.is_finite(model.fitted[i]) {
+                all_fitted_finite = false
+                break
+            }
         }
     }
-    if act.len() == 0 {
-        return .None
+    let rmse_v = 0.0
+    let mae_v = 0.0
+    if all_fitted_finite {
+        if n == 0 {
+            return .None
+        }
+        let rmse_res: Result<f64, bstats.core.StatsError> = try {
+            bstats.metrics.rmse(series, model.fitted)?
+        }
+        rmse_v = match move rmse_res { .Ok(v) => v, .Err(_) => return .None }
+        let mae_res: Result<f64, bstats.core.StatsError> = try {
+            bstats.metrics.mae(series, model.fitted)?
+        }
+        mae_v = match move mae_res { .Ok(v) => v, .Err(_) => return .None }
+    } else {
+        let cap = if model.fitted.len() < n { model.fitted.len() } else { n }
+        let act: Vec<f64> = Vec.with_capacity(cap)
+        let pred: Vec<f64> = Vec.with_capacity(cap)
+        for i in 0..cap {
+            if std.f64.is_finite(model.fitted[i]) {
+                act.push(series[i])
+                pred.push(model.fitted[i])
+            }
+        }
+        if act.len() == 0 {
+            return .None
+        }
+        let rmse_res: Result<f64, bstats.core.StatsError> = try {
+            bstats.metrics.rmse(act, pred)?
+        }
+        rmse_v = match move rmse_res { .Ok(v) => v, .Err(_) => return .None }
+        let mae_res: Result<f64, bstats.core.StatsError> = try {
+            bstats.metrics.mae(act, pred)?
+        }
+        mae_v = match move mae_res { .Ok(v) => v, .Err(_) => return .None }
     }
-    let rmse_res: Result<f64, bstats.core.StatsError> = try {
-        bstats.metrics.rmse(act, pred)?
-    }
-    let rmse_v = match move rmse_res { .Ok(v) => v, .Err(_) => return .None }
-    let mae_res: Result<f64, bstats.core.StatsError> = try {
-        bstats.metrics.mae(act, pred)?
-    }
-    let mae_v = match move mae_res { .Ok(v) => v, .Err(_) => return .None }
     if !std.f64.is_finite(rmse_v) || !std.f64.is_finite(mae_v) {
         return .None
     }
@@ -637,7 +663,7 @@ priv fn select_best_forecast(
     let n = series.len()
     let h = cfg.forecast_horizon
     let lvls = cfg.confidence_levels
-    let candidates: Vec<ForecastCandidate> = Vec.new()
+    let candidates: Vec<ForecastCandidate> = Vec.with_capacity(10)
 
     // 1. SES
     let ses_try: Result<bstats.timeseries.SmoothingForecast, bstats.core.StatsError> = try {
@@ -773,7 +799,17 @@ priv fn select_best_forecast(
     for c in candidates {
         evals.push(c.eval.clone())
     }
-    let winner = candidates[best_idx].clone()
+    while candidates.len() > best_idx + 1 {
+        let _pop_res: Result<ForecastCandidate, std.NotFound> = try { candidates.pop()? }
+    }
+    let winner_res: Result<ForecastCandidate, std.NotFound> = try { candidates.pop()? }
+    let winner = match move winner_res {
+        .Ok(w) => w
+        .Err(_) => fail bstats.core.StatsError.ConvergenceFailed {
+            method: "select_best_forecast",
+            iterations: 0,
+        }
+    }
     let crit_name = match cfg.criterion {
         .Aicc => "AICc"
         .Rmse => "RMSE"
@@ -801,7 +837,7 @@ priv fn build_executive_summary(
     ts: TimeSeriesDiagnosis,
     fc: AutoForecastResult,
 ) -> str {
-    let sb = std.text.Builder.new()
+    let sb = std.text.Builder.with_capacity(1024)
     sb.push_str("Se analizó el conjunto de datos **`")
     sb.push_str(dataset_name)
     sb.push_str("`** (")
@@ -870,23 +906,21 @@ pub fn auto_eda(
     let correlations = analyze_correlations(audits, cfg.alpha)?
 
     // 4. Desestacionalización y series temporales
-    let target_audit = audits[cfg.target_col].clone()
-    let target_summary = summaries[cfg.target_col].clone()
-    let ts_diag = diagnose_timeseries(target_audit.name, target_audit.aligned_values, cfg)
+    let ts_diag = diagnose_timeseries(audits[cfg.target_col].name, audits[cfg.target_col].aligned_values, cfg)
 
     // 5. Auto-Selección de Pronóstico
-    let forecast = select_best_forecast(target_audit.aligned_values, ts_diag.period, cfg)?
+    let forecast = select_best_forecast(audits[cfg.target_col].aligned_values, ts_diag.period, cfg)?
 
     // 6. Gráficos SVG puros
-    let hist_bins: u64 = std.f64.clamp(std.f64.ceil(std.f64.sqrt(target_audit.clean_values.len().to_f64())), 5.0, 24.0).to_u64()
+    let hist_bins: u64 = std.f64.clamp(std.f64.ceil(std.f64.sqrt(audits[cfg.target_col].clean_values.len().to_f64())), 5.0, 24.0).to_u64()
     let histogram_svg = bstats.viz.svg_histogram_kde(
-        target_audit.clean_values,
+        audits[cfg.target_col].clean_values,
         hist_bins,
         bstats.viz.PlotConfig {
             width: 760.0,
             height: 460.0,
-            title: "Histograma y KDE — ${target_audit.name}",
-            x_label: target_audit.name.clone(),
+            title: "Histograma y KDE — ${audits[cfg.target_col].name}",
+            x_label: audits[cfg.target_col].name.clone(),
             y_label: "Densidad",
             show_grid: true,
             show_legend: true,
@@ -894,11 +928,11 @@ pub fn auto_eda(
     )?
 
     let qq_svg = bstats.viz.svg_qq_plot(
-        target_audit.clean_values,
+        audits[cfg.target_col].clean_values,
         bstats.viz.PlotConfig {
             width: 720.0,
             height: 460.0,
-            title: "Q-Q Plot Normal — ${target_audit.name}",
+            title: "Q-Q Plot Normal — ${audits[cfg.target_col].name}",
             x_label: "Cuantiles Teóricos",
             y_label: "Cuantiles Muestrales",
             show_grid: true,
@@ -934,7 +968,7 @@ pub fn auto_eda(
                 bstats.viz.PlotConfig {
                     width: 820.0,
                     height: 620.0,
-                    title: "Descomposición Estacional — ${target_audit.name}",
+                    title: "Descomposición Estacional — ${audits[cfg.target_col].name}",
                     x_label: "Tiempo",
                     y_label: "Valor",
                     show_grid: true,
@@ -950,7 +984,7 @@ pub fn auto_eda(
         band_labels.push("${md_fmt_num(lvl, 0)}% IC")
     }
     let forecast_svg = bstats.viz.svg_forecast(
-        target_audit.aligned_values,
+        audits[cfg.target_col].aligned_values,
         forecast.mean,
         forecast.lower,
         forecast.upper,
@@ -958,9 +992,9 @@ pub fn auto_eda(
         bstats.viz.PlotConfig {
             width: 820.0,
             height: 480.0,
-            title: "Pronóstico ${forecast.selected_model} — ${target_audit.name}",
+            title: "Pronóstico ${forecast.selected_model} — ${audits[cfg.target_col].name}",
             x_label: "Tiempo",
-            y_label: target_audit.name.clone(),
+            y_label: audits[cfg.target_col].name.clone(),
             show_grid: true,
             show_legend: true,
         },
@@ -970,8 +1004,8 @@ pub fn auto_eda(
         dataset.name,
         dataset.n_rows,
         n_cols,
-        target_audit,
-        target_summary,
+        audits[cfg.target_col],
+        summaries[cfg.target_col],
         correlations,
         ts_diag,
         forecast,
