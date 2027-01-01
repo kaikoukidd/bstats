@@ -1,7 +1,7 @@
 namespace bstats.viz_tests
 
 // Verification suite for bstats.viz (100% pure Blood SVG):
-// - Structural XML well-formedness & balanced tag stack validation on all 9 SVG chart types + wrappers
+// - Structural XML well-formedness & balanced tag stack validation on 13 SVG chart types + wrappers
 // - XML escaping, grid/legend toggle, NaN-safe decomposition polylines, and MemFs write_svg persistence
 
 priv fn count_occurrences(haystack: str, needle: str) -> u64 {

@@ -2,7 +2,7 @@
 """
 Deterministic synthetic SQLite dataset generator for Blood_Stats multi-language benchmarks.
 Uses fixed seed np.random.default_rng(20260101) and populates benchmarks/data/bench_dataset.db
-with all 8 table groups (9 tables) specified in SPEC.md §4.2.
+with all 8 table groups (9 tables) used by the benchmark suite.
 """
 
 from __future__ import annotations

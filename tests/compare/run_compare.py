@@ -2,7 +2,7 @@
 """
 Comparative validation suite for Blood_Stats vs R 4.4.1 and Python (NumPy/SciPy).
 Runs blood_stats_compare.exe side-by-side against live Rscript.exe and numpy/scipy
-within the documented abs_tol / rel_tol thresholds in SPEC.md §6.2.
+within the documented abs_tol / rel_tol thresholds.
 """
 
 from __future__ import annotations

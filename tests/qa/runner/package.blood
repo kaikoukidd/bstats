@@ -1,6 +1,6 @@
 Package {
     name: "blood_stats_qa"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "blood_stats_qa.main"
     deps: [
         Dep { name: "bstats", caps: [.Clock, .Fs, .Random, .Stdio] }
