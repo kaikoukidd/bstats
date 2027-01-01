@@ -45,7 +45,10 @@ venv/
 # Private / internal / local-only files
 GEMINI.md
 ROADMAP.md
-graphify-out/
+graphify-out/*
+!graphify-out/GRAPH_REPORT.md
+!graphify-out/graph.json
+!graphify-out/graph.html
 benchmarks/bin/
 examples/laboratorio2/
 examples/tarea3/
