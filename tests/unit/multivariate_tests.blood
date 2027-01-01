@@ -1,0 +1,196 @@
+namespace bstats.multivariate_tests
+
+// Tolerance policy for multivariate tests (validated against R 4.4.1 stats::prcomp & exact K-Means SSE):
+// - PCA sdev, explained_variance, loadings (sign-invariant), scores, pca_transform: abs_tol = 1e-8, rel_tol = 1e-8
+// - K-Means inertia & centroids on well-separated clusters: abs_tol = 1e-10, rel_tol = 1e-10
+
+priv fn make_mat(rows: u64, cols: u64, data: [f64]) -> bstats.core.Matrix {
+    let v: Vec<f64> = data.to_vec()
+    let res = try { bstats.core.Matrix.from_vec(rows, cols, move v)? }
+    match move res {
+        .Ok(m) => m
+        .Err(_) => {
+            assert false
+            bstats.core.Matrix.zeros(0, 0)
+        }
+    }
+}
+
+priv fn assert_close(actual: f64, expected: f64, abs_tol: f64, rel_tol: f64) {
+    assert bstats.core.approx_eq(actual, expected, abs_tol, rel_tol)
+}
+
+priv fn assert_vec_close(a: [f64], b: [f64], abs_tol: f64, rel_tol: f64) {
+    assert a.len() == b.len()
+    for i in 0..a.len() {
+        assert bstats.core.approx_eq(a[i], b[i], abs_tol, rel_tol)
+    }
+}
+
+test "pca centered/scaled, centered/unscaled, uncentered, n_components, and pca_transform vs R prcomp" {
+    let m = make_mat(8, 3, [
+        2.5, 2.4, 1.0,
+        0.5, 0.7, 2.2,
+        2.2, 2.9, 0.8,
+        1.9, 2.2, 1.5,
+        3.1, 3.0, 0.5,
+        2.3, 2.7, 1.1,
+        2.0, 1.6, 1.8,
+        1.0, 1.1, 2.5
+    ])
+
+    // Centered + scaled vs R prcomp(Mp, center=TRUE, scale.=TRUE)
+    let p_cs_res = try { bstats.multivariate.pca(m, bstats.multivariate.PcaOptions { center: true, scale: true, n_components: Option.None })? }
+    match move p_cs_res {
+        .Ok(p) => {
+            let exp_sdev: [f64; 3] = [1.6891985046489650, 0.3165857763225959, 0.2153644773910482]
+            assert_vec_close(p.sdev, exp_sdev, 1e-8, 1e-8)
+
+            // Explained variance = sdev^2; ratios sum to 1.0
+            let ratio_sum: f64 = 0.0
+            for k in 0..3 {
+                assert_close(p.explained_variance[k], p.sdev[k] * p.sdev[k], 1e-10, 1e-10)
+                ratio_sum += p.explained_variance_ratio[k]
+            }
+            assert_close(ratio_sum, 1.0, 1e-10, 1e-10)
+
+            // Sign-invariant comparison of rotation/loadings & first score row vs R prcomp
+            let r_rot = make_mat(3, 3, [
+                -0.5717921889668416,  0.8162715040137015, -0.08218591346281645,
+                -0.5810425159592126, -0.3322089070090473,  0.74298508514750328,
+                 0.5791746604300784,  0.4725865781410471,  0.66424290653091633
+            ])
+            let r_s0: [f64; 3] = [-0.9599492871487614, 0.1403760357469125, -0.1762342408743900]
+            for c in 0..3 {
+                // Determine sign alignment on largest-magnitude entry
+                let dot: f64 = 0.0
+                for r in 0..3 {
+                    dot += p.components.get(c, r) * r_rot.get(r, c)
+                }
+                let sgn = if dot >= 0.0 { 1.0 } else { -1.0 }
+                assert_close(std.f64.abs(dot), 1.0, 1e-8, 1e-8)
+                for r in 0..3 {
+                    assert_close(p.components.get(c, r), sgn * r_rot.get(r, c), 1e-8, 1e-8)
+                }
+                assert_close(p.scores.get(0, c), sgn * r_s0[c], 1e-8, 1e-8)
+            }
+
+            // pca_transform on m reproduces scores exactly
+            let tr_res = try { bstats.multivariate.pca_transform(p, m)? }
+            match move tr_res {
+                .Ok(tr) => {
+                    assert tr.rows == 8 && tr.cols == 3
+                    for i in 0..tr.data.len() {
+                        assert_close(tr.data[i], p.scores.data[i], 1e-9, 1e-9)
+                    }
+                }
+                .Err(_) => assert false
+            }
+        }
+        .Err(_) => assert false
+    }
+
+    // Centered, unscaled vs R prcomp(Mp, center=TRUE, scale.=FALSE)
+    let p_c_res = try { bstats.multivariate.pca(m, bstats.multivariate.PcaOptions { center: true, scale: false, n_components: Option.None })? }
+    match move p_c_res {
+        .Ok(p) => {
+            let exp_sdev: [f64; 3] = [1.3478932575851581, 0.2559002354254047, 0.1658923272400554]
+            assert_vec_close(p.sdev, exp_sdev, 1e-8, 1e-8)
+        }
+        .Err(_) => assert false
+    }
+
+    // Truncated n_components = 2 and uncentered PCA
+    let p_2_res = try { bstats.multivariate.pca(m, bstats.multivariate.PcaOptions { center: false, scale: false, n_components: Option.Some(2) })? }
+    match move p_2_res {
+        .Ok(p) => {
+            assert p.components.rows == 2 && p.components.cols == 3
+            assert p.scores.rows == 8 && p.scores.cols == 2
+            assert p.sdev.len() == 2
+            assert p.explained_variance_ratio.len() == 2
+            for mu in p.mean {
+                assert mu == 0.0
+            }
+        }
+        .Err(_) => assert false
+    }
+
+    // Invalid n_components -> OutOfRange
+    let bad_nc = try { bstats.multivariate.pca(m, bstats.multivariate.PcaOptions { center: true, scale: true, n_components: Option.Some(4) })? }
+    match move bad_nc {
+        .Ok(_) => assert false
+        .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false }
+    }
+}
+
+test "kmeans clustering convergence, determinism, inertia, and error cases" {
+    // 3 well-separated clusters of 3 points each:
+    // C0 near (0, 0): (-0.3, 0.0), (0.0, 0.3), (0.3, -0.3) -> centroid (0, 0), SSE = 0.09+0.09+0.18 = 0.36
+    // C1 near (10, 10): (9.7, 10.0), (10.0, 10.3), (10.3, 9.7) -> centroid (10, 10), SSE = 0.36
+    // C2 near (20, 0): (19.7, 0.0), (20.0, 0.3), (20.3, -0.3) -> centroid (20, 0), SSE = 0.36
+    // Total optimal inertia = 1.08
+    let x = make_mat(9, 2, [
+        -0.3,  0.0,
+         0.0,  0.3,
+         0.3, -0.3,
+         9.7, 10.0,
+        10.0, 10.3,
+        10.3,  9.7,
+        19.7,  0.0,
+        20.0,  0.3,
+        20.3, -0.3
+    ])
+
+    let r1 = bstats.core.Rng.from_seed(123)
+    let r2 = bstats.core.Rng.from_seed(123)
+    let km1_res = try { bstats.multivariate.kmeans(x, 3, 100, 5, 1e-8, mut r1)? }
+    let km2_res = try { bstats.multivariate.kmeans(x, 3, 100, 5, 1e-8, mut r2)? }
+
+    match move km1_res {
+        .Ok(km1) => match move km2_res {
+            .Ok(km2) => {
+                assert km1.centroids.rows == 3 && km1.centroids.cols == 2
+                assert km1.labels.len() == 9
+                // Determinism
+                assert_close(km1.inertia, km2.inertia, 1e-12, 1e-12)
+                for i in 0..9 {
+                    assert km1.labels[i] == km2.labels[i]
+                }
+
+                // Optimal inertia = 1.08
+                assert_close(km1.inertia, 1.08, 1e-9, 1e-9)
+
+                // Group membership invariant
+                let l0 = km1.labels[0]
+                let l1 = km1.labels[3]
+                let l2 = km1.labels[6]
+                assert l0 != l1 && l1 != l2 && l0 != l2
+                assert km1.labels[1] == l0 && km1.labels[2] == l0
+                assert km1.labels[4] == l1 && km1.labels[5] == l1
+                assert km1.labels[7] == l2 && km1.labels[8] == l2
+
+                // Centroids match exact cluster means
+                assert_close(km1.centroids.get(l0, 0), 0.0, 1e-10, 1e-10)
+                assert_close(km1.centroids.get(l0, 1), 0.0, 1e-10, 1e-10)
+                assert_close(km1.centroids.get(l1, 0), 10.0, 1e-10, 1e-10)
+                assert_close(km1.centroids.get(l1, 1), 10.0, 1e-10, 1e-10)
+                assert_close(km1.centroids.get(l2, 0), 20.0, 1e-10, 1e-10)
+                assert_close(km1.centroids.get(l2, 1), 0.0, 1e-10, 1e-10)
+            }
+            .Err(_) => assert false
+        }
+        .Err(_) => assert false
+    }
+
+    // k == 0 or k > n -> OutOfRange
+    let bad_k0 = try { bstats.multivariate.kmeans(x, 0, 50, 1, 1e-6, mut r1)? }
+    match move bad_k0 {
+        .Ok(_) => assert false
+        .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false }
+    }
+    let bad_k10 = try { bstats.multivariate.kmeans(x, 10, 50, 1, 1e-6, mut r1)? }
+    match move bad_k10 {
+        .Ok(_) => assert false
+        .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false }
+    }
+}

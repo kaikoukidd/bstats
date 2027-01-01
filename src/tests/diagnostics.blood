@@ -1,0 +1,668 @@
+namespace bstats.tests
+
+/// Levene's test for homogeneity of variances across groups.
+/// use_median = true computes the Brown-Forsythe test (matching car::leveneTest default).
+pub fn levene_test(groups: [Vec<f64>], use_median: bool) -> TestResult fails { bstats.core.StatsError } {
+    let k = groups.len()
+    if k < 2 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 2,
+            got: k,
+            context: "levene_test requires at least 2 groups",
+        }
+    }
+
+    let z_groups: Vec<Vec<f64>> = Vec.with_capacity(k)
+    for g in 0..k {
+        if groups[g].len() == 0 {
+            fail bstats.core.StatsError.EmptyInput { context: "levene_test: empty group" }
+        }
+        bstats.core.check_finite(groups[g], "levene_test")?
+        let center = if use_median {
+            bstats.descriptive.median(groups[g])?
+        } else {
+            mean_raw(groups[g])
+        }
+        let zg: Vec<f64> = Vec.with_capacity(groups[g].len())
+        for x in groups[g] {
+            zg.push(std.f64.abs(x - center))
+        }
+        z_groups.push(move zg)
+    }
+
+    let method_name = if use_median {
+        "Brown-Forsythe Levene test (center = median)"
+    } else {
+        "Levene test (center = mean)"
+    }
+    anova_one_way_named(z_groups, method_name)?
+}
+
+/// Bartlett's test for homogeneity of variances across normal samples matching stats::bartlett.test.
+pub fn bartlett_test(groups: [Vec<f64>]) -> TestResult fails { bstats.core.StatsError } {
+    let k = groups.len()
+    if k < 2 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 2,
+            got: k,
+            context: "bartlett_test requires at least 2 groups",
+        }
+    }
+
+    let v_tot: f64 = 0.0
+    let sum_v_var: f64 = 0.0
+    let sum_v_ln_var: f64 = 0.0
+    let sum_inv_v: f64 = 0.0
+
+    for g in 0..k {
+        if groups[g].len() == 0 {
+            fail bstats.core.StatsError.EmptyInput { context: "bartlett_test: empty group" }
+        }
+        bstats.core.check_finite(groups[g], "bartlett_test")?
+        if groups[g].len() < 2 {
+            fail bstats.core.StatsError.InsufficientData {
+                min_required: 2,
+                got: groups[g].len(),
+                context: "bartlett_test requires at least 2 observations per group",
+            }
+        }
+        let v_i = (groups[g].len() - 1).to_f64()
+        let var_i = bstats.descriptive.variance(groups[g])?
+        if var_i <= 0.0 {
+            fail bstats.core.StatsError.ZeroVariance { context: "bartlett_test" }
+        }
+        v_tot += v_i
+        sum_v_var += v_i * var_i
+        sum_v_ln_var += v_i * std.f64.ln(var_i)
+        sum_inv_v += 1.0 / v_i
+    }
+
+    let sp2 = sum_v_var / v_tot
+    let kf = k.to_f64()
+    let c_corr = 1.0 + (sum_inv_v - 1.0 / v_tot) / (3.0 * (kf - 1.0))
+    let k2 = (v_tot * std.f64.ln(sp2) - sum_v_ln_var) / c_corr
+    if k2 < 0.0 {
+        k2 = 0.0
+    }
+    let df = kf - 1.0
+    let p_val = bstats.distributions.gammainc_upper(0.5 * df, 0.5 * k2)?
+
+    TestResult {
+        statistic: k2,
+        p_value: clamp_pval(p_val),
+        df1: .Some(df),
+        df2: .None,
+        estimate: .None,
+        ci_lower: .None,
+        ci_upper: .None,
+        method: "Bartlett test of homogeneity of variances",
+    }
+}
+
+priv fn has_intercept_col(x: bstats.core.Matrix) -> bool {
+    if x.rows < 2 {
+        return false
+    }
+    for c in 0..x.cols {
+        let all_one = true
+        for r in 0..x.rows {
+            if std.f64.abs(x.get(r, c) - 1.0) > 1e-12 {
+                all_one = false
+                break
+            }
+        }
+        if all_one {
+            return true
+        }
+    }
+    false
+}
+
+priv fn prepend_ones_col(x: bstats.core.Matrix) -> bstats.core.Matrix {
+    let n = x.rows
+    let p = x.cols
+    let cols = p + 1
+    let data: Vec<f64> = Vec.with_capacity(n * cols)
+    for r in 0..n {
+        data.push(1.0)
+        for c in 0..p {
+            data.push(x.get(r, c))
+        }
+    }
+    bstats.core.Matrix { rows: n, cols, data }
+}
+
+/// Breusch-Pagan test for heteroscedasticity.
+/// studentize = true computes Koenker's studentized version (matching lmtest::bptest default).
+pub fn breusch_pagan(x: bstats.core.Matrix, residuals: [f64], studentize: bool) -> TestResult fails { bstats.core.StatsError } {
+    if x.rows == 0 || x.cols == 0 || residuals.len() == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "breusch_pagan" }
+    }
+    if x.rows != residuals.len() {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: x.rows,
+            cols_a: x.cols,
+            rows_b: residuals.len(),
+            cols_b: 1,
+        }
+    }
+    bstats.core.check_matrix_finite(x, "breusch_pagan: x")?
+    bstats.core.check_finite(residuals, "breusch_pagan: residuals")?
+
+    let n = x.rows
+    if n < 3 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 3,
+            got: n,
+            context: "breusch_pagan requires at least 3 observations",
+        }
+    }
+
+    let z = if has_intercept_col(x) {
+        if x.cols < 2 {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "x",
+                message: "breusch_pagan requires at least one non-constant regressor",
+            }
+        }
+        x
+    } else {
+        prepend_ones_col(x)
+    }
+
+    if n < z.cols {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: z.cols,
+            got: n,
+            context: "breusch_pagan requires n >= number of auxiliary regressors",
+        }
+    }
+
+    let nf = n.to_f64()
+    let ss_res: f64 = 0.0
+    for e in residuals {
+        ss_res += e * e
+    }
+    let sigma2 = ss_res / nf
+    if sigma2 <= 0.0 {
+        fail bstats.core.StatsError.ZeroVariance { context: "breusch_pagan: residuals have zero variance" }
+    }
+
+    let target: Vec<f64> = Vec.with_capacity(n)
+    if studentize {
+        for e in residuals {
+            target.push(e * e - sigma2)
+        }
+    } else {
+        for e in residuals {
+            target.push((e * e) / sigma2 - 1.0)
+        }
+    }
+
+    let qr_res = bstats.linalg.qr(z)?
+    let p_cols = z.cols
+    let max_diag: f64 = 0.0
+    for i in 0..p_cols {
+        let d = std.f64.abs(qr_res.r.get(i, i))
+        if d > max_diag {
+            max_diag = d
+        }
+    }
+    let rank: u64 = 0
+    for i in 0..p_cols {
+        if max_diag > 0.0 && std.f64.abs(qr_res.r.get(i, i)) > 1e-12 * max_diag {
+            rank += 1
+        }
+    }
+    if rank < 2 {
+        fail bstats.core.StatsError.SingularMatrix { context: "breusch_pagan: design matrix rank < 2" }
+    }
+
+    let beta = bstats.linalg.lstsq(z, target)?
+    let fitted = bstats.linalg.matvec(z, beta)?
+
+    let ss_reg: f64 = 0.0
+    for fh in fitted {
+        ss_reg += fh * fh
+    }
+
+    let bp: f64 = 0.0
+    let method_name: str = ""
+    if studentize {
+        let ss_tot: f64 = 0.0
+        for w in target {
+            ss_tot += w * w
+        }
+        if ss_tot <= 0.0 {
+            fail bstats.core.StatsError.ZeroVariance { context: "breusch_pagan: squared residuals are constant" }
+        }
+        bp = nf * ss_reg / ss_tot
+        method_name = "studentized Breusch-Pagan test"
+    } else {
+        bp = 0.5 * ss_reg
+        method_name = "Breusch-Pagan test"
+    }
+
+    let df = (rank - 1).to_f64()
+    let p_val = bstats.distributions.gammainc_upper(0.5 * df, 0.5 * bp)?
+
+    TestResult {
+        statistic: bp,
+        p_value: clamp_pval(p_val),
+        df1: .Some(df),
+        df2: .None,
+        estimate: .None,
+        ci_lower: .None,
+        ci_upper: .None,
+        method: method_name,
+    }
+}
+
+// Imhof (1961) exact CDF P(sum_j lambda_j Z_j^2 / sum_j Z_j^2 <= d) via u = tan(phi)^2 quadrature.
+priv fn imhof_dw_cdf(ev: [f64], d: f64) -> f64 {
+    let m = ev.len()
+    if m == 0 {
+        return 1.0
+    }
+    if m == 1 {
+        return if d >= ev[0] { 1.0 } else { 0.0 }
+    }
+    let mu: Vec<f64> = Vec.with_capacity(m)
+    let s2: f64 = 0.0
+    for v in ev {
+        let diff = v - d
+        mu.push(diff)
+        s2 += diff * diff
+    }
+    if s2 == 0.0 {
+        return 0.5
+    }
+    let inv_s = 1.0 / std.f64.sqrt(s2)
+    for j in 0..m {
+        mu[j] *= inv_s
+    }
+
+    let n_steps: u64 = 1000
+    let half_pi = 0.5 * std.f64.PI
+    let h = half_pi / n_steps.to_f64()
+
+    let s: f64 = 0.0
+    for i in 1..n_steps {
+        let phi = i.to_f64() * h
+        let t = std.f64.tan(phi)
+        let u = t * t
+        let theta: f64 = 0.0
+        let log_rho: f64 = 0.0
+        for j in 0..m {
+            let mu_u = mu[j] * u
+            theta += std.f64.atan(mu_u)
+            log_rho += std.f64.log1p(mu_u * mu_u)
+        }
+        theta *= 0.5
+        log_rho *= 0.25
+        let f_val = if log_rho > 700.0 {
+            0.0
+        } else {
+            let sc = std.f64.sin(phi) * std.f64.cos(phi)
+            2.0 * std.f64.sin(theta) / (sc * std.f64.exp(log_rho))
+        }
+        let w = if (i % 2) == 1 { 4.0 } else { 2.0 }
+        s += w * f_val
+    }
+
+    let integral = (s * h) / 3.0
+    clamp_pval(0.5 - integral / std.f64.PI)
+}
+
+priv fn proj_ortho_basis(x: bstats.core.Matrix) -> bstats.core.Matrix fails { bstats.core.StatsError } {
+    let qr_res = bstats.linalg.qr(x)?
+    let n = x.rows
+    let k = x.cols
+    let max_diag: f64 = 0.0
+    let min_diag = std.f64.INFINITY
+    for i in 0..k {
+        let d = std.f64.abs(qr_res.r.get(i, i))
+        if d > max_diag {
+            max_diag = d
+        }
+        if d < min_diag {
+            min_diag = d
+        }
+    }
+    if max_diag > 0.0 && min_diag > 1e-12 * max_diag {
+        return qr_res.q
+    }
+    let svd_res = bstats.linalg.svd(x)?
+    let s_max = if svd_res.s.len() > 0 { svd_res.s[0] } else { 0.0 }
+    let r_eff: u64 = 0
+    for sv in svd_res.s {
+        if s_max > 0.0 && sv > 1e-12 * s_max {
+            r_eff += 1
+        }
+    }
+    if r_eff == 0 {
+        return bstats.core.Matrix.zeros(n, 0)
+    }
+    let data: Vec<f64> = Vec.with_capacity(n * r_eff)
+    for row in 0..n {
+        for col in 0..r_eff {
+            data.push(svd_res.u.get(row, col))
+        }
+    }
+    bstats.core.Matrix { rows: n, cols: r_eff, data }
+}
+
+/// Durbin-Watson test for serial correlation in regression residuals
+/// with exact Imhof p-value from eigenvalues of M A M via linalg.eigen_sym,
+/// matching lmtest::dwtest.
+pub fn durbin_watson(x: bstats.core.Matrix, residuals: [f64], alt: Alternative) -> TestResult fails { bstats.core.StatsError } {
+    if x.rows == 0 || x.cols == 0 || residuals.len() == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "durbin_watson" }
+    }
+    if x.rows != residuals.len() {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: x.rows,
+            cols_a: x.cols,
+            rows_b: residuals.len(),
+            cols_b: 1,
+        }
+    }
+    bstats.core.check_matrix_finite(x, "durbin_watson: x")?
+    bstats.core.check_finite(residuals, "durbin_watson: residuals")?
+
+    let n = x.rows
+    let k = x.cols
+    if n < 3 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 3,
+            got: n,
+            context: "durbin_watson requires at least 3 observations",
+        }
+    }
+    if n <= k {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: k + 1,
+            got: n,
+            context: "durbin_watson requires n > ncol(X)",
+        }
+    }
+
+    let ss_res: f64 = 0.0
+    for e in residuals {
+        ss_res += e * e
+    }
+    if ss_res <= 0.0 {
+        fail bstats.core.StatsError.ZeroVariance { context: "durbin_watson: residuals are all zero" }
+    }
+    let ss_diff: f64 = 0.0
+    for t in 1..n {
+        let d = residuals[t] - residuals[t - 1]
+        ss_diff += d * d
+    }
+    let dw = ss_diff / ss_res
+
+    let p_val: f64 = 1.0
+    if n < 100 {
+        let q_basis = proj_ortho_basis(x)?
+        let qqt = if q_basis.cols > 0 {
+            bstats.linalg.matmul(q_basis, bstats.linalg.transpose(q_basis))?
+        } else {
+            bstats.core.Matrix.zeros(n, n)
+        }
+        let m_mat = bstats.linalg.mat_sub(bstats.core.Matrix.identity(n), qqt)?
+
+        let a_mat = bstats.core.Matrix.zeros(n, n)
+        a_mat.set(0, 0, 1.0)
+        a_mat.set(n - 1, n - 1, 1.0)
+        for i in 1..(n - 1) {
+            a_mat.set(i, i, 2.0)
+        }
+        for i in 0..(n - 1) {
+            a_mat.set(i, i + 1, -1.0)
+            a_mat.set(i + 1, i, -1.0)
+        }
+
+        let ma = bstats.linalg.matmul(m_mat, a_mat)?
+        let mam = bstats.linalg.matmul(ma, m_mat)?
+        // Enforce exact symmetry before Jacobi eigen_sym
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let avg = 0.5 * (mam.get(i, j) + mam.get(j, i))
+                mam.set(i, j, avg)
+                mam.set(j, i, avg)
+            }
+        }
+
+        let eig = bstats.linalg.eigen_sym(mam)?
+        let ev: Vec<f64> = Vec.new()
+        for val in eig.values {
+            if val > 1e-10 {
+                ev.push(val)
+            }
+        }
+
+        let p_le = imhof_dw_cdf(ev, dw)
+        p_val = match alt {
+            .Greater => p_le,
+            .Less => clamp_pval(1.0 - p_le),
+            .TwoSided => {
+                let tail = if p_le < 1.0 - p_le { p_le } else { 1.0 - p_le }
+                clamp_pval(2.0 * tail)
+            },
+        }
+    } else {
+        // Normal approximation matching lmtest::dwtest for n >= 100
+        let xtx_mat = bstats.linalg.xtx(x)
+        let q1 = bstats.linalg.inv(xtx_mat)?
+        let ax = bstats.core.Matrix.zeros(n, k)
+        for j in 0..k {
+            ax.set(0, j, x.get(0, j) - x.get(1, j))
+            ax.set(n - 1, j, x.get(n - 1, j) - x.get(n - 2, j))
+            for i in 1..(n - 1) {
+                ax.set(i, j, -x.get(i - 1, j) + 2.0 * x.get(i, j) - x.get(i + 1, j))
+            }
+        }
+        let xt_ax = bstats.linalg.matmul(bstats.linalg.transpose(x), ax)?
+        let xaxq = bstats.linalg.matmul(xt_ax, q1)?
+        let ax_t_ax = bstats.linalg.xtx(ax)
+        let ax_t_ax_q1 = bstats.linalg.matmul(ax_t_ax, q1)?
+        let xaxq2 = bstats.linalg.matmul(xaxq, xaxq)?
+
+        let nf = n.to_f64()
+        let df_resid = (n - k).to_f64()
+        let p_term = 2.0 * (nf - 1.0) - bstats.linalg.trace(xaxq)?
+        let q_term = 2.0 * (3.0 * nf - 4.0) - 2.0 * bstats.linalg.trace(ax_t_ax_q1)? + bstats.linalg.trace(xaxq2)?
+        let dmean = p_term / df_resid
+        let dvar = (2.0 / (df_resid * (df_resid + 2.0))) * (q_term - p_term * dmean)
+        let dsd = if dvar > 0.0 { std.f64.sqrt(dvar) } else { 1e-12 }
+
+        p_val = match alt {
+            .Greater => clamp_pval(bstats.distributions.pnorm(dw, dmean, dsd)?),
+            .Less => clamp_pval(bstats.distributions.pnorm_upper(dw, dmean, dsd)?),
+            .TwoSided => clamp_pval(2.0 * bstats.distributions.pnorm_upper(std.f64.abs(dw - dmean), 0.0, dsd)?),
+        }
+    }
+
+    TestResult {
+        statistic: dw,
+        p_value: clamp_pval(p_val),
+        df1: .None,
+        df2: .None,
+        estimate: .None,
+        ci_lower: .None,
+        ci_upper: .None,
+        method: "Durbin-Watson test",
+    }
+}
+
+
+@derive(Copy, Eq, Show)
+pub struct DwBounds {
+    pub dl: f64
+    pub du: f64
+    pub n: u64
+    pub k: u64
+    pub alpha: f64
+}
+
+/// Exact Savin-White lower (dL) and upper (dU) Durbin-Watson critical bounds
+/// via Imhof CDF inversion. `k` excludes the intercept column.
+pub fn durbin_watson_bounds(n: u64, k: u64, alpha: f64) -> DwBounds fails { bstats.core.StatsError } {
+    if k == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "k",
+            message: "k (regressors excluding intercept) must be >= 1",
+        }
+    }
+    if n <= k + 2 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: k + 3,
+            got: n,
+            context: "durbin_watson_bounds",
+        }
+    }
+    if !std.f64.is_finite(alpha) || alpha <= 0.0 || alpha >= 1.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "alpha",
+            message: "alpha must be strictly inside (0, 1)",
+        }
+    }
+
+    let nf = n.to_f64()
+    let m = n - k - 1
+    let ev_l: Vec<f64> = Vec.with_capacity(m)
+    let ev_u: Vec<f64> = Vec.with_capacity(m)
+    for j in 1..=m {
+        let jf = j.to_f64()
+        ev_l.push(2.0 * (1.0 - std.f64.cos(std.f64.PI * jf / nf)))
+        let ju = (j + k).to_f64()
+        ev_u.push(2.0 * (1.0 - std.f64.cos(std.f64.PI * ju / nf)))
+    }
+
+    let lo_l: f64 = 0.0
+    let hi_l: f64 = 4.0
+    for _ in 0..60 {
+        let mid = 0.5 * (lo_l + hi_l)
+        if imhof_dw_cdf(ev_l, mid) < alpha {
+            lo_l = mid
+        } else {
+            hi_l = mid
+        }
+    }
+
+    let lo_u: f64 = 0.0
+    let hi_u: f64 = 4.0
+    for _ in 0..60 {
+        let mid = 0.5 * (lo_u + hi_u)
+        if imhof_dw_cdf(ev_u, mid) < alpha {
+            lo_u = mid
+        } else {
+            hi_u = mid
+        }
+    }
+
+    DwBounds {
+        dl: 0.5 * (lo_l + hi_l),
+        du: 0.5 * (lo_u + hi_u),
+        n,
+        k,
+        alpha,
+    }
+}
+
+/// White's test for heteroscedasticity using levels, squares, and optionally cross-products.
+/// Matches studentized lmtest::bptest on the auxiliary design matrix.
+pub fn white_test(
+    x: bstats.core.Matrix,
+    residuals: [f64],
+    include_cross_products: bool,
+) -> TestResult fails { bstats.core.StatsError } {
+    if x.rows == 0 || x.cols == 0 || residuals.len() == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "white_test" }
+    }
+    if x.rows != residuals.len() {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: x.rows,
+            cols_a: x.cols,
+            rows_b: residuals.len(),
+            cols_b: 1,
+        }
+    }
+    bstats.core.check_matrix_finite(x, "white_test: x")?
+    bstats.core.check_finite(residuals, "white_test: residuals")?
+
+    let n = x.rows
+    if n < 3 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 3,
+            got: n,
+            context: "white_test requires at least 3 observations",
+        }
+    }
+
+    // Filter constant columns so an intercept column is not duplicated in squares/cross-products.
+    let active_cols: Vec<u64> = Vec.new()
+    for c in 0..x.cols {
+        let min_v = x.get(0, c)
+        let max_v = min_v
+        for r in 1..n {
+            let v = x.get(r, c)
+            if v < min_v { min_v = v }
+            if v > max_v { max_v = v }
+        }
+        if max_v - min_v > 1e-12 {
+            active_cols.push(c)
+        }
+    }
+    let p = active_cols.len()
+    if p == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "x",
+            message: "white_test requires at least one non-constant regressor",
+        }
+    }
+
+    let n_cross = if include_cross_products && p >= 2 {
+        (p * (p - 1)) / 2
+    } else {
+        0
+    }
+    let z_cols = p + p + n_cross
+    let z_data: Vec<f64> = Vec.with_capacity(n * z_cols)
+    for r in 0..n {
+        for i in 0..p {
+            z_data.push(x.get(r, active_cols[i]))
+        }
+        for i in 0..p {
+            let v = x.get(r, active_cols[i])
+            z_data.push(v * v)
+        }
+        if include_cross_products && p >= 2 {
+            for i in 0..p {
+                let vi = x.get(r, active_cols[i])
+                for j in (i + 1)..p {
+                    z_data.push(vi * x.get(r, active_cols[j]))
+                }
+            }
+        }
+    }
+
+    let z_mat = bstats.core.Matrix.from_vec(n, z_cols, move z_data)?
+    let bp = breusch_pagan(z_mat, residuals, true)?
+    let method_name = if include_cross_products {
+        "White test for heteroscedasticity"
+    } else {
+        "White test for heteroscedasticity (no cross-products)"
+    }
+
+    TestResult {
+        statistic: bp.statistic,
+        p_value: bp.p_value,
+        df1: bp.df1,
+        df2: bp.df2,
+        estimate: bp.estimate,
+        ci_lower: bp.ci_lower,
+        ci_upper: bp.ci_upper,
+        method: method_name,
+    }
+}

@@ -1,0 +1,388 @@
+namespace bstats.descriptive
+
+priv fn mean_unchecked(xs: [f64]) -> f64 {
+    let n = xs.len()
+    let nf = n.to_f64()
+    let sum: f64 = 0.0
+    for x in xs {
+        sum += x
+    }
+    let m0 = sum / nf
+    let corr: f64 = 0.0
+    for x in xs {
+        corr += x - m0
+    }
+    m0 + corr / nf
+}
+
+priv fn sum_sq_dev_unchecked(xs: [f64], m: f64) -> f64 {
+    let s2: f64 = 0.0
+    let s1: f64 = 0.0
+    for x in xs {
+        let d = x - m
+        s2 += d * d
+        s1 += d
+    }
+    let nf = xs.len().to_f64()
+    let ss = s2 - (s1 * s1) / nf
+    if ss < 0.0 { 0.0 } else { ss }
+}
+
+priv fn all_equal(xs: [f64]) -> bool {
+    if xs.len() <= 1 {
+        return true
+    }
+    let first = xs[0]
+    for i in 1..xs.len() {
+        if xs[i] != first {
+            return false
+        }
+    }
+    true
+}
+
+priv fn get_clamped_1based(sorted: [f64], idx: i64) -> f64 {
+    let n = sorted.len().to_i64()
+    if idx <= 1 {
+        sorted[0]
+    } else if idx >= n {
+        sorted[sorted.len() - 1]
+    } else {
+        sorted[(idx - 1).to_u64()]
+    }
+}
+
+priv fn quantile_sorted(sorted: [f64], p: f64, r_type: u64) -> f64 {
+    let n = sorted.len()
+    if n == 1 {
+        return sorted[0]
+    }
+    if p <= 0.0 {
+        return sorted[0]
+    }
+    if p >= 1.0 {
+        return sorted[n - 1]
+    }
+
+    let nf = n.to_f64()
+
+    if r_type == 7 {
+        let index = 1.0 + (nf - 1.0) * p
+        let lo_f = std.f64.floor(index)
+        let lo_i = lo_f.to_i64()
+        let lo_val = get_clamped_1based(sorted, lo_i)
+        let hi_val = get_clamped_1based(sorted, lo_i + 1)
+        let h = index - lo_f
+        if h <= 0.0 || lo_val == hi_val {
+            return lo_val
+        }
+        return (1.0 - h) * lo_val + h * hi_val
+    }
+
+    if r_type <= 3 {
+        let nppm = if r_type == 3 { nf * p - 0.5 } else { nf * p }
+        let jf = std.f64.floor(nppm)
+        let ji = jf.to_i64()
+        let h: f64 = if r_type == 1 {
+            if nppm > jf { 1.0 } else { 0.0 }
+        } else if r_type == 2 {
+            if nppm > jf { 1.0 } else { 0.5 }
+        } else {
+            let is_odd = (ji % 2) != 0
+            if nppm != jf || is_odd { 1.0 } else { 0.0 }
+        }
+        let lo_val = get_clamped_1based(sorted, ji)
+        let hi_val = get_clamped_1based(sorted, ji + 1)
+        if h == 0.0 || lo_val == hi_val {
+            return lo_val
+        }
+        if h == 1.0 {
+            return hi_val
+        }
+        return (1.0 - h) * lo_val + h * hi_val
+    }
+
+    let a: f64 = 0.0
+    let b: f64 = 0.0
+    if r_type == 4 {
+        a = 0.0
+        b = 1.0
+    } else if r_type == 5 {
+        a = 0.5
+        b = 0.5
+    } else if r_type == 6 {
+        a = 0.0
+        b = 0.0
+    } else if r_type == 8 {
+        a = 1.0 / 3.0
+        b = 1.0 / 3.0
+    } else {
+        a = 3.0 / 8.0
+        b = 3.0 / 8.0
+    }
+
+    let fuzz = 4.0 * bstats.core.EPS
+    let nppm = a + p * (nf + 1.0 - a - b)
+    let jf = std.f64.floor(nppm + fuzz)
+    let ji = jf.to_i64()
+    let h = nppm - jf
+    if std.f64.abs(h) < fuzz {
+        h = 0.0
+    }
+    let lo_val = get_clamped_1based(sorted, ji)
+    let hi_val = get_clamped_1based(sorted, ji + 1)
+    if h == 0.0 || lo_val == hi_val {
+        return lo_val
+    }
+    if h == 1.0 {
+        return hi_val
+    }
+    (1.0 - h) * lo_val + h * hi_val
+}
+
+pub fn mean(xs: [f64]) -> f64 fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(xs, "mean")?
+    bstats.core.check_finite(xs, "mean")?
+    mean_unchecked(xs)
+}
+
+pub fn geometric_mean(xs: [f64]) -> f64 fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(xs, "geometric_mean")?
+    bstats.core.check_finite(xs, "geometric_mean")?
+    let n = xs.len()
+    let logs: Vec<f64> = Vec.with_capacity(n)
+    for x in xs {
+        if x <= 0.0 {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "xs",
+                message: "geometric_mean requires strictly positive values",
+            }
+        }
+        logs.push(std.f64.ln(x))
+    }
+    std.f64.exp(mean_unchecked(logs))
+}
+
+pub fn harmonic_mean(xs: [f64]) -> f64 fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(xs, "harmonic_mean")?
+    bstats.core.check_finite(xs, "harmonic_mean")?
+    let inv_sum: f64 = 0.0
+    for x in xs {
+        if x <= 0.0 {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "xs",
+                message: "harmonic_mean requires strictly positive values",
+            }
+        }
+        inv_sum += 1.0 / x
+    }
+    xs.len().to_f64() / inv_sum
+}
+
+pub fn median(xs: [f64]) -> f64 fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(xs, "median")?
+    bstats.core.check_finite(xs, "median")?
+    let sorted = bstats.core.sort_f64(xs)?
+    let n = sorted.len()
+    let mid = n / 2
+    if (n % 2) == 1 {
+        sorted[mid]
+    } else {
+        let a = sorted[mid - 1]
+        let b = sorted[mid]
+        a + 0.5 * (b - a)
+    }
+}
+
+pub fn mode(xs: [f64]) -> Vec<f64> fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(xs, "mode")?
+    bstats.core.check_finite(xs, "mode")?
+    let sorted = bstats.core.sort_f64(xs)?
+    let n = sorted.len()
+
+    let max_count: u64 = 1
+    let cur_count: u64 = 1
+    for i in 1..n {
+        if sorted[i] == sorted[i - 1] {
+            cur_count += 1
+        } else {
+            if cur_count > max_count {
+                max_count = cur_count
+            }
+            cur_count = 1
+        }
+    }
+    if cur_count > max_count {
+        max_count = cur_count
+    }
+
+    let out: Vec<f64> = Vec.new()
+    let run_val = if sorted[0] == 0.0 { 0.0 } else { sorted[0] }
+    let run_count: u64 = 1
+    for i in 1..n {
+        if sorted[i] == sorted[i - 1] {
+            run_count += 1
+        } else {
+            if run_count == max_count {
+                out.push(run_val)
+            }
+            run_val = if sorted[i] == 0.0 { 0.0 } else { sorted[i] }
+            run_count = 1
+        }
+    }
+    if run_count == max_count {
+        out.push(run_val)
+    }
+    out
+}
+
+pub fn variance(xs: [f64]) -> f64 fails { bstats.core.StatsError } {
+    bstats.core.check_finite(xs, "variance")?
+    bstats.core.check_min_len(xs, 2, "variance")?
+    if all_equal(xs) {
+        return 0.0
+    }
+    let m = mean_unchecked(xs)
+    let ss = sum_sq_dev_unchecked(xs, m)
+    ss / (xs.len() - 1).to_f64()
+}
+
+pub fn variance_pop(xs: [f64]) -> f64 fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(xs, "variance_pop")?
+    bstats.core.check_finite(xs, "variance_pop")?
+    if all_equal(xs) {
+        return 0.0
+    }
+    let m = mean_unchecked(xs)
+    let ss = sum_sq_dev_unchecked(xs, m)
+    ss / xs.len().to_f64()
+}
+
+pub fn sd(xs: [f64]) -> f64 fails { bstats.core.StatsError } {
+    std.f64.sqrt(variance(xs)?)
+}
+
+pub fn sd_pop(xs: [f64]) -> f64 fails { bstats.core.StatsError } {
+    std.f64.sqrt(variance_pop(xs)?)
+}
+
+pub fn mad_raw(xs: [f64]) -> f64 fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(xs, "mad_raw")?
+    bstats.core.check_finite(xs, "mad_raw")?
+    let med = median(xs)?
+    let devs: Vec<f64> = Vec.with_capacity(xs.len())
+    for x in xs {
+        devs.push(std.f64.abs(x - med))
+    }
+    median(devs)?
+}
+
+pub fn mad(xs: [f64]) -> f64 fails { bstats.core.StatsError } {
+    1.482602218505602 * mad_raw(xs)?
+}
+
+pub fn quantile_type(xs: [f64], p: f64, r_type: u64) -> f64 fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(xs, "quantile_type")?
+    bstats.core.check_finite(xs, "quantile_type")?
+    if !std.f64.is_finite(p) || p < 0.0 || p > 1.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "p",
+            message: "quantile probability p must be in [0, 1]",
+        }
+    }
+    if r_type < 1 || r_type > 9 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "r_type",
+            message: "R quantile type must be in 1..=9",
+        }
+    }
+    let sorted = bstats.core.sort_f64(xs)?
+    quantile_sorted(sorted, p, r_type)
+}
+
+pub fn quantile(xs: [f64], p: f64) -> f64 fails { bstats.core.StatsError } {
+    quantile_type(xs, p, 7)?
+}
+
+pub fn quantiles(xs: [f64], probs: [f64]) -> Vec<f64> fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(xs, "quantiles")?
+    bstats.core.check_finite(xs, "quantiles")?
+    for p in probs {
+        if !std.f64.is_finite(p) || p < 0.0 || p > 1.0 {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "probs",
+                message: "quantile probabilities must be in [0, 1]",
+            }
+        }
+    }
+    let sorted = bstats.core.sort_f64(xs)?
+    let out: Vec<f64> = Vec.with_capacity(probs.len())
+    for p in probs {
+        out.push(quantile_sorted(sorted, p, 7))
+    }
+    out
+}
+
+pub fn iqr(xs: [f64]) -> f64 fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(xs, "iqr")?
+    bstats.core.check_finite(xs, "iqr")?
+    let sorted = bstats.core.sort_f64(xs)?
+    let q75 = quantile_sorted(sorted, 0.75, 7)
+    let q25 = quantile_sorted(sorted, 0.25, 7)
+    q75 - q25
+}
+
+priv fn central_moments(xs: [f64], context: str) -> (f64, f64, f64) fails { bstats.core.StatsError } {
+    if all_equal(xs) {
+        fail bstats.core.StatsError.ZeroVariance { context: context.clone() }
+    }
+    let m = mean_unchecked(xs)
+    let nf = xs.len().to_f64()
+    let s2: f64 = 0.0
+    let s3: f64 = 0.0
+    let s4: f64 = 0.0
+    for x in xs {
+        let d = x - m
+        let d2 = d * d
+        s2 += d2
+        s3 += d2 * d
+        s4 += d2 * d2
+    }
+    let m2 = s2 / nf
+    if m2 <= 0.0 {
+        fail bstats.core.StatsError.ZeroVariance { context: context.clone() }
+    }
+    (m2, s3 / nf, s4 / nf)
+}
+
+pub fn skewness(xs: [f64]) -> f64 fails { bstats.core.StatsError } {
+    bstats.core.check_finite(xs, "skewness")?
+    bstats.core.check_min_len(xs, 2, "skewness")?
+    let (m2, m3, _) = central_moments(xs, "skewness")?
+    m3 / std.f64.pow(m2, 1.5)
+}
+
+pub fn skewness_unbiased(xs: [f64]) -> f64 fails { bstats.core.StatsError } {
+    bstats.core.check_finite(xs, "skewness_unbiased")?
+    bstats.core.check_min_len(xs, 3, "skewness_unbiased")?
+    let (m2, m3, _) = central_moments(xs, "skewness_unbiased")?
+    let nf = xs.len().to_f64()
+    let g1 = m3 / std.f64.pow(m2, 1.5)
+    (std.f64.sqrt(nf * (nf - 1.0)) / (nf - 2.0)) * g1
+}
+
+pub fn kurtosis(xs: [f64]) -> f64 fails { bstats.core.StatsError } {
+    bstats.core.check_finite(xs, "kurtosis")?
+    bstats.core.check_min_len(xs, 2, "kurtosis")?
+    let (m2, _, m4) = central_moments(xs, "kurtosis")?
+    m4 / (m2 * m2) - 3.0
+}
+
+pub fn kurtosis_unbiased(xs: [f64]) -> f64 fails { bstats.core.StatsError } {
+    bstats.core.check_finite(xs, "kurtosis_unbiased")?
+    bstats.core.check_min_len(xs, 4, "kurtosis_unbiased")?
+    let (m2, _, m4) = central_moments(xs, "kurtosis_unbiased")?
+    let nf = xs.len().to_f64()
+    let excess = m4 / (m2 * m2) - 3.0
+    ((nf - 1.0) / ((nf - 2.0) * (nf - 3.0))) * ((nf + 1.0) * excess + 6.0)
+}

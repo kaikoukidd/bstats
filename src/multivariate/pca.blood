@@ -1,0 +1,216 @@
+namespace bstats.multivariate
+
+@derive(Copy, Eq, Show)
+pub struct PcaOptions {
+    pub center: bool = true
+    pub scale: bool = false
+    pub n_components: Option<u64> = .None
+}
+
+@derive(Show)
+pub struct PcaResult {
+    pub components: bstats.core.Matrix
+    pub explained_variance: Vec<f64>
+    pub explained_variance_ratio: Vec<f64>
+    pub sdev: Vec<f64>
+    pub scores: bstats.core.Matrix
+    pub mean: Vec<f64>
+    pub scale_factors: Vec<f64>
+}
+
+pub fn pca(
+    x: bstats.core.Matrix,
+    opts: PcaOptions,
+) -> PcaResult fails { bstats.core.StatsError } {
+    let center = opts.center
+    let scale = opts.scale
+    let n_components = opts.n_components
+    if x.rows == 0 || x.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "pca" }
+    }
+    if x.rows < 2 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 2,
+            got: x.rows,
+            context: "pca",
+        }
+    }
+    bstats.core.check_matrix_finite(x, "pca")?
+
+    let n = x.rows
+    let p = x.cols
+    let k_full = if n < p { n } else { p }
+    let k = match n_components {
+        .Some(nc) => {
+            if nc == 0 || nc > k_full {
+                fail bstats.core.StatsError.OutOfRange {
+                    param: "n_components",
+                    message: "n_components must be in 1..=min(rows, cols)",
+                }
+            }
+            nc
+        }
+        .None => k_full,
+    }
+
+    let nf = n.to_f64()
+    let mean_vec: Vec<f64> = Vec.filled(p, 0.0)
+    if center {
+        for j in 0..p {
+            let s: f64 = 0.0
+            for i in 0..n {
+                s += x.data[i * p + j]
+            }
+            let m0 = s / nf
+            let corr: f64 = 0.0
+            for i in 0..n {
+                corr += x.data[i * p + j] - m0
+            }
+            mean_vec[j] = m0 + corr / nf
+        }
+    }
+
+    let scale_vec: Vec<f64> = Vec.filled(p, 1.0)
+    if scale {
+        let denom = (n - 1).to_f64()
+        for j in 0..p {
+            let mj = mean_vec[j]
+            let ssq: f64 = 0.0
+            for i in 0..n {
+                let d = x.data[i * p + j] - mj
+                ssq += d * d
+            }
+            let s_val = std.f64.sqrt(ssq / denom)
+            if s_val <= 0.0 || !std.f64.is_finite(s_val) {
+                fail bstats.core.StatsError.ZeroVariance {
+                    context: "pca: cannot scale zero-variance column",
+                }
+            }
+            scale_vec[j] = s_val
+        }
+    }
+
+    let z_data: Vec<f64> = Vec.with_capacity(n * p)
+    for i in 0..n {
+        let row_off = i * p
+        for j in 0..p {
+            z_data.push((x.data[row_off + j] - mean_vec[j]) / scale_vec[j])
+        }
+    }
+    let z = bstats.core.Matrix { rows: n, cols: p, data: z_data }
+    let svd_res = bstats.linalg.svd(z)?
+
+    let denom_df = (n - 1).to_f64()
+    let total_var: f64 = 0.0
+    let all_var: Vec<f64> = Vec.with_capacity(k_full)
+    for c in 0..k_full {
+        let sv = svd_res.s[c]
+        let v = (sv * sv) / denom_df
+        all_var.push(v)
+        total_var += v
+    }
+
+    // Deterministic sign convention: largest-magnitude element of each loading vector is positive
+    let comp_data: Vec<f64> = Vec.with_capacity(k * p)
+    let signs: Vec<f64> = Vec.with_capacity(k)
+    for c in 0..k {
+        let row_off = c * p
+        let max_abs: f64 = -1.0
+        let max_idx: u64 = 0
+        for j in 0..p {
+            let av = std.f64.abs(svd_res.vt.data[row_off + j])
+            if av > max_abs {
+                max_abs = av
+                max_idx = j
+            }
+        }
+        let sgn = if svd_res.vt.data[row_off + max_idx] < 0.0 { -1.0 } else { 1.0 }
+        signs.push(sgn)
+        for j in 0..p {
+            comp_data.push(sgn * svd_res.vt.data[row_off + j])
+        }
+    }
+
+    let explained_variance: Vec<f64> = Vec.with_capacity(k)
+    let explained_variance_ratio: Vec<f64> = Vec.with_capacity(k)
+    let sdev: Vec<f64> = Vec.with_capacity(k)
+    for c in 0..k {
+        let v = all_var[c]
+        explained_variance.push(v)
+        explained_variance_ratio.push(if total_var > 0.0 { v / total_var } else { 0.0 })
+        sdev.push(svd_res.s[c] / std.f64.sqrt(denom_df))
+    }
+
+    // Scores = U[:, 0..k] * diag(s[0..k]) adjusted for sign flip
+    let scores_data: Vec<f64> = Vec.with_capacity(n * k)
+    for i in 0..n {
+        let u_off = i * k_full
+        for c in 0..k {
+            scores_data.push(signs[c] * svd_res.u.data[u_off + c] * svd_res.s[c])
+        }
+    }
+
+    PcaResult {
+        components: bstats.core.Matrix { rows: k, cols: p, data: comp_data },
+        explained_variance,
+        explained_variance_ratio,
+        sdev,
+        scores: bstats.core.Matrix { rows: n, cols: k, data: scores_data },
+        mean: mean_vec,
+        scale_factors: scale_vec,
+    }
+}
+
+pub fn pca_transform(
+    model: PcaResult,
+    x_new: bstats.core.Matrix,
+) -> bstats.core.Matrix fails { bstats.core.StatsError } {
+    if x_new.rows == 0 || x_new.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "pca_transform" }
+    }
+    bstats.core.check_matrix_finite(x_new, "pca_transform")?
+
+    let p = model.mean.len()
+    let k = model.components.rows
+    if x_new.cols != p {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: x_new.rows,
+            cols_a: x_new.cols,
+            rows_b: p,
+            cols_b: k,
+        }
+    }
+    if model.scale_factors.len() != p || model.components.cols != p {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: model.components.rows,
+            cols_a: model.components.cols,
+            rows_b: p,
+            cols_b: model.scale_factors.len(),
+        }
+    }
+    for sf in model.scale_factors {
+        if sf <= 0.0 || !std.f64.is_finite(sf) {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "scale_factors",
+                message: "scale_factors must be finite and > 0",
+            }
+        }
+    }
+
+    let n_new = x_new.rows
+    let out_data: Vec<f64> = Vec.with_capacity(n_new * k)
+    for i in 0..n_new {
+        let x_off = i * p
+        for c in 0..k {
+            let c_off = c * p
+            let acc: f64 = 0.0
+            for j in 0..p {
+                let z_ij = (x_new.data[x_off + j] - model.mean[j]) / model.scale_factors[j]
+                acc += z_ij * model.components.data[c_off + j]
+            }
+            out_data.push(acc)
+        }
+    }
+
+    bstats.core.Matrix { rows: n_new, cols: k, data: out_data }
+}

@@ -1,0 +1,195 @@
+namespace bstats.optim
+
+priv fn eval_nm(v: [f64], f: [f64] -> Result<f64, bstats.core.StatsError>) -> f64 {
+    match f(v) {
+        .Ok(val) => if std.f64.is_finite(val) { val } else { std.f64.INFINITY },
+        .Err(_) => std.f64.INFINITY,
+    }
+}
+
+pub fn nelder_mead(x0: [f64], opts: OptimOptions, f: [f64] -> f64) -> OptimResult fails { bstats.core.StatsError } {
+    nelder_mead_fallible(x0, opts, { p => .Ok(f(p)) })?
+}
+
+pub fn nelder_mead_fallible(x0: [f64], opts: OptimOptions, f: [f64] -> Result<f64, bstats.core.StatsError>) -> OptimResult fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x0, "nelder_mead")?
+    bstats.core.check_finite(x0, "nelder_mead")?
+    if !std.f64.is_finite(opts.tol) || opts.tol <= 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "tol",
+            message: "tolerance must be finite and > 0",
+        }
+    }
+
+    let n = x0.len()
+    let m = n + 1
+    let simplex: Vec<Vec<f64>> = Vec.with_capacity(m)
+    let vals: Vec<f64> = Vec.with_capacity(m)
+
+    let v0: Vec<f64> = x0.to_vec()
+    let f0 = eval_nm(v0, f)
+    simplex.push(move v0)
+    vals.push(f0)
+
+    for i in 0..n {
+        let vi: Vec<f64> = x0.to_vec()
+        let xi = vi[i]
+        vi[i] = if std.f64.abs(xi) >= 1e-12 { xi * 1.05 } else { 0.00025 }
+        let fi = eval_nm(vi, f)
+        simplex.push(move vi)
+        vals.push(fi)
+    }
+
+    let any_finite = for fv in vals {
+        if std.f64.is_finite(fv) {
+            break true
+        }
+    } else {
+        false
+    }
+    if !any_finite {
+        fail bstats.core.StatsError.NonFinite {
+            context: "nelder_mead: all initial simplex vertices failed or were non-finite",
+        }
+    }
+
+    let alpha: f64 = 1.0
+    let gamma: f64 = 2.0
+    let rho: f64 = 0.5
+    let sigma: f64 = 0.5
+
+    let order: Vec<u64> = Vec.with_capacity(m)
+    for i in 0..m {
+        order.push(i)
+    }
+
+    let iters: u64 = 0
+    let converged = false
+    let nf = n.to_f64()
+
+    loop (iter: u64 = 0) {
+        order.sort_by { a, b =>
+            let va = vals[a]
+            let vb = vals[b]
+            if va < vb { .Less } else if va > vb { .Greater } else { .Equal }
+        }
+        let best_i = order[0]
+        let sw_i = order[n - 1]
+        let worst_i = order[n]
+
+        let f_best = vals[best_i]
+        let f_worst = vals[worst_i]
+        let f_diff = if std.f64.is_finite(f_worst) {
+            std.f64.abs(f_worst - f_best)
+        } else {
+            std.f64.INFINITY
+        }
+        let x_diff: f64 = 0.0
+        for idx_pos in 1..m {
+            let vi_idx = order[idx_pos]
+            for j in 0..n {
+                let d = std.f64.abs(simplex[vi_idx][j] - simplex[best_i][j])
+                if d > x_diff {
+                    x_diff = d
+                }
+            }
+        }
+        if f_diff <= opts.tol && x_diff <= opts.tol {
+            iters = iter
+            converged = true
+            break
+        }
+        if iter >= opts.max_iter {
+            iters = iter
+            converged = false
+            break
+        }
+
+        // Centroid of best n vertices (excluding worst)
+        let cent: Vec<f64> = Vec.filled(n, 0.0)
+        for idx_pos in 0..n {
+            let vi_idx = order[idx_pos]
+            for j in 0..n {
+                cent[j] += simplex[vi_idx][j]
+            }
+        }
+        for j in 0..n {
+            cent[j] /= nf
+        }
+
+        // Reflection
+        let xr: Vec<f64> = Vec.with_capacity(n)
+        for j in 0..n {
+            xr.push(cent[j] + alpha * (cent[j] - simplex[worst_i][j]))
+        }
+        let fr = eval_nm(xr, f)
+
+        if vals[best_i] <= fr && fr < vals[sw_i] {
+            simplex[worst_i] = xr
+            vals[worst_i] = fr
+        } else if fr < vals[best_i] {
+            let xe: Vec<f64> = Vec.with_capacity(n)
+            for j in 0..n {
+                xe.push(cent[j] + gamma * (xr[j] - cent[j]))
+            }
+            let fe = eval_nm(xe, f)
+            if fe < fr {
+                simplex[worst_i] = xe
+                vals[worst_i] = fe
+            } else {
+                simplex[worst_i] = xr
+                vals[worst_i] = fr
+            }
+        } else {
+            let do_shrink = false
+            if fr < vals[worst_i] {
+                let xc: Vec<f64> = Vec.with_capacity(n)
+                for j in 0..n {
+                    xc.push(cent[j] + rho * (xr[j] - cent[j]))
+                }
+                let fc = eval_nm(xc, f)
+                if fc <= fr {
+                    simplex[worst_i] = xc
+                    vals[worst_i] = fc
+                } else {
+                    do_shrink = true
+                }
+            } else {
+                let xc: Vec<f64> = Vec.with_capacity(n)
+                for j in 0..n {
+                    xc.push(cent[j] + rho * (simplex[worst_i][j] - cent[j]))
+                }
+                let fc = eval_nm(xc, f)
+                if fc < vals[worst_i] {
+                    simplex[worst_i] = xc
+                    vals[worst_i] = fc
+                } else {
+                    do_shrink = true
+                }
+            }
+            if do_shrink {
+                for idx_pos in 1..m {
+                    let vi_idx = order[idx_pos]
+                    for j in 0..n {
+                        simplex[vi_idx][j] = simplex[best_i][j] + sigma * (simplex[vi_idx][j] - simplex[best_i][j])
+                    }
+                    vals[vi_idx] = eval_nm(simplex[vi_idx], f)
+                }
+            }
+        }
+        continue(iter + 1)
+    }
+
+    order.sort_by { a, b =>
+        let va = vals[a]
+        let vb = vals[b]
+        if va < vb { .Less } else if va > vb { .Greater } else { .Equal }
+    }
+    let final_best = order[0]
+    OptimResult {
+        params: simplex[final_best].clone(),
+        value: vals[final_best],
+        iterations: iters,
+        converged,
+    }
+}

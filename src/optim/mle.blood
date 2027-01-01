@@ -1,0 +1,96 @@
+namespace bstats.optim
+
+@derive(Copy, Eq, Show)
+pub enum ToleranceProfile {
+    Strict
+    Fast
+}
+
+@derive(Copy, Show)
+pub struct OptimOptions {
+    pub max_iter: u64 = 1000
+    pub tol: f64 = 1e-8
+    pub grad_tol: f64 = 1e-7
+    pub step_size: f64 = 1e-6
+}
+
+pub fn OptimOptions.for_profile(profile: ToleranceProfile) -> OptimOptions {
+    match profile {
+        .Strict => OptimOptions { max_iter: 1000, tol: 1e-12, grad_tol: 1e-10, step_size: 1e-6 }
+        .Fast => OptimOptions { max_iter: 400, tol: 1e-8, grad_tol: 1e-7, step_size: 1e-6 }
+    }
+}
+
+@derive(Show)
+pub struct OptimResult {
+    pub params: Vec<f64>
+    pub value: f64
+    pub iterations: u64
+    pub converged: bool
+}
+
+pub fn mle_maximize(x0: [f64], opts: OptimOptions, loglik: [f64] -> f64) -> OptimResult fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x0, "mle_maximize")?
+    bstats.core.check_finite(x0, "mle_maximize")?
+
+    let bfgs_try: Result<OptimResult, bstats.core.StatsError> = try {
+        bfgs(x0, opts, { p => -loglik(p) })?
+    }
+    match move bfgs_try {
+        .Ok(b_res) => {
+            if b_res.converged {
+                return OptimResult {
+                    params: b_res.params,
+                    value: -b_res.value,
+                    iterations: b_res.iterations,
+                    converged: true,
+                }
+            }
+            let nm_res = nelder_mead(b_res.params, opts, { p => -loglik(p) })?
+            if nm_res.value <= b_res.value {
+                OptimResult {
+                    params: nm_res.params,
+                    value: -nm_res.value,
+                    iterations: b_res.iterations + nm_res.iterations,
+                    converged: nm_res.converged,
+                }
+            } else {
+                OptimResult {
+                    params: b_res.params,
+                    value: -b_res.value,
+                    iterations: b_res.iterations,
+                    converged: b_res.converged,
+                }
+            }
+        }
+        .Err(_) => {
+            let nm_res = nelder_mead(x0, opts, { p => -loglik(p) })?
+            OptimResult {
+                params: nm_res.params,
+                value: -nm_res.value,
+                iterations: nm_res.iterations,
+                converged: nm_res.converged,
+            }
+        }
+    }
+}
+
+pub fn mle_se(params: [f64], loglik: [f64] -> f64) -> Vec<f64> fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(params, "mle_se")?
+    bstats.core.check_finite(params, "mle_se")?
+    let neg_h = hessian_fd(params, 1e-5, { p => -loglik(p) })
+    bstats.core.check_matrix_finite(neg_h, "mle_se")?
+    let cov = bstats.linalg.inv(neg_h)?
+    let n = params.len()
+    let se: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let v = cov.data[i * n + i]
+        if v <= 0.0 || !std.f64.is_finite(v) {
+            fail bstats.core.StatsError.NotPositiveDefinite {
+                context: "mle_se: negative or non-finite variance on diagonal",
+            }
+        }
+        se.push(std.f64.sqrt(v))
+    }
+    se
+}

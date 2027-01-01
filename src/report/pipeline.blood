@@ -1,0 +1,1013 @@
+namespace bstats.report
+
+priv struct ForecastCandidate {
+    eval: ModelEvaluation
+    mean: Vec<f64>
+    lower: Vec<Vec<f64>>
+    upper: Vec<Vec<f64>>
+}
+
+priv fn validate_config(dataset: TabularDataset, cfg: AutoEdaConfig) fails { bstats.core.StatsError } {
+    if dataset.columns.len() == 0 || dataset.n_rows == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "auto_eda" }
+    }
+    if cfg.target_col >= dataset.columns.len() {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "target_col",
+            message: "target_col index out of bounds",
+        }
+    }
+    if !std.f64.is_finite(cfg.alpha) || cfg.alpha <= 0.0 || cfg.alpha >= 1.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "alpha",
+            message: "significance level alpha must be in (0, 1)",
+        }
+    }
+    if cfg.forecast_horizon == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "forecast_horizon",
+            message: "forecast_horizon must be >= 1",
+        }
+    }
+    if cfg.confidence_levels.len() == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "auto_eda: confidence_levels" }
+    }
+    for lvl in cfg.confidence_levels {
+        if !std.f64.is_finite(lvl) || lvl <= 0.0 || lvl >= 100.0 {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "confidence_levels",
+                message: "confidence levels must be strictly in (0, 100)",
+            }
+        }
+    }
+}
+
+priv fn audit_column(
+    name: str,
+    raw: [f64],
+    cfg: AutoEdaConfig,
+) -> ColumnAudit fails { bstats.core.StatsError } {
+    let n_total = raw.len()
+    let n_missing: u64 = 0
+    let normalized: Vec<f64> = Vec.with_capacity(n_total)
+    for v in raw {
+        if !std.f64.is_finite(v) {
+            n_missing += 1
+            normalized.push(std.f64.NAN)
+        } else {
+            normalized.push(v)
+        }
+    }
+    let missing_pct = if n_total == 0 { 0.0 } else { (n_missing.to_f64() / n_total.to_f64()) * 100.0 }
+
+    let imputed = match cfg.impute {
+        .Linear => bstats.preprocess.impute_linear(normalized)?
+        .ForwardFillBackwardFill => bstats.preprocess.impute_ffill_bfill(normalized)?
+        .Drop => bstats.preprocess.drop_nan(normalized)
+    }
+    if imputed.len() == 0 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 1,
+            got: 0,
+            context: "audit_column: no finite values after imputation",
+        }
+    }
+
+    let mask: Vec<bool> = match cfg.outlier_method {
+        .None => Vec.filled(imputed.len(), false)
+        .Iqr { k } => {
+            let res: Result<Vec<bool>, bstats.core.StatsError> = try {
+                bstats.preprocess.outliers_iqr(imputed, k)?
+            }
+            match move res {
+                .Ok(m) => m
+                .Err(e) => match e {
+                    .ZeroVariance { context: _ } => Vec.filled(imputed.len(), false)
+                    _ => fail e
+                }
+            }
+        }
+        .Mad { threshold } => {
+            let res: Result<Vec<bool>, bstats.core.StatsError> = try {
+                bstats.preprocess.outliers_mad(imputed, threshold)?
+            }
+            match move res {
+                .Ok(m) => m
+                .Err(e) => match e {
+                    .ZeroVariance { context: _ } => Vec.filled(imputed.len(), false)
+                    _ => fail e
+                }
+            }
+        }
+    }
+
+    let n_outliers: u64 = 0
+    for flagged in mask {
+        if flagged {
+            n_outliers += 1
+        }
+    }
+
+    let filtered = bstats.preprocess.filter_by_mask(imputed, mask)?
+    let clean_values = if filtered.len() > 0 { filtered } else { imputed.clone() }
+
+    // Aligned values preserve original sequence length for correlation & time series continuity
+    let aligned_values = if n_outliers == 0 || n_outliers >= imputed.len() {
+        imputed.clone()
+    } else {
+        let masked_nan: Vec<f64> = Vec.with_capacity(imputed.len())
+        for i in 0..imputed.len() {
+            if mask[i] {
+                masked_nan.push(std.f64.NAN)
+            } else {
+                masked_nan.push(imputed[i])
+            }
+        }
+        bstats.preprocess.impute_linear(masked_nan)?
+    }
+
+    ColumnAudit {
+        name: name.clone(),
+        n_total,
+        n_missing,
+        missing_pct,
+        n_outliers,
+        n_clean: clean_values.len(),
+        clean_values,
+        aligned_values,
+    }
+}
+
+priv fn diagnose_column(
+    name: str,
+    values: [f64],
+    alpha: f64,
+) -> ColumnSummary fails { bstats.core.StatsError } {
+    let n = values.len()
+    let sorted = bstats.core.sort_f64(values)?
+    let min_v = sorted[0]
+    let max_v = sorted[n - 1]
+    let m = bstats.descriptive.mean(values)?
+    let s = if n >= 2 { bstats.descriptive.sd(values)? } else { 0.0 }
+    let q1 = bstats.descriptive.quantile(values, 0.25)?
+    let med = bstats.descriptive.quantile(values, 0.5)?
+    let q3 = bstats.descriptive.quantile(values, 0.75)?
+    let iqr_v = q3 - q1
+    let skew = if n >= 3 && s > 0.0 {
+        let sr: Result<f64, bstats.core.StatsError> = try { bstats.descriptive.skewness(values)? }
+        match move sr { .Ok(v) => v, .Err(_) => std.f64.NAN }
+    } else {
+        std.f64.NAN
+    }
+    let kurt = if n >= 4 && s > 0.0 {
+        let kr: Result<f64, bstats.core.StatsError> = try { bstats.descriptive.kurtosis(values)? }
+        match move kr { .Ok(v) => v, .Err(_) => std.f64.NAN }
+    } else {
+        std.f64.NAN
+    }
+
+    let sw_w = std.f64.NAN
+    let sw_p = std.f64.NAN
+    let jb_s = std.f64.NAN
+    let jb_p = std.f64.NAN
+    let is_norm = false
+    let interp = "Muestra insuficiente o varianza nula para evaluar normalidad."
+
+    if n >= 3 && s > 0.0 {
+        let sw_n = if n > 5000 { 5000 } else { n }
+        let sw_slice: Vec<f64> = Vec.with_capacity(sw_n)
+        for i in 0..sw_n {
+            sw_slice.push(values[i])
+        }
+        let sw_res: Result<bstats.tests.TestResult, bstats.core.StatsError> = try {
+            bstats.tests.shapiro_wilk(sw_slice)?
+        }
+        match move sw_res {
+            .Ok(r) => {
+                sw_w = r.statistic
+                sw_p = r.p_value
+            }
+            .Err(_) => {}
+        }
+        let jb_res: Result<bstats.tests.TestResult, bstats.core.StatsError> = try {
+            bstats.tests.jarque_bera(values)?
+        }
+        match move jb_res {
+            .Ok(r) => {
+                jb_s = r.statistic
+                jb_p = r.p_value
+            }
+            .Err(_) => {}
+        }
+        let sw_ok = std.f64.is_finite(sw_p) && sw_p >= alpha
+        let jb_ok = std.f64.is_finite(jb_p) && jb_p >= alpha
+        if std.f64.is_finite(sw_p) && std.f64.is_finite(jb_p) {
+            is_norm = sw_ok && jb_ok
+            let alpha_s = md_fmt_num(alpha, 2)
+            interp = if is_norm {
+                "No se rechaza normalidad (Shapiro-Wilk p=${md_fmt_pval(sw_p)}, Jarque-Bera p=${md_fmt_pval(jb_p)} ≥ α=${alpha_s})."
+            } else if !sw_ok && !jb_ok {
+                "Evidencia contra normalidad en ambas pruebas (SW p=${md_fmt_pval(sw_p)}, JB p=${md_fmt_pval(jb_p)} < α=${alpha_s})."
+            } else if !sw_ok {
+                "Shapiro-Wilk rechaza normalidad (p=${md_fmt_pval(sw_p)} < α=${alpha_s}); Jarque-Bera no rechaza (p=${md_fmt_pval(jb_p)})."
+            } else {
+                "Jarque-Bera rechaza normalidad (p=${md_fmt_pval(jb_p)} < α=${alpha_s}); Shapiro-Wilk no rechaza (p=${md_fmt_pval(sw_p)})."
+            }
+        }
+    }
+
+    ColumnSummary {
+        name: name.clone(),
+        n,
+        mean: m,
+        sd: s,
+        min: min_v,
+        q1,
+        median: med,
+        q3,
+        max: max_v,
+        iqr: iqr_v,
+        skewness: skew,
+        kurtosis: kurt,
+        normality: NormalityDiagnosis {
+            shapiro_w: sw_w,
+            shapiro_p: sw_p,
+            jarque_bera_stat: jb_s,
+            jarque_bera_p: jb_p,
+            is_normal: is_norm,
+            interpretation: interp,
+        },
+    }
+}
+
+priv fn cor_p_value(r: f64, n: u64) -> f64 {
+    if !std.f64.is_finite(r) || n <= 2 {
+        return std.f64.NAN
+    }
+    let ar = std.f64.abs(r)
+    if ar >= 1.0 - 1e-15 {
+        return 0.0
+    }
+    let df = (n - 2).to_f64()
+    let t = ar * std.f64.sqrt(df / (1.0 - ar * ar))
+    let pt_res: Result<f64, bstats.core.StatsError> = try {
+        bstats.distributions.pt(t, df)?
+    }
+    let p_lower = match move pt_res { .Ok(v) => v, .Err(_) => return std.f64.NAN }
+    std.f64.clamp(2.0 * (1.0 - p_lower), 0.0, 1.0)
+}
+
+priv fn corr_strength_label(r: f64) -> str {
+    let ar = std.f64.abs(r)
+    let dir = if r >= 0.0 { "positiva" } else { "negativa" }
+    if ar >= 0.8 {
+        "muy fuerte ${dir}"
+    } else if ar >= 0.6 {
+        "fuerte ${dir}"
+    } else if ar >= 0.4 {
+        "moderada ${dir}"
+    } else {
+        "débil ${dir}"
+    }
+}
+
+priv fn analyze_correlations(
+    audits: [ColumnAudit],
+    alpha: f64,
+) -> Option<CorrelationAnalysis> fails { bstats.core.StatsError } {
+    let p = audits.len()
+    if p < 2 {
+        return .None
+    }
+    let n_rows = audits[0].aligned_values.len()
+    for c in 1..p {
+        if audits[c].aligned_values.len() < n_rows {
+            n_rows = audits[c].aligned_values.len()
+        }
+    }
+    if n_rows < 3 {
+        return .None
+    }
+
+    let names: Vec<str> = Vec.with_capacity(p)
+    let mat_data: Vec<f64> = Vec.with_capacity(n_rows * p)
+    for c in 0..p {
+        names.push(audits[c].name.clone())
+    }
+    for r in 0..n_rows {
+        for c in 0..p {
+            mat_data.push(audits[c].aligned_values[r])
+        }
+    }
+    let mat = bstats.core.Matrix.from_vec(n_rows, p, move mat_data)?
+    let p_res: Result<bstats.core.Matrix, bstats.core.StatsError> = try {
+        bstats.descriptive.cor_matrix(mat, .Pearson)?
+    }
+    let s_res: Result<bstats.core.Matrix, bstats.core.StatsError> = try {
+        bstats.descriptive.cor_matrix(mat, .Spearman)?
+    }
+    let pearson = match move p_res {
+        .Ok(m) => m
+        .Err(_) => return .None
+    }
+    let spearman = match move s_res {
+        .Ok(m) => m
+        .Err(_) => return .None
+    }
+
+    let pairs: Vec<SignificantCorrelation> = Vec.new()
+    for i in 0..p {
+        for j in (i + 1)..p {
+            let pr = pearson.get(i, j)
+            let pp = cor_p_value(pr, n_rows)
+            let sr = spearman.get(i, j)
+            let sp = cor_p_value(sr, n_rows)
+            let sig_p = std.f64.is_finite(pp) && pp < alpha
+            let sig_s = std.f64.is_finite(sp) && sp < alpha
+            if sig_p || sig_s {
+                pairs.push(SignificantCorrelation {
+                    col_a: names[i].clone(),
+                    col_b: names[j].clone(),
+                    pearson_r: pr,
+                    pearson_p: pp,
+                    spearman_rho: sr,
+                    spearman_p: sp,
+                    strength: corr_strength_label(pr),
+                })
+            }
+        }
+    }
+
+    pairs.sort_by { a, b =>
+        let aa = std.f64.abs(a.pearson_r)
+        let bb = std.f64.abs(b.pearson_r)
+        if aa > bb { .Less } else if aa < bb { .Greater } else { .Equal }
+    }
+
+    .Some(CorrelationAnalysis {
+        columns: names,
+        pearson,
+        spearman,
+        significant_pairs: pairs,
+    })
+}
+
+priv fn detect_seasonal_period(series: [f64], configured: Option<u64>) -> Option<u64> {
+    let n = series.len()
+    match configured {
+        .Some(m) => {
+            if m >= 2 && n >= 2 * m {
+                .Some(m)
+            } else {
+                .None
+            }
+        }
+        .None => {
+            if n < 16 {
+                return .None
+            }
+            let max_lag = n / 2
+            if max_lag > 24 {
+                max_lag = 24
+            }
+            if max_lag < 4 {
+                return .None
+            }
+            let acf_res: Result<Vec<f64>, bstats.core.StatsError> = try {
+                bstats.timeseries.acf(series, max_lag)?
+            }
+            let ac = match move acf_res {
+                .Ok(v) => v
+                .Err(_) => return .None
+            }
+            let threshold = 1.96 / std.f64.sqrt(n.to_f64())
+            let best_lag: u64 = 0
+            let best_val: f64 = threshold
+            for lag in 2..max_lag {
+                if lag + 1 < ac.len() {
+                    let v = ac[lag]
+                    if v > best_val && v >= ac[lag - 1] && v >= ac[lag + 1] {
+                        best_val = v
+                        best_lag = lag
+                    }
+                }
+            }
+            if best_lag >= 2 && n >= 2 * best_lag {
+                .Some(best_lag)
+            } else {
+                .None
+            }
+        }
+    }
+}
+
+priv fn diagnose_timeseries(
+    target_name: str,
+    series: [f64],
+    cfg: AutoEdaConfig,
+) -> TimeSeriesDiagnosis {
+    let period = detect_seasonal_period(series, cfg.seasonal_period)
+    let decomp: Option<bstats.timeseries.DecomposeResult> = match period {
+        .None => .None
+        .Some(m) => {
+            let stl_try: Result<bstats.timeseries.DecomposeResult, bstats.core.StatsError> = try {
+                bstats.timeseries.stl(series, m, 7, .None, true)?
+            }
+            match move stl_try {
+                .Ok(d) => .Some(d)
+                .Err(_) => {
+                    let cl_try: Result<bstats.timeseries.DecomposeResult, bstats.core.StatsError> = try {
+                        bstats.timeseries.decompose_classical(series, m, .Additive)?
+                    }
+                    match move cl_try {
+                        .Ok(d2) => .Some(d2)
+                        .Err(_) => .None
+                    }
+                }
+            }
+        }
+    }
+
+    let deseasonalized: Vec<f64> = match decomp {
+        .None => series.to_vec()
+        .Some(d) => {
+            let out: Vec<f64> = Vec.with_capacity(d.observed.len())
+            for i in 0..d.observed.len() {
+                let val = match d.kind {
+                    .Additive => d.observed[i] - d.seasonal[i]
+                    .Multiplicative => if std.f64.abs(d.seasonal[i]) > 1e-12 {
+                        d.observed[i] / d.seasonal[i]
+                    } else {
+                        d.observed[i]
+                    }
+                }
+                out.push(val)
+            }
+            out
+        }
+    }
+
+    let adf_res: Result<bstats.tests.TestResult, bstats.core.StatsError> = try {
+        bstats.timeseries.adf_test(series, .None)?
+    }
+    let adf = match move adf_res {
+        .Ok(r) => r
+        .Err(_) => bstats.tests.TestResult {
+            statistic: std.f64.NAN,
+            p_value: std.f64.NAN,
+            df1: .None,
+            df2: .None,
+            estimate: .None,
+            ci_lower: .None,
+            ci_upper: .None,
+            method: "Augmented Dickey-Fuller Test (unavailable)",
+        }
+    }
+    let kpss_res: Result<bstats.tests.TestResult, bstats.core.StatsError> = try {
+        bstats.timeseries.kpss_test(series, .Level, true)?
+    }
+    let kpss = match move kpss_res {
+        .Ok(r) => r
+        .Err(_) => bstats.tests.TestResult {
+            statistic: std.f64.NAN,
+            p_value: std.f64.NAN,
+            df1: .None,
+            df2: .None,
+            estimate: .None,
+            ci_lower: .None,
+            ci_upper: .None,
+            method: "KPSS Test (unavailable)",
+        }
+    }
+
+    let summary = if !std.f64.is_finite(adf.p_value) || !std.f64.is_finite(kpss.p_value) {
+        "No se pudieron ejecutar ambas pruebas de estacionariedad (longitud insuficiente o serie degenerada)."
+    } else {
+        let adf_stat = adf.p_value < cfg.alpha
+        let kpss_stat = kpss.p_value >= cfg.alpha
+        if adf_stat && kpss_stat {
+            "Evidencia consistente de serie estacionaria (ADF rechaza raíz unitaria y KPSS no rechaza estacionariedad)."
+        } else if !adf_stat && !kpss_stat {
+            "Evidencia consistente de serie no estacionaria (requiere diferenciación o desestacionalización)."
+        } else if adf_stat && !kpss_stat {
+            "Resultado mixto: ADF sugiere estacionariedad alrededor de tendencia/nivel, pero KPSS rechaza estacionariedad de nivel."
+        } else {
+            "Resultado mixto/inconcluso: baja potencia muestral (ADF no rechaza raíz unitaria, KPSS no rechaza estacionariedad)."
+        }
+    }
+
+    TimeSeriesDiagnosis {
+        target_name: target_name.clone(),
+        period,
+        decomposition: decomp,
+        deseasonalized,
+        adf,
+        kpss,
+        stationarity_summary: summary,
+    }
+}
+
+priv fn compute_aicc(aic_val: f64, n: u64, k: u64) -> f64 {
+    if !std.f64.is_finite(aic_val) {
+        return std.f64.NAN
+    }
+    if n > k + 1 {
+        aic_val + (2.0 * k.to_f64() * (k + 1).to_f64()) / (n - k - 1).to_f64()
+    } else {
+        std.f64.INFINITY
+    }
+}
+
+priv fn smoothing_to_candidate(
+    model_name: str,
+    series: [f64],
+    sf: bstats.timeseries.SmoothingForecast,
+    k_params: u64,
+    levels: [f64],
+) -> Option<ForecastCandidate> {
+    let n = series.len()
+    let rmse_res: Result<f64, bstats.core.StatsError> = try {
+        bstats.metrics.rmse(series, sf.fitted)?
+    }
+    let rmse_v = match move rmse_res { .Ok(v) => v, .Err(_) => return .None }
+    let mae_res: Result<f64, bstats.core.StatsError> = try {
+        bstats.metrics.mae(series, sf.fitted)?
+    }
+    let mae_v = match move mae_res { .Ok(v) => v, .Err(_) => return .None }
+    if !std.f64.is_finite(rmse_v) || !std.f64.is_finite(mae_v) {
+        return .None
+    }
+    let aicc_v = compute_aicc(sf.aic, n, k_params)
+    let h = sf.mean.len()
+    let lower: Vec<Vec<f64>> = Vec.with_capacity(levels.len())
+    let upper: Vec<Vec<f64>> = Vec.with_capacity(levels.len())
+    for lvl in levels {
+        if std.f64.abs(lvl - 80.0) < 1e-9 && sf.lower_80.len() == h {
+            lower.push(sf.lower_80.clone())
+            upper.push(sf.upper_80.clone())
+        } else if std.f64.abs(lvl - 95.0) < 1e-9 && sf.lower_95.len() == h {
+            lower.push(sf.lower_95.clone())
+            upper.push(sf.upper_95.clone())
+        } else {
+            let z_res: Result<f64, bstats.core.StatsError> = try {
+                bstats.distributions.qnorm(0.5 + 0.5 * lvl / 100.0, 0.0, 1.0)?
+            }
+            let z = match move z_res { .Ok(v) => v, .Err(_) => 1.959963984540054 }
+            let lo: Vec<f64> = Vec.with_capacity(h)
+            let hi: Vec<f64> = Vec.with_capacity(h)
+            for s in 0..h {
+                let hw = z * sf.sigma * std.f64.sqrt((s + 1).to_f64())
+                lo.push(sf.mean[s] - hw)
+                hi.push(sf.mean[s] + hw)
+            }
+            lower.push(lo)
+            upper.push(hi)
+        }
+    }
+    .Some(ForecastCandidate {
+        eval: ModelEvaluation {
+            model_name: model_name.clone(),
+            aicc: aicc_v,
+            aic: sf.aic,
+            rmse: rmse_v,
+            mae: mae_v,
+            converged: true,
+        },
+        mean: sf.mean.clone(),
+        lower,
+        upper,
+    })
+}
+
+priv fn arima_to_candidate(
+    model_name: str,
+    series: [f64],
+    model: bstats.timeseries.ArimaModel,
+    h: u64,
+    levels: [f64],
+) -> Option<ForecastCandidate> {
+    let fc_res: Result<bstats.timeseries.ArimaForecast, bstats.core.StatsError> = try {
+        bstats.timeseries.arima_forecast(model, h, levels)?
+    }
+    let fc = match move fc_res {
+        .Ok(f) => f
+        .Err(_) => return .None
+    }
+    let act: Vec<f64> = Vec.new()
+    let pred: Vec<f64> = Vec.new()
+    let n = series.len()
+    for i in 0..n {
+        if i < model.fitted.len() && std.f64.is_finite(model.fitted[i]) {
+            act.push(series[i])
+            pred.push(model.fitted[i])
+        }
+    }
+    if act.len() == 0 {
+        return .None
+    }
+    let rmse_res: Result<f64, bstats.core.StatsError> = try {
+        bstats.metrics.rmse(act, pred)?
+    }
+    let rmse_v = match move rmse_res { .Ok(v) => v, .Err(_) => return .None }
+    let mae_res: Result<f64, bstats.core.StatsError> = try {
+        bstats.metrics.mae(act, pred)?
+    }
+    let mae_v = match move mae_res { .Ok(v) => v, .Err(_) => return .None }
+    if !std.f64.is_finite(rmse_v) || !std.f64.is_finite(mae_v) {
+        return .None
+    }
+    .Some(ForecastCandidate {
+        eval: ModelEvaluation {
+            model_name: model_name.clone(),
+            aicc: model.aicc,
+            aic: model.aic,
+            rmse: rmse_v,
+            mae: mae_v,
+            converged: true,
+        },
+        mean: fc.mean,
+        lower: fc.lower,
+        upper: fc.upper,
+    })
+}
+
+priv fn select_best_forecast(
+    series: [f64],
+    period: Option<u64>,
+    cfg: AutoEdaConfig,
+) -> AutoForecastResult fails { bstats.core.StatsError } {
+    let n = series.len()
+    let h = cfg.forecast_horizon
+    let lvls = cfg.confidence_levels
+    let candidates: Vec<ForecastCandidate> = Vec.new()
+
+    // 1. SES
+    let ses_try: Result<bstats.timeseries.SmoothingForecast, bstats.core.StatsError> = try {
+        bstats.timeseries.ses(series, h, .None)?
+    }
+    if ses_try is .Ok(sf) {
+        if smoothing_to_candidate("SES", series, sf, 3, lvls) is .Some(c) {
+            candidates.push(c)
+        }
+    }
+
+    // 2. Holt
+    let holt_try: Result<bstats.timeseries.SmoothingForecast, bstats.core.StatsError> = try {
+        bstats.timeseries.holt(series, h, false, .None, .None)?
+    }
+    if holt_try is .Ok(sf) {
+        if smoothing_to_candidate("Holt", series, sf, 5, lvls) is .Some(c) {
+            candidates.push(c)
+        }
+    }
+
+    // 3. Holt (Damped)
+    let holtd_try: Result<bstats.timeseries.SmoothingForecast, bstats.core.StatsError> = try {
+        bstats.timeseries.holt(series, h, true, .None, .None)?
+    }
+    if holtd_try is .Ok(sf) {
+        if smoothing_to_candidate("Holt (Damped)", series, sf, 6, lvls) is .Some(c) {
+            candidates.push(c)
+        }
+    }
+
+    // 4. Holt-Winters (Additive)
+    if period is .Some(m) {
+        if m >= 2 && n >= 2 * m {
+            let hw_try: Result<bstats.timeseries.SmoothingForecast, bstats.core.StatsError> = try {
+                bstats.timeseries.holt_winters(series, m, h, .Additive)?
+            }
+            if hw_try is .Ok(sf) {
+                if smoothing_to_candidate("Holt-Winters (Additive)", series, sf, m + 4, lvls) is .Some(c) {
+                    candidates.push(c)
+                }
+            }
+        }
+    }
+
+    // 5. ARIMA candidates
+    if n >= 12 {
+        let arima_specs: Vec<(str, bstats.timeseries.ArimaOrder, bool)> = [
+            ("ARIMA(1,0,0)", bstats.timeseries.ArimaOrder { p: 1, d: 0, q: 0 }, true),
+            ("ARIMA(0,1,1)", bstats.timeseries.ArimaOrder { p: 0, d: 1, q: 1 }, false),
+            ("ARIMA(1,1,0)", bstats.timeseries.ArimaOrder { p: 1, d: 1, q: 0 }, false),
+            ("ARIMA(1,1,1)", bstats.timeseries.ArimaOrder { p: 1, d: 1, q: 1 }, false),
+        ]
+        for spec in arima_specs {
+            let (nm, ord, inc_mean) = spec
+            let am_try: Result<bstats.timeseries.ArimaModel, bstats.core.StatsError> = try {
+                bstats.timeseries.arima_fit_no_se_with_profile(series, ord, inc_mean, cfg.tol_profile)?
+            }
+            if am_try is .Ok(am) {
+                if arima_to_candidate(nm, series, am, h, lvls) is .Some(c) {
+                    candidates.push(c)
+                }
+            }
+        }
+    }
+
+    // 6. SARIMA candidates
+    if period is .Some(m) {
+        if m >= 2 && n >= 2 * m + 4 {
+            let s1_name = "SARIMA(1,1,0)(1,0,0)[${std.text.show(m)}]"
+            let s1_try: Result<bstats.timeseries.ArimaModel, bstats.core.StatsError> = try {
+                bstats.timeseries.sarima_fit_no_se_with_profile(
+                    series,
+                    bstats.timeseries.ArimaOrder { p: 1, d: 1, q: 0 },
+                    bstats.timeseries.SeasonalOrder { p: 1, d: 0, q: 0, period: m },
+                    false,
+                    cfg.tol_profile,
+                )?
+            }
+            if s1_try is .Ok(am) {
+                if arima_to_candidate(s1_name, series, am, h, lvls) is .Some(c) {
+                    candidates.push(c)
+                }
+            }
+
+            let s2_name = "SARIMA(0,1,1)(0,1,1)[${std.text.show(m)}]"
+            let s2_try: Result<bstats.timeseries.ArimaModel, bstats.core.StatsError> = try {
+                bstats.timeseries.sarima_fit_no_se_with_profile(
+                    series,
+                    bstats.timeseries.ArimaOrder { p: 0, d: 1, q: 1 },
+                    bstats.timeseries.SeasonalOrder { p: 0, d: 1, q: 1, period: m },
+                    false,
+                    cfg.tol_profile,
+                )?
+            }
+            if s2_try is .Ok(am) {
+                if arima_to_candidate(s2_name, series, am, h, lvls) is .Some(c) {
+                    candidates.push(c)
+                }
+            }
+        }
+    }
+
+    if candidates.len() == 0 {
+        fail bstats.core.StatsError.ConvergenceFailed {
+            method: "select_best_forecast",
+            iterations: 0,
+        }
+    }
+
+    // Rank by criterion (preferring finite values)
+    let best_idx: u64 = 0
+    let best_score = match cfg.criterion {
+        .Aicc => candidates[0].eval.aicc
+        .Rmse => candidates[0].eval.rmse
+    }
+    let best_finite = std.f64.is_finite(best_score)
+
+    for i in 1..candidates.len() {
+        let score = match cfg.criterion {
+            .Aicc => candidates[i].eval.aicc
+            .Rmse => candidates[i].eval.rmse
+        }
+        let is_fin = std.f64.is_finite(score)
+        if is_fin && (!best_finite || score < best_score) {
+            best_idx = i
+            best_score = score
+            best_finite = true
+        }
+    }
+
+    let evals: Vec<ModelEvaluation> = Vec.with_capacity(candidates.len())
+    for c in candidates {
+        evals.push(c.eval.clone())
+    }
+    let winner = candidates[best_idx].clone()
+    let crit_name = match cfg.criterion {
+        .Aicc => "AICc"
+        .Rmse => "RMSE"
+    }
+
+    AutoForecastResult {
+        selected_model: winner.eval.model_name,
+        criterion_name: crit_name,
+        candidates: evals,
+        horizon: h,
+        levels: lvls.clone(),
+        mean: winner.mean,
+        lower: winner.lower,
+        upper: winner.upper,
+    }
+}
+
+priv fn build_executive_summary(
+    dataset_name: str,
+    n_rows: u64,
+    n_cols: u64,
+    target_audit: ColumnAudit,
+    target_summary: ColumnSummary,
+    correlations: Option<CorrelationAnalysis>,
+    ts: TimeSeriesDiagnosis,
+    fc: AutoForecastResult,
+) -> str {
+    let sb = std.text.Builder.new()
+    sb.push_str("Se analizó el conjunto de datos **`")
+    sb.push_str(dataset_name)
+    sb.push_str("`** (")
+    sb.push_u64(n_rows)
+    sb.push_str(" registros, ")
+    sb.push_u64(n_cols)
+    sb.push_str(" columnas numéricas). Para la variable objetivo **`")
+    sb.push_str(target_audit.name)
+    sb.push_str("`**, se detectaron ")
+    sb.push_u64(target_audit.n_missing)
+    sb.push_str(" valores faltantes (")
+    sb.push_str(md_fmt_num(target_audit.missing_pct, 2))
+    sb.push_str("%) y ")
+    sb.push_u64(target_audit.n_outliers)
+    sb.push_str(" valores atípicos. ")
+    sb.push_str("Tras la limpieza, la media es ")
+    sb.push_str(md_fmt_num(target_summary.mean, 4))
+    sb.push_str(" (DE = ")
+    sb.push_str(md_fmt_num(target_summary.sd, 4))
+    sb.push_str(", mediana = ")
+    sb.push_str(md_fmt_num(target_summary.median, 4))
+    sb.push_str(") y ")
+    sb.push_str(target_summary.normality.interpretation)
+    match correlations {
+        .Some(corr) => {
+            sb.push_str(" Se identificaron ")
+            sb.push_u64(corr.significant_pairs.len())
+            sb.push_str(" relaciones estadísticamente significativas.")
+        }
+        .None => {}
+    }
+    sb.push_str(" En series temporales: ")
+    sb.push_str(ts.stationarity_summary)
+    sb.push_str(" Para pronóstico a ")
+    sb.push_u64(fc.horizon)
+    sb.push_str(" pasos, el mejor modelo según ")
+    sb.push_str(fc.criterion_name)
+    sb.push_str(" fue **`")
+    sb.push_str(fc.selected_model)
+    sb.push_str("`** entre ")
+    sb.push_u64(fc.candidates.len())
+    sb.push_str(" candidatos evaluados.")
+    sb.finish()
+}
+
+pub fn auto_eda(
+    dataset: TabularDataset,
+    cfg: AutoEdaConfig,
+) -> AutoEdaReport fails { bstats.core.StatsError } {
+    validate_config(dataset, cfg)?
+    let n_cols = dataset.columns.len()
+
+    // 1. Auditoría y limpieza
+    let audits: Vec<ColumnAudit> = Vec.with_capacity(n_cols)
+    for c in 0..n_cols {
+        audits.push(audit_column(dataset.columns[c], dataset.data[c], cfg)?)
+    }
+
+    // 2. Diagnóstico distribucional
+    let summaries: Vec<ColumnSummary> = Vec.with_capacity(n_cols)
+    for c in 0..n_cols {
+        summaries.push(diagnose_column(audits[c].name, audits[c].clean_values, cfg.alpha)?)
+    }
+
+    // 3. Análisis de relaciones
+    let correlations = analyze_correlations(audits, cfg.alpha)?
+
+    // 4. Desestacionalización y series temporales
+    let target_audit = audits[cfg.target_col].clone()
+    let target_summary = summaries[cfg.target_col].clone()
+    let ts_diag = diagnose_timeseries(target_audit.name, target_audit.aligned_values, cfg)
+
+    // 5. Auto-Selección de Pronóstico
+    let forecast = select_best_forecast(target_audit.aligned_values, ts_diag.period, cfg)?
+
+    // 6. Gráficos SVG puros
+    let hist_bins: u64 = std.f64.clamp(std.f64.ceil(std.f64.sqrt(target_audit.clean_values.len().to_f64())), 5.0, 24.0).to_u64()
+    let histogram_svg = bstats.viz.svg_histogram_kde(
+        target_audit.clean_values,
+        hist_bins,
+        bstats.viz.PlotConfig {
+            width: 760.0,
+            height: 460.0,
+            title: "Histograma y KDE — ${target_audit.name}",
+            x_label: target_audit.name.clone(),
+            y_label: "Densidad",
+            show_grid: true,
+            show_legend: true,
+        },
+    )?
+
+    let qq_svg = bstats.viz.svg_qq_plot(
+        target_audit.clean_values,
+        bstats.viz.PlotConfig {
+            width: 720.0,
+            height: 460.0,
+            title: "Q-Q Plot Normal — ${target_audit.name}",
+            x_label: "Cuantiles Teóricos",
+            y_label: "Cuantiles Muestrales",
+            show_grid: true,
+            show_legend: true,
+        },
+    )?
+
+    let correlation_svg: Option<str> = match correlations {
+        .None => .None
+        .Some(corr) => {
+            let svg = bstats.viz.svg_correlation_heatmap(
+                corr.pearson,
+                corr.columns,
+                bstats.viz.PlotConfig {
+                    width: 680.0,
+                    height: 540.0,
+                    title: "Matriz de Correlación (Pearson)",
+                    x_label: "",
+                    y_label: "",
+                    show_grid: false,
+                    show_legend: true,
+                },
+            )?
+            .Some(svg)
+        }
+    }
+
+    let decomposition_svg: Option<str> = match ts_diag.decomposition {
+        .None => .None
+        .Some(d) => {
+            let svg = bstats.viz.svg_decomposition(
+                d,
+                bstats.viz.PlotConfig {
+                    width: 820.0,
+                    height: 620.0,
+                    title: "Descomposición Estacional — ${target_audit.name}",
+                    x_label: "Tiempo",
+                    y_label: "Valor",
+                    show_grid: true,
+                    show_legend: false,
+                },
+            )?
+            .Some(svg)
+        }
+    }
+
+    let band_labels: Vec<str> = Vec.with_capacity(forecast.levels.len())
+    for lvl in forecast.levels {
+        band_labels.push("${md_fmt_num(lvl, 0)}% IC")
+    }
+    let forecast_svg = bstats.viz.svg_forecast(
+        target_audit.aligned_values,
+        forecast.mean,
+        forecast.lower,
+        forecast.upper,
+        band_labels,
+        bstats.viz.PlotConfig {
+            width: 820.0,
+            height: 480.0,
+            title: "Pronóstico ${forecast.selected_model} — ${target_audit.name}",
+            x_label: "Tiempo",
+            y_label: target_audit.name.clone(),
+            show_grid: true,
+            show_legend: true,
+        },
+    )?
+
+    let executive_summary = build_executive_summary(
+        dataset.name,
+        dataset.n_rows,
+        n_cols,
+        target_audit,
+        target_summary,
+        correlations,
+        ts_diag,
+        forecast,
+    )
+
+    let report = AutoEdaReport {
+        dataset_name: dataset.name.clone(),
+        n_rows_raw: dataset.n_rows,
+        n_cols,
+        audits,
+        summaries,
+        correlations,
+        timeseries: ts_diag,
+        forecast,
+        executive_summary,
+        artifacts: ReportArtifacts {
+            histogram_svg,
+            qq_svg,
+            correlation_svg,
+            decomposition_svg,
+            forecast_svg,
+            markdown: "",
+        },
+    }
+    let md = render_markdown(report, "charts")
+    report.artifacts.markdown = md
+    report
+}
+
+pub fn auto_eda_series(
+    name: str,
+    values: [f64],
+    cfg: AutoEdaConfig,
+) -> AutoEdaReport fails { bstats.core.StatsError } {
+    let ds = TabularDataset.from_series(name, name, values)?
+    auto_eda(ds, cfg)?
+}

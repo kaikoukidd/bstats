@@ -1,0 +1,344 @@
+namespace bstats.report
+
+priv fn is_missing_token(s: str) -> bool {
+    let t = s.trim()
+    t.is_empty()
+        || t == "na"
+        || t == "NA"
+        || t == "NaN"
+        || t == "nan"
+        || t == "null"
+        || t == "NULL"
+        || t == "none"
+        || t == "None"
+        || t == "N/A"
+        || t == "n/a"
+}
+
+priv fn parse_numeric_or_missing(s: str) -> Option<f64> {
+    let t = s.trim()
+    if is_missing_token(t) {
+        return .Some(std.f64.NAN)
+    }
+    let parsed: Result<f64, std.Malformed> = try { std.num.parse_f64(t)? }
+    match move parsed {
+        .Ok(v) => .Some(v)
+        .Err(_) => .None
+    }
+}
+
+priv fn bytes_to_str_opt(bs: [u8]) -> Option<str> {
+    let res: Result<str, std.Malformed> = try { std.bytes.to_str(bs)? }
+    match move res {
+        .Ok(s) => .Some(s)
+        .Err(_) => .None
+    }
+}
+
+priv fn default_col_name(idx: u64) -> str {
+    let sb = std.text.Builder.new()
+    sb.push_str("col_")
+    sb.push_u64(idx)
+    sb.finish()
+}
+
+priv fn validate_table_name(table_name: str) fails { ReportError } {
+    let bs = std.bytes.of_str(table_name)
+    if bs.len() == 0 {
+        fail ReportError.DataFormat {
+            source: "sqlite",
+            message: "table name must not be empty",
+        }
+    }
+    for b in bs {
+        let is_alpha = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+        let is_digit = b >= '0' && b <= '9'
+        if !is_alpha && !is_digit && b != '_' {
+            fail ReportError.DataFormat {
+                source: "sqlite",
+                message: "table name may only contain ASCII letters, digits, and underscores",
+            }
+        }
+    }
+}
+
+priv fn select_numeric_columns(
+    source_name: str,
+    dataset_name: str,
+    raw_names: Vec<str>,
+    raw_cols: Vec<Vec<f64>>,
+    is_numeric: Vec<bool>,
+    has_value: Vec<bool>,
+    n_rows: u64,
+) -> TabularDataset fails { ReportError } {
+    if n_rows == 0 {
+        fail ReportError.DataFormat {
+            source: source_name.clone(),
+            message: "dataset contains zero data rows",
+        }
+    }
+    let out_names: Vec<str> = Vec.new()
+    let out_data: Vec<Vec<f64>> = Vec.new()
+    let n_cols = raw_names.len()
+    for c in 0..n_cols {
+        if is_numeric[c] && has_value[c] {
+            out_names.push(raw_names[c].clone())
+            out_data.push(raw_cols[c].clone())
+        }
+    }
+    if out_names.len() == 0 {
+        fail ReportError.DataFormat {
+            source: source_name.clone(),
+            message: "no numeric columns found in dataset",
+        }
+    }
+    TabularDataset {
+        name: dataset_name.clone(),
+        columns: out_names,
+        data: out_data,
+        n_rows,
+    }
+}
+
+pub fn parse_csv(
+    name: str,
+    content: str,
+    opts: CsvLoadOptions,
+) -> TabularDataset fails { ReportError } {
+    let data_bytes = std.bytes.of_str(content)
+    if data_bytes.len() == 0 {
+        fail ReportError.DataFormat {
+            source: "csv",
+            message: "CSV content is empty",
+        }
+    }
+
+    let csv_opts = csv.Options {
+        delimiter: opts.delimiter,
+        quote: '"',
+        strict_quotes: false,
+        max_field_bytes: 16_777_216,
+        max_fields_per_row: 65_536,
+        track_lines: true,
+    }
+    let cur = csv.Cursor.new(0, 1)
+    let rec = csv.OwnedRecord.new()
+
+    let col_names: Vec<str> = Vec.new()
+    let col_data: Vec<Vec<f64>> = Vec.new()
+    let is_numeric: Vec<bool> = Vec.new()
+    let has_value: Vec<bool> = Vec.new()
+    let n_cols: u64 = 0
+    let n_rows: u64 = 0
+    let header_pending = opts.header is .FirstRow
+
+    loop {
+        let step_res: Result<Option<csv.Row>, csv.Error> = try {
+            cur.next_record(data_bytes, csv_opts, mut rec)?
+        }
+        let maybe_row = match move step_res {
+            .Ok(r) => r
+            .Err(err) => fail ReportError.DataFormat {
+                source: "csv",
+                message: std.text.show(err),
+            }
+        }
+        let row_opt = maybe_row
+        match row_opt {
+            .None => break
+            .Some(_) => {
+                let nf = rec.len()
+                if nf == 0 {
+                    continue
+                }
+                if header_pending {
+                    n_cols = nf
+                    for c in 0..n_cols {
+                        let nm = match bytes_to_str_opt(rec.field(c)) {
+                            .Some(s) => {
+                                let t = s.trim()
+                                if t.is_empty() { default_col_name(c) } else { t.clone() }
+                            }
+                            .None => default_col_name(c)
+                        }
+                        col_names.push(nm)
+                        col_data.push(Vec.new())
+                        is_numeric.push(true)
+                        has_value.push(false)
+                    }
+                    header_pending = false
+                } else {
+                    if n_cols == 0 {
+                        n_cols = nf
+                        for c in 0..n_cols {
+                            col_names.push(default_col_name(c))
+                            col_data.push(Vec.new())
+                            is_numeric.push(true)
+                            has_value.push(false)
+                        }
+                    }
+                    if nf != n_cols {
+                        fail ReportError.DataFormat {
+                            source: "csv",
+                            message: "inconsistent column count in CSV row",
+                        }
+                    }
+                    for c in 0..n_cols {
+                        if !is_numeric[c] {
+                            col_data[c].push(std.f64.NAN)
+                            continue
+                        }
+                        match bytes_to_str_opt(rec.field(c)) {
+                            .None => {
+                                is_numeric[c] = false
+                                col_data[c].push(std.f64.NAN)
+                            }
+                            .Some(s) => {
+                                match parse_numeric_or_missing(s) {
+                                    .Some(v) => {
+                                        if std.f64.is_finite(v) {
+                                            has_value[c] = true
+                                        }
+                                        col_data[c].push(v)
+                                    }
+                                    .None => {
+                                        is_numeric[c] = false
+                                        col_data[c].push(std.f64.NAN)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    n_rows += 1
+                }
+            }
+        }
+    }
+
+    select_numeric_columns("csv", name, col_names, col_data, is_numeric, has_value, n_rows)?
+}
+
+pub fn load_csv_file(
+    path: str,
+    name: str,
+    opts: CsvLoadOptions,
+) -> TabularDataset needs { std.sys.Fs } fails { ReportError } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, path: ep } => fail ReportError.Io(std.sys.IoError { kind, path: ep })
+        std.Malformed => fail ReportError.DataFormat {
+            source: "csv",
+            message: "invalid UTF-8 in CSV file",
+        }
+    }
+    parse_csv(name, text, opts)?
+}
+
+pub fn load_sqlite_from_db(
+    mut db: bsqlite.Database,
+    query: str,
+    dataset_name: str,
+) -> TabularDataset needs { std.sys.Fs } fails { ReportError } {
+    let rs = db.query(query) catch {
+        err => fail ReportError.DataFormat {
+            source: "sqlite",
+            message: bsqlite.error_text(err),
+        }
+    }
+    let n_cols = rs.columns.len()
+    if n_cols == 0 {
+        fail ReportError.DataFormat {
+            source: "sqlite",
+            message: "SQL query returned zero columns",
+        }
+    }
+    let col_names: Vec<str> = Vec.with_capacity(n_cols)
+    let col_data: Vec<Vec<f64>> = Vec.with_capacity(n_cols)
+    let is_numeric: Vec<bool> = Vec.filled(n_cols, true)
+    let has_value: Vec<bool> = Vec.filled(n_cols, false)
+    for c in 0..n_cols {
+        col_names.push(rs.columns[c].name.clone())
+        col_data.push(Vec.with_capacity(rs.rows.len()))
+    }
+
+    let n_rows = rs.rows.len()
+    for r in 0..n_rows {
+        for c in 0..n_cols {
+            if !is_numeric[c] {
+                col_data[c].push(std.f64.NAN)
+                continue
+            }
+            if c >= rs.rows[r].vals.len() {
+                col_data[c].push(std.f64.NAN)
+                continue
+            }
+            match rs.rows[r].vals[c] {
+                .Null => col_data[c].push(std.f64.NAN)
+                .Int(iv) => {
+                    has_value[c] = true
+                    col_data[c].push(iv.to_f64())
+                }
+                .Real(rv) => {
+                    if std.f64.is_finite(rv) {
+                        has_value[c] = true
+                    }
+                    col_data[c].push(rv)
+                }
+                .Text(bs) => {
+                    match bytes_to_str_opt(bs) {
+                        .None => {
+                            is_numeric[c] = false
+                            col_data[c].push(std.f64.NAN)
+                        }
+                        .Some(s) => {
+                            match parse_numeric_or_missing(s) {
+                                .Some(v) => {
+                                    if std.f64.is_finite(v) {
+                                        has_value[c] = true
+                                    }
+                                    col_data[c].push(v)
+                                }
+                                .None => {
+                                    is_numeric[c] = false
+                                    col_data[c].push(std.f64.NAN)
+                                }
+                            }
+                        }
+                    }
+                }
+                .Blob(_) => {
+                    is_numeric[c] = false
+                    col_data[c].push(std.f64.NAN)
+                }
+            }
+        }
+    }
+
+    select_numeric_columns("sqlite", dataset_name, col_names, col_data, is_numeric, has_value, n_rows)?
+}
+
+pub fn load_sqlite_query(
+    db_path: str,
+    query: str,
+    dataset_name: str,
+) -> TabularDataset needs { std.sys.Fs } fails { ReportError } {
+    let db = bsqlite.Database.open(db_path) catch {
+        err => fail ReportError.DataFormat {
+            source: "sqlite",
+            message: bsqlite.error_text(err),
+        }
+    }
+    let res: Result<TabularDataset, ReportError> = try {
+        load_sqlite_from_db(mut db, query, dataset_name)?
+    }
+    db.close()
+    res?
+}
+
+pub fn load_sqlite_table(
+    db_path: str,
+    table_name: str,
+) -> TabularDataset needs { std.sys.Fs } fails { ReportError } {
+    validate_table_name(table_name)?
+    let query = "SELECT * FROM \"${table_name}\""
+    load_sqlite_query(db_path, query, table_name)?
+}

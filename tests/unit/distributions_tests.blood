@@ -1,0 +1,413 @@
+namespace bstats.distributions_tests
+
+// Tolerance policy for distributions tests (validated against R 4.4.1 stats & scipy.special):
+// - Special functions & PDF/CDF/quantile exact values: abs_tol = 1e-10, rel_tol = 1e-8 (extreme tail pnorm_upper / qnorm(1e-10): rel_tol = 1e-8)
+// - Quantile-CDF roundtrip identities: abs_tol = 1e-9, rel_tol = 1e-8
+// - Random sampler r* (N = 4000): deterministic equality on identical seed, sample mean/variance within generous 5-sigma statistical bounds
+
+priv fn assert_close(actual: f64, expected: f64, abs_tol: f64, rel_tol: f64) {
+    assert bstats.core.approx_eq(actual, expected, abs_tol, rel_tol)
+}
+
+priv fn unwrap_f64(move res: Result<f64, bstats.core.StatsError>) -> f64 {
+    match move res {
+        .Ok(v) => v
+        .Err(_) => {
+            assert false
+            0.0
+        }
+    }
+}
+
+priv fn unwrap_u64(move res: Result<u64, bstats.core.StatsError>) -> u64 {
+    match move res {
+        .Ok(v) => v
+        .Err(_) => {
+            assert false
+            0
+        }
+    }
+}
+
+priv fn sample_mean_var(xs: [f64]) -> (f64, f64) {
+    let n = xs.len().to_f64()
+    let s: f64 = 0.0
+    for x in xs {
+        s += x
+    }
+    let mu = s / n
+    let ssq: f64 = 0.0
+    for x in xs {
+        let d = x - mu
+        ssq += d * d
+    }
+    (mu, ssq / (n - 1.0))
+}
+
+priv fn sample_mean_var_u64(xs: [u64]) -> (f64, f64) {
+    let n = xs.len().to_f64()
+    let s: f64 = 0.0
+    for x in xs {
+        s += x.to_f64()
+    }
+    let mu = s / n
+    let ssq: f64 = 0.0
+    for x in xs {
+        let d = x.to_f64() - mu
+        ssq += d * d
+    }
+    (mu, ssq / (n - 1.0))
+}
+
+test "special functions lgamma, lbeta, digamma, gammainc, betainc, erf, erfc vs scipy.special" {
+    assert_close(bstats.distributions.lgamma(0.5), 0.5723649429247, 1e-11, 1e-11)
+    assert_close(bstats.distributions.lgamma(5.5), 3.9578139676187165, 1e-11, 1e-11)
+    assert_close(bstats.distributions.lgamma(100.0), 359.1342053695754, 1e-10, 1e-11)
+
+    assert_close(bstats.distributions.lbeta(2.5, 3.5), -3.3018352699620523, 1e-11, 1e-11)
+    assert_close(bstats.distributions.lbeta(10.0, 20.0), -19.115327299887046, 1e-11, 1e-11)
+
+    assert_close(bstats.distributions.digamma(0.5), -1.9635100260214235, 1e-11, 1e-11)
+    assert_close(bstats.distributions.digamma(1.0), -0.5772156649015329, 1e-11, 1e-11)
+    assert_close(bstats.distributions.digamma(5.5), 1.611093148581751, 1e-11, 1e-11)
+    assert_close(bstats.distributions.digamma(25.0), 3.198742512851974, 1e-11, 1e-11)
+
+    assert_close(unwrap_f64(try { bstats.distributions.gammainc_lower(2.5, 1.5)? }), 0.3000141641213723, 1e-11, 1e-11)
+    assert_close(unwrap_f64(try { bstats.distributions.gammainc_upper(2.5, 1.5)? }), 0.6999858358786277, 1e-11, 1e-11)
+    assert_close(unwrap_f64(try { bstats.distributions.gammainc_lower(5.0, 12.0)? }), 0.992399609318933, 1e-11, 1e-11)
+    assert_close(unwrap_f64(try { bstats.distributions.gammainc_upper(5.0, 12.0)? }), 0.007600390681066994, 1e-11, 1e-10)
+
+    assert_close(unwrap_f64(try { bstats.distributions.betainc(0.3, 2.5, 4.5)? }), 0.4065390166824594, 1e-11, 1e-11)
+    assert_close(unwrap_f64(try { bstats.distributions.betainc(0.85, 3.0, 2.0)? }), 0.89048125, 1e-11, 1e-11)
+
+    assert_close(bstats.distributions.erf(1.2), 0.9103139782296353, 1e-12, 1e-12)
+    assert_close(bstats.distributions.erfc(3.5), 7.43098372341413e-07, 1e-14, 1e-10)
+}
+
+test "Normal, Student-t, Chi2, and F distributions vs R stats" {
+    // Normal
+    assert_close(unwrap_f64(try { bstats.distributions.dnorm(1.5, 2.0, 0.5)? }), 4.8394144903828673e-01, 1e-11, 1e-11)
+    assert_close(unwrap_f64(try { bstats.distributions.dnorm_log(1.5, 2.0, 0.5)? }), -7.2579135264472738e-01, 1e-11, 1e-11)
+    assert_close(unwrap_f64(try { bstats.distributions.pnorm(1.5, 2.0, 0.5)? }), 1.5865525393145705e-01, 1e-11, 1e-11)
+    assert_close(unwrap_f64(try { bstats.distributions.pnorm_upper(6.5, 0.0, 1.0)? }), 4.0160005838591178e-11, 1e-18, 1e-8)
+    assert_close(unwrap_f64(try { bstats.distributions.qnorm(0.975, 2.0, 0.5)? }), 2.9799819922700266, 1e-11, 1e-11)
+    assert_close(unwrap_f64(try { bstats.distributions.qnorm(1e-10, 0.0, 1.0)? }), -6.3613409024040557, 1e-9, 1e-9)
+
+    // Student-t
+    assert_close(unwrap_f64(try { bstats.distributions.dt(1.75, 5.0)? }), 9.0538790290124543e-02, 1e-11, 1e-10)
+    assert_close(unwrap_f64(try { bstats.distributions.pt(1.75, 5.0)? }), 9.2973882050572887e-01, 1e-11, 1e-10)
+    assert_close(unwrap_f64(try { bstats.distributions.pt(-3.5, 12.0)? }), 2.1909347158740717e-03, 1e-11, 1e-10)
+    assert_close(unwrap_f64(try { bstats.distributions.qt(0.975, 5.0)? }), 2.5705818356363137, 1e-10, 1e-9)
+    assert_close(unwrap_f64(try { bstats.distributions.qt(0.001, 12.0)? }), -3.9296332646264918, 1e-9, 1e-9)
+
+    // Chi-squared
+    assert_close(unwrap_f64(try { bstats.distributions.dchisq(4.5, 3.0)? }), 8.9197716917722034e-02, 1e-11, 1e-10)
+    assert_close(unwrap_f64(try { bstats.distributions.pchisq(4.5, 3.0)? }), 7.8770971263986667e-01, 1e-11, 1e-10)
+    assert_close(unwrap_f64(try { bstats.distributions.pchisq(25.0, 4.0)? }), 9.9994969018217694e-01, 1e-11, 1e-10)
+    assert_close(unwrap_f64(try { bstats.distributions.qchisq(0.95, 3.0)? }), 7.8147279032511792, 1e-10, 1e-9)
+    assert_close(unwrap_f64(try { bstats.distributions.qchisq(0.01, 10.0)? }), 2.5582121601872059, 1e-10, 1e-9)
+
+    // F
+    assert_close(unwrap_f64(try { bstats.distributions.df(2.5, 4.0, 10.0)? }), 9.3749999999999986e-02, 1e-11, 1e-10)
+    assert_close(unwrap_f64(try { bstats.distributions.pf(2.5, 4.0, 10.0)? }), 0.890625, 1e-11, 1e-10)
+    assert_close(unwrap_f64(try { bstats.distributions.pf(12.0, 3.0, 15.0)? }), 9.9971202388433578e-01, 1e-11, 1e-10)
+    assert_close(unwrap_f64(try { bstats.distributions.qf(0.95, 4.0, 10.0)? }), 3.4780496907652294, 1e-9, 1e-9)
+    assert_close(unwrap_f64(try { bstats.distributions.qf(0.05, 5.0, 8.0)? }), 2.0754123768665167e-01, 1e-10, 1e-9)
+}
+
+test "Exponential, Gamma, Beta, Uniform, Binomial, and Poisson vs R stats" {
+    // Exponential
+    assert_close(unwrap_f64(try { bstats.distributions.dexp(1.2, 2.5)? }), 1.2446767091965991e-01, 1e-11, 1e-10)
+    assert_close(unwrap_f64(try { bstats.distributions.pexp(1.2, 2.5)? }), 9.5021293163213605e-01, 1e-11, 1e-10)
+    assert_close(unwrap_f64(try { bstats.distributions.qexp(0.9, 2.5)? }), 9.2103403719761845e-01, 1e-11, 1e-10)
+
+    // Gamma (shape >= 1 and shape < 1)
+    assert_close(unwrap_f64(try { bstats.distributions.dgamma(2.0, 3.0, 1.5)? }), 3.3606271148308159e-01, 1e-11, 1e-10)
+    assert_close(unwrap_f64(try { bstats.distributions.dgamma(0.2, 0.5, 2.0)? }), 1.1959341596728197, 1e-11, 1e-10)
+    assert_close(unwrap_f64(try { bstats.distributions.pgamma(2.0, 3.0, 1.5)? }), 5.7680991887315658e-01, 1e-11, 1e-10)
+    assert_close(unwrap_f64(try { bstats.distributions.qgamma(0.95, 3.0, 1.5)? }), 4.1971957479146589, 1e-9, 1e-9)
+    assert_close(unwrap_f64(try { bstats.distributions.qgamma(0.25, 0.5, 2.0)? }), 2.5382761066905398e-02, 1e-10, 1e-9)
+
+    // Beta
+    assert_close(unwrap_f64(try { bstats.distributions.dbeta(0.35, 2.5, 4.5)? }), 2.1347688580753190, 1e-11, 1e-10)
+    assert_close(unwrap_f64(try { bstats.distributions.pbeta(0.35, 2.5, 4.5)? }), 5.1529030348528571e-01, 1e-11, 1e-10)
+    assert_close(unwrap_f64(try { bstats.distributions.qbeta(0.8, 2.5, 4.5)? }), 5.0624517562008187e-01, 1e-9, 1e-9)
+    assert_close(unwrap_f64(try { bstats.distributions.qbeta(0.01, 0.5, 0.5)? }), 2.4671981713422151e-04, 1e-11, 1e-9)
+
+    // Uniform
+    assert_close(unwrap_f64(try { bstats.distributions.dunif(2.5, 1.0, 5.0)? }), 0.25, 1e-12, 1e-12)
+    assert_close(unwrap_f64(try { bstats.distributions.punif(2.5, 1.0, 5.0)? }), 0.375, 1e-12, 1e-12)
+    assert_close(unwrap_f64(try { bstats.distributions.qunif(0.75, 1.0, 5.0)? }), 4.0, 1e-12, 1e-12)
+
+    // Binomial
+    assert_close(unwrap_f64(try { bstats.distributions.dbinom(4, 10, 0.3)? }), 2.0012094900000008e-01, 1e-11, 1e-10)
+    assert_close(unwrap_f64(try { bstats.distributions.pbinom(4, 10, 0.3)? }), 8.4973166740000017e-01, 1e-11, 1e-10)
+    assert_close(unwrap_f64(try { bstats.distributions.pbinom(8, 10, 0.3)? }), 9.9985631409999998e-01, 1e-11, 1e-10)
+    assert unwrap_u64(try { bstats.distributions.qbinom(0.5, 10, 0.3)? }) == 3
+    assert unwrap_u64(try { bstats.distributions.qbinom(0.95, 10, 0.3)? }) == 5
+
+    // Poisson (Knuth lambda < 30 and PTRS lambda >= 30)
+    assert_close(unwrap_f64(try { bstats.distributions.dpois(5, 3.2)? }), 1.1397938346351823e-01, 1e-11, 1e-10)
+    assert_close(unwrap_f64(try { bstats.distributions.ppois(5, 3.2)? }), 8.9459189453082255e-01, 1e-11, 1e-10)
+    assert_close(unwrap_f64(try { bstats.distributions.ppois(45, 35.0)? }), 9.5752100042663368e-01, 1e-11, 1e-10)
+    assert unwrap_u64(try { bstats.distributions.qpois(0.5, 3.2)? }) == 3
+    assert unwrap_u64(try { bstats.distributions.qpois(0.99, 3.2)? }) == 8
+    assert unwrap_u64(try { bstats.distributions.qpois(0.9, 35.0)? }) == 43
+}
+
+test "PDF/CDF/quantile roundtrip identities, p=0/1 boundaries, out-of-support, and error cases" {
+    let probs: [f64; 5] = [0.01, 0.2, 0.5, 0.85, 0.995]
+    for p in probs {
+        let rt_n = try {
+            let x = bstats.distributions.qnorm(p, -1.5, 2.5)?
+            bstats.distributions.pnorm(x, -1.5, 2.5)?
+        }
+        assert_close(unwrap_f64(move rt_n), p, 1e-10, 1e-9)
+
+        let rt_t = try {
+            let x = bstats.distributions.qt(p, 7.0)?
+            bstats.distributions.pt(x, 7.0)?
+        }
+        assert_close(unwrap_f64(move rt_t), p, 1e-9, 1e-8)
+
+        let rt_c = try {
+            let x = bstats.distributions.qchisq(p, 6.0)?
+            bstats.distributions.pchisq(x, 6.0)?
+        }
+        assert_close(unwrap_f64(move rt_c), p, 1e-9, 1e-8)
+
+        let rt_f = try {
+            let x = bstats.distributions.qf(p, 4.0, 9.0)?
+            bstats.distributions.pf(x, 4.0, 9.0)?
+        }
+        assert_close(unwrap_f64(move rt_f), p, 1e-9, 1e-8)
+
+        let rt_g = try {
+            let x = bstats.distributions.qgamma(p, 2.2, 0.8)?
+            bstats.distributions.pgamma(x, 2.2, 0.8)?
+        }
+        assert_close(unwrap_f64(move rt_g), p, 1e-9, 1e-8)
+
+        let rt_b = try {
+            let x = bstats.distributions.qbeta(p, 1.8, 3.4)?
+            bstats.distributions.pbeta(x, 1.8, 3.4)?
+        }
+        assert_close(unwrap_f64(move rt_b), p, 1e-9, 1e-8)
+    }
+
+    // p=0.0 and p=1.0 quantile boundaries
+    assert unwrap_f64(try { bstats.distributions.qnorm(0.0, 0.0, 1.0)? }) == std.f64.NEG_INFINITY
+    assert unwrap_f64(try { bstats.distributions.qnorm(1.0, 0.0, 1.0)? }) == std.f64.INFINITY
+    assert unwrap_f64(try { bstats.distributions.qchisq(0.0, 4.0)? }) == 0.0
+    assert unwrap_f64(try { bstats.distributions.qchisq(1.0, 4.0)? }) == std.f64.INFINITY
+    assert unwrap_f64(try { bstats.distributions.qbeta(0.0, 2.0, 3.0)? }) == 0.0
+    assert unwrap_f64(try { bstats.distributions.qbeta(1.0, 2.0, 3.0)? }) == 1.0
+    assert unwrap_u64(try { bstats.distributions.qbinom(0.0, 10, 0.3)? }) == 0
+    assert unwrap_u64(try { bstats.distributions.qbinom(1.0, 10, 0.3)? }) == 10
+    assert unwrap_u64(try { bstats.distributions.qpois(0.0, 3.2)? }) == 0
+
+    let qp_err = try { bstats.distributions.qpois(1.0, 3.2)? }
+    match move qp_err {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .OutOfRange { param: _, message: _ } => {}
+            _ => assert false
+        }
+    }
+
+    // Out-of-support PDF/CDF
+    assert unwrap_f64(try { bstats.distributions.dexp(-1.0, 2.0)? }) == 0.0
+    assert unwrap_f64(try { bstats.distributions.pexp(-1.0, 2.0)? }) == 0.0
+    assert unwrap_f64(try { bstats.distributions.dunif(6.0, 1.0, 5.0)? }) == 0.0
+    assert unwrap_f64(try { bstats.distributions.punif(6.0, 1.0, 5.0)? }) == 1.0
+    assert unwrap_f64(try { bstats.distributions.dbinom(11, 10, 0.5)? }) == 0.0
+    assert unwrap_f64(try { bstats.distributions.pbinom(11, 10, 0.5)? }) == 1.0
+
+    // Invalid parameters -> OutOfRange
+    let bad_sd = try { bstats.distributions.dnorm(0.0, 0.0, 0.0)? }
+    match move bad_sd {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .OutOfRange { param: _, message: _ } => {}
+            _ => assert false
+        }
+    }
+    let bad_df = try { bstats.distributions.pt(0.0, -1.0)? }
+    match move bad_df {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .OutOfRange { param: _, message: _ } => {}
+            _ => assert false
+        }
+    }
+    let bad_unif = try { bstats.distributions.qunif(0.5, 5.0, 5.0)? }
+    match move bad_unif {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .OutOfRange { param: _, message: _ } => {}
+            _ => assert false
+        }
+    }
+}
+
+test "random samplers r* are deterministic and match theoretical mean and variance" {
+    let n: u64 = 4000
+
+    // Determinism check for rnorm
+    let r1 = bstats.core.Rng.from_seed(777)
+    let r2 = bstats.core.Rng.from_seed(777)
+    let s1 = try { bstats.distributions.rnorm(50, 3.0, 2.0, mut r1)? }
+    let s2 = try { bstats.distributions.rnorm(50, 3.0, 2.0, mut r2)? }
+    match move s1 {
+        .Ok(v1) => match move s2 {
+            .Ok(v2) => {
+                for i in 0..50 {
+                    assert v1[i] == v2[i]
+                }
+            }
+            .Err(_) => assert false
+        }
+        .Err(_) => assert false
+    }
+
+    let rng = bstats.core.Rng.from_seed(2026)
+
+    // Normal(3.0, 2.0): mean=3.0, var=4.0
+    let rn = try { bstats.distributions.rnorm(n, 3.0, 2.0, mut rng)? }
+    match move rn {
+        .Ok(xs) => {
+            let (m, v) = sample_mean_var(xs)
+            assert std.f64.abs(m - 3.0) < 0.16
+            assert std.f64.abs(v - 4.0) < 0.45
+        }
+        .Err(_) => assert false
+    }
+
+    // Student-t(df=8): mean=0, var=8/6=1.3333
+    let rt_s = try { bstats.distributions.rt(n, 8.0, mut rng)? }
+    match move rt_s {
+        .Ok(xs) => {
+            let (m, v) = sample_mean_var(xs)
+            assert std.f64.abs(m) < 0.12
+            assert std.f64.abs(v - 8.0 / 6.0) < 0.25
+        }
+        .Err(_) => assert false
+    }
+
+    // Chi2(df=5): mean=5, var=10
+    let rc_s = try { bstats.distributions.rchisq(n, 5.0, mut rng)? }
+    match move rc_s {
+        .Ok(xs) => {
+            let (m, v) = sample_mean_var(xs)
+            assert std.f64.abs(m - 5.0) < 0.25
+            assert std.f64.abs(v - 10.0) < 1.2
+        }
+        .Err(_) => assert false
+    }
+
+    // F(df1=6, df2=12): mean=12/10=1.2, var=2*144*16/(6*100*8)=0.96
+    let rf_s = try { bstats.distributions.rf(n, 6.0, 12.0, mut rng)? }
+    match move rf_s {
+        .Ok(xs) => {
+            let (m, v) = sample_mean_var(xs)
+            assert std.f64.abs(m - 1.2) < 0.12
+            assert std.f64.abs(v - 0.96) < 0.35
+        }
+        .Err(_) => assert false
+    }
+
+    // Exp(rate=2.0): mean=0.5, var=0.25
+    let re_s = try { bstats.distributions.rexp(n, 2.0, mut rng)? }
+    match move re_s {
+        .Ok(xs) => {
+            let (m, v) = sample_mean_var(xs)
+            assert std.f64.abs(m - 0.5) < 0.05
+            assert std.f64.abs(v - 0.25) < 0.06
+        }
+        .Err(_) => assert false
+    }
+
+    // Gamma(shape=0.6, rate=2.0): mean=0.3, var=0.15 (exercises Ahrens-Dieter shape < 1)
+    let rg_s = try { bstats.distributions.rgamma(n, 0.6, 2.0, mut rng)? }
+    match move rg_s {
+        .Ok(xs) => {
+            let (m, v) = sample_mean_var(xs)
+            assert std.f64.abs(m - 0.3) < 0.04
+            assert std.f64.abs(v - 0.15) < 0.05
+        }
+        .Err(_) => assert false
+    }
+
+    // Beta(2.0, 5.0): mean=2/7=0.2857, var=10/(49*8)=0.02551
+    let rb_s = try { bstats.distributions.rbeta(n, 2.0, 5.0, mut rng)? }
+    match move rb_s {
+        .Ok(xs) => {
+            let (m, v) = sample_mean_var(xs)
+            assert std.f64.abs(m - (2.0 / 7.0)) < 0.02
+            assert std.f64.abs(v - (10.0 / 392.0)) < 0.005
+        }
+        .Err(_) => assert false
+    }
+
+    // Uniform(-2.0, 4.0): mean=1.0, var=36/12=3.0
+    let ru_s = try { bstats.distributions.runif(n, -2.0, 4.0, mut rng)? }
+    match move ru_s {
+        .Ok(xs) => {
+            let (m, v) = sample_mean_var(xs)
+            assert std.f64.abs(m - 1.0) < 0.15
+            assert std.f64.abs(v - 3.0) < 0.25
+        }
+        .Err(_) => assert false
+    }
+
+    // Binomial(12, 0.35): mean=4.2, var=2.73
+    let rbi_s = try { bstats.distributions.rbinom(n, 12, 0.35, mut rng)? }
+    match move rbi_s {
+        .Ok(xs) => {
+            let (m, v) = sample_mean_var_u64(xs)
+            assert std.f64.abs(m - 4.2) < 0.15
+            assert std.f64.abs(v - 2.73) < 0.35
+        }
+        .Err(_) => assert false
+    }
+
+    // Poisson(4.5) [Knuth] & Poisson(36.0) [PTRS]
+    let rp_lo = try { bstats.distributions.rpois(n, 4.5, mut rng)? }
+    match move rp_lo {
+        .Ok(xs) => {
+            let (m, v) = sample_mean_var_u64(xs)
+            assert std.f64.abs(m - 4.5) < 0.18
+            assert std.f64.abs(v - 4.5) < 0.5
+        }
+        .Err(_) => assert false
+    }
+    let rp_hi = try { bstats.distributions.rpois(n, 36.0, mut rng)? }
+    match move rp_hi {
+        .Ok(xs) => {
+            let (m, v) = sample_mean_var_u64(xs)
+            assert std.f64.abs(m - 36.0) < 0.5
+            assert std.f64.abs(v - 36.0) < 3.5
+        }
+        .Err(_) => assert false
+    }
+}
+
+test "regression: Beta/F asymptotic (a>=10, b>=10) and discrete extreme upper-tail qbinom/qpois vs R" {
+    // Large-shape Beta (a=25, b=50)
+    assert_close(unwrap_f64(try { bstats.distributions.dbeta(0.4, 25.0, 50.0)? }), 3.3234640323367879, 1e-11, 1e-10)
+    assert_close(unwrap_f64(try { bstats.distributions.pbeta(0.4, 25.0, 50.0)? }), 0.88775934799375811, 1e-11, 1e-10)
+    assert_close(unwrap_f64(try { bstats.distributions.qbeta(0.1, 25.0, 50.0)? }), 0.26476528052088794, 1e-10, 1e-9)
+
+    // Large-df F (df1=50, df2=100 -> a=25, b=50)
+    assert_close(unwrap_f64(try { bstats.distributions.df(1.2, 50.0, 100.0)? }), 1.0193920369186686, 1e-11, 1e-10)
+    assert_close(unwrap_f64(try { bstats.distributions.pf(1.2, 50.0, 100.0)? }), 0.78115289671539834, 1e-11, 1e-10)
+    assert_close(unwrap_f64(try { bstats.distributions.qf(0.5, 50.0, 100.0)? }), 0.99331561125631751, 1e-10, 1e-9)
+    assert_close(unwrap_f64(try { bstats.distributions.qf(0.001, 50.0, 100.0)? }), 0.44526692519929423, 1e-10, 1e-9)
+
+    // Large-size Binomial and extreme upper-tail qbinom/qpois
+    assert_close(unwrap_f64(try { bstats.distributions.pbinom(10, 100, 0.3)? }), 1.5555659316780454e-06, 1e-14, 1e-9)
+    assert unwrap_u64(try { bstats.distributions.qbinom(0.5, 100, 0.3)? }) == 30
+    assert unwrap_u64(try { bstats.distributions.qbinom(0.001, 100, 0.3)? }) == 17
+    assert unwrap_u64(try { bstats.distributions.qbinom(1.0 - 1e-14, 100, 0.3)? }) == 67
+    assert unwrap_u64(try { bstats.distributions.qpois(1.0 - 1e-14, 40.0)? }) == 97
+}

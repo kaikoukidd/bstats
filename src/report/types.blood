@@ -1,0 +1,267 @@
+namespace bstats.report
+
+@derive(Show)
+pub enum ReportError {
+    Stats(bstats.core.StatsError)
+    Io(std.sys.IoError)
+    DataFormat { source: str, message: str }
+}
+
+@derive(Copy, Eq, Show)
+pub enum CsvHeader {
+    FirstRow
+    None
+}
+
+@derive(Copy, Eq, Show)
+pub struct CsvLoadOptions {
+    pub delimiter: u8 = ','
+    pub header: CsvHeader = .FirstRow
+}
+
+@derive(Copy, Eq, Show)
+pub enum ImputeMethod {
+    Linear
+    ForwardFillBackwardFill
+    Drop
+}
+
+@derive(Copy, Show)
+pub enum OutlierMethod {
+    Iqr { k: f64 }
+    Mad { threshold: f64 }
+    None
+}
+
+@derive(Copy, Eq, Show)
+pub enum ForecastCriterion {
+    Aicc
+    Rmse
+}
+
+@derive(Show)
+pub struct AutoEdaConfig {
+    pub target_col: u64 = 0
+    pub impute: ImputeMethod = .Linear
+    pub outlier_method: OutlierMethod = .Iqr { k: 1.5 }
+    pub alpha: f64 = 0.05
+    pub seasonal_period: Option<u64> = .None
+    pub forecast_horizon: u64 = 12
+    pub criterion: ForecastCriterion = .Aicc
+    pub confidence_levels: Vec<f64> = [80.0, 95.0]
+    pub tol_profile: bstats.optim.ToleranceProfile = .Strict
+}
+
+@derive(Show)
+pub struct TabularDataset {
+    pub name: str
+    pub columns: Vec<str>
+    pub data: Vec<Vec<f64>>
+    pub n_rows: u64
+}
+
+pub fn TabularDataset.from_columns(
+    name: str,
+    move columns: Vec<str>,
+    move data: Vec<Vec<f64>>,
+) -> TabularDataset fails { bstats.core.StatsError } {
+    let n_cols = columns.len()
+    if n_cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "TabularDataset.from_columns" }
+    }
+    if data.len() != n_cols {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: n_cols,
+            got: data.len(),
+            context: "TabularDataset.from_columns: data length must match columns",
+        }
+    }
+    let n_rows = data[0].len()
+    if n_rows == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "TabularDataset.from_columns: empty rows" }
+    }
+    for c in 1..n_cols {
+        if data[c].len() != n_rows {
+            fail bstats.core.StatsError.InvalidLength {
+                expected: n_rows,
+                got: data[c].len(),
+                context: "TabularDataset.from_columns: all columns must have equal length",
+            }
+        }
+    }
+    TabularDataset { name: name.clone(), columns, data, n_rows }
+}
+
+pub fn TabularDataset.from_series(
+    name: str,
+    series_name: str,
+    values: [f64],
+) -> TabularDataset fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(values, "TabularDataset.from_series")?
+    let cols: Vec<str> = [series_name.clone()]
+    let col_data: Vec<Vec<f64>> = [values.to_vec()]
+    let n_rows = values.len()
+    TabularDataset { name: name.clone(), columns: cols, data: col_data, n_rows }
+}
+
+pub fn TabularDataset.from_matrix(
+    name: str,
+    move columns: Vec<str>,
+    m: bstats.core.Matrix,
+) -> TabularDataset fails { bstats.core.StatsError } {
+    if m.rows == 0 || m.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "TabularDataset.from_matrix" }
+    }
+    if columns.len() != m.cols {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: m.cols,
+            got: columns.len(),
+            context: "TabularDataset.from_matrix: columns length must match matrix cols",
+        }
+    }
+    let data: Vec<Vec<f64>> = Vec.with_capacity(m.cols)
+    for c in 0..m.cols {
+        data.push(m.col(c)?)
+    }
+    TabularDataset { name: name.clone(), columns, data, n_rows: m.rows }
+}
+
+pub fn TabularDataset.col_index(ds: TabularDataset, col_name: str) -> Option<u64> {
+    for i in 0..ds.columns.len() {
+        if ds.columns[i] == col_name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn TabularDataset.col_by_name(ds: TabularDataset, name: str) -> Vec<f64> fails { bstats.core.StatsError } {
+    match TabularDataset.col_index(ds, name) {
+        .Some(idx) => ds.data[idx].clone(),
+        .None => fail bstats.core.StatsError.OutOfRange {
+            param: "name",
+            message: "column name not found in TabularDataset",
+        },
+    }
+}
+
+@derive(Show)
+pub struct ColumnAudit {
+    pub name: str
+    pub n_total: u64
+    pub n_missing: u64
+    pub missing_pct: f64
+    pub n_outliers: u64
+    pub n_clean: u64
+    pub clean_values: Vec<f64>
+    pub aligned_values: Vec<f64>
+}
+
+@derive(Show)
+pub struct NormalityDiagnosis {
+    pub shapiro_w: f64
+    pub shapiro_p: f64
+    pub jarque_bera_stat: f64
+    pub jarque_bera_p: f64
+    pub is_normal: bool
+    pub interpretation: str
+}
+
+@derive(Show)
+pub struct ColumnSummary {
+    pub name: str
+    pub n: u64
+    pub mean: f64
+    pub sd: f64
+    pub min: f64
+    pub q1: f64
+    pub median: f64
+    pub q3: f64
+    pub max: f64
+    pub iqr: f64
+    pub skewness: f64
+    pub kurtosis: f64
+    pub normality: NormalityDiagnosis
+}
+
+@derive(Show)
+pub struct SignificantCorrelation {
+    pub col_a: str
+    pub col_b: str
+    pub pearson_r: f64
+    pub pearson_p: f64
+    pub spearman_rho: f64
+    pub spearman_p: f64
+    pub strength: str
+}
+
+@derive(Show)
+pub struct CorrelationAnalysis {
+    pub columns: Vec<str>
+    pub pearson: bstats.core.Matrix
+    pub spearman: bstats.core.Matrix
+    pub significant_pairs: Vec<SignificantCorrelation>
+}
+
+@derive(Show)
+pub struct TimeSeriesDiagnosis {
+    pub target_name: str
+    pub period: Option<u64>
+    pub decomposition: Option<bstats.timeseries.DecomposeResult>
+    pub deseasonalized: Vec<f64>
+    pub adf: bstats.tests.TestResult
+    pub kpss: bstats.tests.TestResult
+    pub stationarity_summary: str
+}
+
+@derive(Show)
+pub struct ModelEvaluation {
+    pub model_name: str
+    pub aicc: f64
+    pub aic: f64
+    pub rmse: f64
+    pub mae: f64
+    pub converged: bool
+}
+
+@derive(Show)
+pub struct AutoForecastResult {
+    pub selected_model: str
+    pub criterion_name: str
+    pub candidates: Vec<ModelEvaluation>
+    pub horizon: u64
+    pub levels: Vec<f64>
+    pub mean: Vec<f64>
+    pub lower: Vec<Vec<f64>>
+    pub upper: Vec<Vec<f64>>
+}
+
+@derive(Show)
+pub struct ReportArtifacts {
+    pub histogram_svg: str
+    pub qq_svg: str
+    pub correlation_svg: Option<str>
+    pub decomposition_svg: Option<str>
+    pub forecast_svg: str
+    pub markdown: str
+}
+
+@derive(Show)
+pub struct AutoEdaReport {
+    pub dataset_name: str
+    pub n_rows_raw: u64
+    pub n_cols: u64
+    pub audits: Vec<ColumnAudit>
+    pub summaries: Vec<ColumnSummary>
+    pub correlations: Option<CorrelationAnalysis>
+    pub timeseries: TimeSeriesDiagnosis
+    pub forecast: AutoForecastResult
+    pub executive_summary: str
+    pub artifacts: ReportArtifacts
+}
+
+@derive(Show)
+pub struct ExportedReport {
+    pub markdown_path: str
+    pub svg_paths: Vec<str>
+}

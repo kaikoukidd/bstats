@@ -1,0 +1,394 @@
+namespace bstats.regression
+
+@derive(Show)
+pub struct LogisticResult {
+    pub coefficients: Vec<f64>
+    pub se: Vec<f64>
+    pub z_stats: Vec<f64>
+    pub p_values: Vec<f64>
+    pub deviance: f64
+    pub null_deviance: f64
+    pub aic: f64
+    pub probs: Vec<f64>
+    pub iterations: u64
+    pub converged: bool
+    pub has_intercept: bool
+}
+
+priv fn sigmoid(eta: f64) -> f64 {
+    if eta >= 0.0 {
+        1.0 / (1.0 + std.f64.exp(-eta))
+    } else {
+        let e = std.f64.exp(eta)
+        e / (1.0 + e)
+    }
+}
+
+priv fn log_lik_logit(xd: bstats.core.Matrix, y: [f64], beta: [f64]) -> f64 {
+    let n = xd.rows
+    let p = xd.cols
+    let ll: f64 = 0.0
+    for i in 0..n {
+        let eta: f64 = 0.0
+        let row_off = i * p
+        for j in 0..p {
+            eta += xd.data[row_off + j] * beta[j]
+        }
+        let sp = if eta > 0.0 {
+            eta + std.f64.log1p(std.f64.exp(-eta))
+        } else {
+            std.f64.log1p(std.f64.exp(eta))
+        }
+        ll += y[i] * eta - sp
+    }
+    ll
+}
+
+priv fn compute_probs(xd: bstats.core.Matrix, beta: [f64]) -> Vec<f64> {
+    let n = xd.rows
+    let p = xd.cols
+    let probs: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let eta: f64 = 0.0
+        let row_off = i * p
+        for j in 0..p {
+            eta += xd.data[row_off + j] * beta[j]
+        }
+        probs.push(sigmoid(eta))
+    }
+    probs
+}
+
+priv fn weighted_qr_step(
+    xd: bstats.core.Matrix,
+    y: [f64],
+    probs: [f64],
+) -> (Vec<f64>, bstats.core.Matrix) fails { bstats.core.StatsError } {
+    let n = xd.rows
+    let p = xd.cols
+    let xw_data: Vec<f64> = Vec.with_capacity(n * p)
+    let zw: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let mu = probs[i]
+        let w = mu * (1.0 - mu)
+        if w < 1e-14 {
+            w = 1e-14
+        }
+        let sw = std.f64.sqrt(w)
+        let row_off = i * p
+        for j in 0..p {
+            xw_data.push(sw * xd.data[row_off + j])
+        }
+        zw.push((y[i] - mu) / sw)
+    }
+    let xw = bstats.core.Matrix { rows: n, cols: p, data: xw_data }
+    let qr_res = bstats.linalg.qr(xw)?
+
+    let max_diag: f64 = 0.0
+    let min_diag: f64 = std.f64.INFINITY
+    for j in 0..p {
+        let d = std.f64.abs(qr_res.r.data[j * p + j])
+        if d > max_diag {
+            max_diag = d
+        }
+        if d < min_diag {
+            min_diag = d
+        }
+    }
+    if max_diag == 0.0 || min_diag <= 1e-12 * max_diag {
+        fail bstats.core.StatsError.SingularMatrix {
+            context: "logistic_fit: Fisher information matrix is singular",
+        }
+    }
+
+    let qty: Vec<f64> = Vec.with_capacity(p)
+    for j in 0..p {
+        let acc: f64 = 0.0
+        for i in 0..n {
+            acc += qr_res.q.data[i * p + j] * zw[i]
+        }
+        qty.push(acc)
+    }
+    let delta = back_substitute_upper(qr_res.r, qty)
+    (delta, qr_res.r)
+}
+
+pub fn logistic_fit(
+    x: bstats.core.Matrix,
+    y: [f64],
+    add_intercept: bool,
+    max_iter: u64,
+    tol: f64,
+) -> LogisticResult fails { bstats.core.StatsError } {
+    if x.rows == 0 || x.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "logistic_fit" }
+    }
+    if x.rows != y.len() {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: x.rows,
+            cols_a: x.cols,
+            rows_b: y.len(),
+            cols_b: 1,
+        }
+    }
+    bstats.core.check_matrix_finite(x, "logistic_fit")?
+    bstats.core.check_finite(y, "logistic_fit")?
+    if max_iter == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "max_iter",
+            message: "max_iter must be >= 1",
+        }
+    }
+    if !std.f64.is_finite(tol) || tol <= 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "tol",
+            message: "tol must be finite and > 0",
+        }
+    }
+    for yi in y {
+        if yi != 0.0 && yi != 1.0 {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "y",
+                message: "logistic_fit requires binary response values 0.0 or 1.0",
+            }
+        }
+    }
+
+    let n = x.rows
+    let p_eff = if add_intercept { x.cols + 1 } else { x.cols }
+    if n < p_eff {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: p_eff,
+            got: n,
+            context: "logistic_fit",
+        }
+    }
+
+    let xd = build_design_matrix(x, add_intercept)
+
+    // Verify full column rank of design matrix upfront
+    let qr_x = bstats.linalg.qr(xd)?
+    let max_rx: f64 = 0.0
+    let min_rx: f64 = std.f64.INFINITY
+    for j in 0..p_eff {
+        let d = std.f64.abs(qr_x.r.data[j * p_eff + j])
+        if d > max_rx {
+            max_rx = d
+        }
+        if d < min_rx {
+            min_rx = d
+        }
+    }
+    if max_rx == 0.0 || min_rx <= 1e-12 * max_rx {
+        fail bstats.core.StatsError.SingularMatrix {
+            context: "logistic_fit: design matrix is rank-deficient",
+        }
+    }
+
+    let null_deviance = if add_intercept {
+        let y_bar = bstats.descriptive.mean(y)?
+        if y_bar <= 0.0 || y_bar >= 1.0 {
+            0.0
+        } else {
+            let nf = n.to_f64()
+            let n1 = y_bar * nf
+            let n0 = nf - n1
+            -2.0 * (n1 * std.f64.ln(y_bar) + n0 * std.f64.ln(1.0 - y_bar))
+        }
+    } else {
+        2.0 * n.to_f64() * std.f64.ln(2.0)
+    }
+
+    let beta: Vec<f64> = Vec.filled(p_eff, 0.0)
+    let ll_cur = log_lik_logit(xd, y, beta)
+    let dev_cur = -2.0 * ll_cur
+    let converged = false
+    let iters: u64 = 0
+
+    loop (iter: u64 = 0) {
+        if iter >= max_iter {
+            iters = iter
+            break
+        }
+        let probs = compute_probs(xd, beta)
+        let (delta, _) = weighted_qr_step(xd, y, probs)?
+
+        // Check gradient norm before step
+        let max_delta: f64 = 0.0
+        for j in 0..p_eff {
+            let ad = std.f64.abs(delta[j])
+            if ad > max_delta {
+                max_delta = ad
+            }
+        }
+        if max_delta == 0.0 {
+            iters = iter
+            converged = true
+            break
+        }
+
+        // Step-halving if log-likelihood decreases
+        let alpha: f64 = 1.0
+        let accepted = false
+        let beta_next: Vec<f64> = Vec.filled(p_eff, 0.0)
+        let ll_next = ll_cur
+        for _ in 0..60 {
+            for j in 0..p_eff {
+                beta_next[j] = beta[j] + alpha * delta[j]
+            }
+            let cand_ll = log_lik_logit(xd, y, beta_next)
+            if std.f64.is_finite(cand_ll) && cand_ll >= ll_cur - 1e-14 * (1.0 + std.f64.abs(ll_cur)) {
+                ll_next = cand_ll
+                accepted = true
+                break
+            }
+            alpha *= 0.5
+            if alpha * max_delta < 1e-16 {
+                break
+            }
+        }
+
+        if !accepted {
+            iters = iter
+            break
+        }
+
+        let max_step: f64 = 0.0
+        let max_b: f64 = 0.0
+        for j in 0..p_eff {
+            let st = std.f64.abs(beta_next[j] - beta[j])
+            if st > max_step {
+                max_step = st
+            }
+            let ab = std.f64.abs(beta_next[j])
+            if ab > max_b {
+                max_b = ab
+            }
+        }
+
+        let dev_next = -2.0 * ll_next
+        let dev_rel = std.f64.abs(dev_next - dev_cur) / (0.1 + std.f64.abs(dev_next))
+
+        beta = beta_next
+        ll_cur = ll_next
+        dev_cur = dev_next
+        iters = iter + 1
+
+        if dev_rel < tol && max_step < tol * (1.0 + max_b) {
+            converged = true
+            break
+        }
+        continue(iter + 1)
+    }
+
+    let probs = compute_probs(xd, beta)
+    let deviance = if dev_cur < 0.0 { 0.0 } else { dev_cur }
+    let aic = deviance + 2.0 * p_eff.to_f64()
+
+    let (_, r_fisher) = weighted_qr_step(xd, y, probs)?
+    let cov_diag = xtx_inv_diag_from_r(r_fisher)
+
+    let se: Vec<f64> = Vec.with_capacity(p_eff)
+    let z_stats: Vec<f64> = Vec.with_capacity(p_eff)
+    let p_values: Vec<f64> = Vec.with_capacity(p_eff)
+    for j in 0..p_eff {
+        let sej = std.f64.sqrt(cov_diag[j])
+        se.push(sej)
+        let zj = if sej > 0.0 {
+            beta[j] / sej
+        } else if beta[j] > 0.0 {
+            std.f64.INFINITY
+        } else if beta[j] < 0.0 {
+            std.f64.NEG_INFINITY
+        } else {
+            0.0
+        }
+        z_stats.push(zj)
+        let pv = if !std.f64.is_finite(zj) {
+            0.0
+        } else if zj == 0.0 {
+            1.0
+        } else {
+            let tail = bstats.distributions.pnorm(-std.f64.abs(zj), 0.0, 1.0)?
+            std.f64.clamp(2.0 * tail, 0.0, 1.0)
+        }
+        p_values.push(pv)
+    }
+
+    LogisticResult {
+        coefficients: beta,
+        se,
+        z_stats,
+        p_values,
+        deviance,
+        null_deviance,
+        aic,
+        probs,
+        iterations: iters,
+        converged,
+        has_intercept: add_intercept,
+    }
+}
+
+pub fn logistic_predict_prob(
+    model: LogisticResult,
+    x_new: bstats.core.Matrix,
+) -> Vec<f64> fails { bstats.core.StatsError } {
+    if x_new.rows == 0 || x_new.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "logistic_predict_prob" }
+    }
+    bstats.core.check_matrix_finite(x_new, "logistic_predict_prob")?
+    let n_coefs = model.coefficients.len()
+    let expected_cols = if model.has_intercept {
+        if n_coefs == 0 {
+            fail bstats.core.StatsError.InvalidLength {
+                expected: 1,
+                got: 0,
+                context: "logistic_predict_prob: empty coefficients",
+            }
+        }
+        n_coefs - 1
+    } else {
+        n_coefs
+    }
+    if x_new.cols != expected_cols {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: x_new.rows,
+            cols_a: x_new.cols,
+            rows_b: expected_cols,
+            cols_b: 1,
+        }
+    }
+
+    let out: Vec<f64> = Vec.with_capacity(x_new.rows)
+    let offset: u64 = if model.has_intercept { 1 } else { 0 }
+    let base: f64 = if model.has_intercept { model.coefficients[0] } else { 0.0 }
+    for r in 0..x_new.rows {
+        let eta = base
+        let row_off = r * x_new.cols
+        for c in 0..x_new.cols {
+            eta += x_new.data[row_off + c] * model.coefficients[offset + c]
+        }
+        out.push(sigmoid(eta))
+    }
+    out
+}
+
+pub fn logistic_predict_class(
+    model: LogisticResult,
+    x_new: bstats.core.Matrix,
+    threshold: f64,
+) -> Vec<u64> fails { bstats.core.StatsError } {
+    if !std.f64.is_finite(threshold) || threshold < 0.0 || threshold > 1.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "threshold",
+            message: "threshold must be in [0, 1]",
+        }
+    }
+    let probs = logistic_predict_prob(model, x_new)?
+    let out: Vec<u64> = Vec.with_capacity(probs.len())
+    for p in probs {
+        out.push(if p >= threshold { 1 } else { 0 })
+    }
+    out
+}

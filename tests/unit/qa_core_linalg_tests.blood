@@ -1,0 +1,306 @@
+namespace bstats.qa_core_linalg_tests
+
+priv fn mk_mat(rows: u64, cols: u64, data: [f64]) -> bstats.core.Matrix {
+    let v: Vec<f64> = data.to_vec()
+    let res = try { bstats.core.Matrix.from_vec(rows, cols, move v)? }
+    match move res {
+        .Ok(m) => m
+        .Err(_) => {
+            assert false
+            bstats.core.Matrix.zeros(0, 0)
+        }
+    }
+}
+
+priv fn assert_stats_err_kind(res_ok: bool) {
+    assert !res_ok
+}
+
+test "QA core: EPS, is_nan, is_finite, approx_eq, check_* and sort_f64" {
+    assert bstats.core.EPS > 2.0e-16 && bstats.core.EPS < 3.0e-16
+    assert bstats.core.is_nan(std.f64.NAN)
+    assert !bstats.core.is_nan(0.0)
+    assert !bstats.core.is_nan(std.f64.INFINITY)
+
+    assert bstats.core.is_finite(0.0)
+    assert bstats.core.is_finite(-1.5e100)
+    assert !bstats.core.is_finite(std.f64.NAN)
+    assert !bstats.core.is_finite(std.f64.INFINITY)
+    assert !bstats.core.is_finite(std.f64.NEG_INFINITY)
+
+    assert bstats.core.approx_eq(1.0, 1.0, 0.0, 0.0)
+    assert bstats.core.approx_eq(1.0, 1.0 + bstats.core.EPS, 1e-15, 0.0)
+    assert bstats.core.approx_eq(1000.0, 1000.001, 0.0, 1e-5)
+    assert !bstats.core.approx_eq(std.f64.NAN, std.f64.NAN, 1.0, 1.0)
+    assert !bstats.core.approx_eq(std.f64.INFINITY, 1.0, 1.0, 1.0)
+    assert bstats.core.approx_eq(std.f64.INFINITY, std.f64.INFINITY, 0.0, 0.0)
+
+    let v1: [f64; 1] = [42.0]
+    bstats.core.check_non_empty(v1, "qa")?
+    bstats.core.check_finite(v1, "qa")?
+    bstats.core.check_min_len(v1, 1, "qa")?
+
+    let empty: [f64; 0] = []
+    let r_emp = try { bstats.core.check_non_empty(empty, "qa")? }
+    match move r_emp {
+        .Err(.EmptyInput { .. }) => {}
+        _ => assert false
+    }
+
+    let r_nan = try { bstats.core.check_finite([1.0, std.f64.NAN], "qa")? }
+    match move r_nan {
+        .Err(.ContainsNan { .. }) => {}
+        _ => assert false
+    }
+
+    let r_inf = try { bstats.core.check_finite([1.0, std.f64.NEG_INFINITY], "qa")? }
+    match move r_inf {
+        .Err(.NonFinite { .. }) => {}
+        _ => assert false
+    }
+
+    let r_min = try { bstats.core.check_min_len(v1, 2, "qa")? }
+    match move r_min {
+        .Err(.InsufficientData { min_required, got, .. }) => {
+            assert min_required == 2 && got == 1
+        }
+        _ => assert false
+    }
+
+    let m_ok = bstats.core.Matrix.identity(2)
+    bstats.core.check_matrix_finite(m_ok, "qa")?
+    let m_nan = mk_mat(1, 2, [1.0, std.f64.NAN])
+    let r_mnan = try { bstats.core.check_matrix_finite(m_nan, "qa")? }
+    match move r_mnan {
+        .Err(.ContainsNan { .. }) => {}
+        _ => assert false
+    }
+    let m_inf = mk_mat(1, 2, [1.0, std.f64.INFINITY])
+    let r_minf = try { bstats.core.check_matrix_finite(m_inf, "qa")? }
+    match move r_minf {
+        .Err(.NonFinite { .. }) => {}
+        _ => assert false
+    }
+
+    let s0 = bstats.core.sort_f64([])?
+    assert s0.len() == 0
+    let s1 = bstats.core.sort_f64([5.0, -2.0, 5.0, 0.0])?
+    assert s1.len() == 4 && s1[0] == -2.0 && s1[3] == 5.0
+    let r_snan = try { bstats.core.sort_f64([std.f64.NAN])? }
+    match move r_snan {
+        .Err(.ContainsNan { .. }) => {}
+        _ => assert false
+    }
+}
+
+test "QA core: Matrix constructors, accessors, and error cases" {
+    let m0 = bstats.core.Matrix.zeros(1, 1)
+    assert m0.is_square() && m0.get(0, 0) == 0.0
+
+    let mf = bstats.core.Matrix.filled(2, 3, 7.0)
+    assert !mf.is_square() && mf.get(1, 2) == 7.0
+    mf.set(1, 2, -3.5)
+    assert mf.get_checked(1, 2)? == -3.5
+
+    let mi = bstats.core.Matrix.identity(1)
+    assert mi.get(0, 0) == 1.0
+
+    let md = bstats.core.Matrix.from_diag([3.0, -1.0])
+    let dg = md.diag()
+    assert dg.len() == 2 && dg[0] == 3.0 && dg[1] == -1.0
+    let rect_d = mk_mat(2, 3, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).diag()
+    assert rect_d.len() == 2 && rect_d[0] == 1.0 && rect_d[1] == 5.0
+
+    let raw: Vec<f64> = [9.0]
+    let m11 = bstats.core.Matrix.from_vec(1, 1, move raw)?
+    assert m11.row(0)?.len() == 1 && m11.col(0)?.len() == 1
+
+    let r0: Vec<f64> = [1.0, 2.0]
+    let r1: Vec<f64> = [3.0, 4.0]
+    let mr = bstats.core.Matrix.from_rows([r0, r1])?
+    assert mr.row(1)?[0] == 3.0 && mr.col(1)?[0] == 2.0
+
+    // Error paths: get_checked, row, col OutOfRange, from_vec/from_rows InvalidLength/EmptyInput
+    let r_gc_r = try { mr.get_checked(2, 0)? }
+    assert_stats_err_kind(r_gc_r is .Ok(_))
+    match move r_gc_r { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+
+    let r_gc_c = try { mr.get_checked(0, 2)? }
+    match move r_gc_c { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+
+    let r_row = try { mr.row(5)? }
+    match move r_row { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+
+    let r_col = try { mr.col(5)? }
+    match move r_col { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+
+    let bv: Vec<f64> = [1.0, 2.0]
+    let r_fv = try { bstats.core.Matrix.from_vec(2, 2, move bv)? }
+    match move r_fv { .Err(.InvalidLength { .. }) => {}, _ => assert false }
+
+    let empty_rows: Vec<Vec<f64>> = []
+    let r_fr_e = try { bstats.core.Matrix.from_rows(empty_rows)? }
+    match move r_fr_e { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+
+    let j0: Vec<f64> = [1.0, 2.0]
+    let j1: Vec<f64> = [3.0]
+    let r_fr_j = try { bstats.core.Matrix.from_rows([j0, j1])? }
+    match move r_fr_j { .Err(.InvalidLength { .. }) => {}, _ => assert false }
+}
+
+test "QA core: Rng all methods and boundary cases" {
+    let r = bstats.core.Rng.from_seed(0)
+    let u = r.next_u64()
+    let f = r.next_f64()
+    assert f >= 0.0 && f < 1.0
+    let fo = r.next_open01()
+    assert fo > 0.0 && fo < 1.0
+    let _ = u
+    assert r.next_below(1)? == 0
+    let b10 = r.next_below(10)?
+    assert b10 < 10
+    let z = r.next_normal()
+    assert bstats.core.is_finite(z)
+
+    let single: Vec<u64> = [42]
+    r.shuffle(mut single.view_of_mut())
+    assert single[0] == 42
+
+    let empty: Vec<u64> = []
+    r.shuffle(mut empty.view_of_mut())
+
+    let pair: Vec<u64> = [10, 20]
+    r.shuffle(mut pair.view_of_mut())
+    assert (pair[0] == 10 && pair[1] == 20) || (pair[0] == 20 && pair[1] == 10)
+
+    let bad_b = try { r.next_below(0)? }
+    match move bad_b { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+}
+
+test "QA linalg: vec_ops and mat_ops normal, edge, and error cases" {
+    let z_vec: [f64; 0] = []
+    assert bstats.linalg.dot(z_vec, z_vec)? == 0.0
+    assert bstats.linalg.norm2(z_vec)? == 0.0
+    assert bstats.linalg.norm2([0.0, 0.0])? == 0.0
+    assert bstats.linalg.norm1(z_vec)? == 0.0
+    assert bstats.linalg.vec_add(z_vec, z_vec)?.len() == 0
+    assert bstats.linalg.vec_sub(z_vec, z_vec)?.len() == 0
+    assert bstats.linalg.vec_scale([2.0, -3.0], 0.0)[0] == 0.0
+    let o = bstats.linalg.outer([2.0], [3.0, 4.0])
+    assert o.rows == 1 && o.cols == 2 && o.get(0, 1) == 8.0
+
+    // Errors on vec_ops
+    let r_dot_len = try { bstats.linalg.dot([1.0], [1.0, 2.0])? }
+    match move r_dot_len { .Err(.InvalidLength { .. }) => {}, _ => assert false }
+    let r_add_nan = try { bstats.linalg.vec_add([std.f64.NAN], [1.0])? }
+    match move r_add_nan { .Err(.ContainsNan { .. }) => {}, _ => assert false }
+    let r_sub_inf = try { bstats.linalg.vec_sub([1.0], [std.f64.INFINITY])? }
+    match move r_sub_inf { .Err(.NonFinite { .. }) => {}, _ => assert false }
+    let r_n1_nan = try { bstats.linalg.norm1([std.f64.NAN])? }
+    match move r_n1_nan { .Err(.ContainsNan { .. }) => {}, _ => assert false }
+    let r_n2_inf = try { bstats.linalg.norm2([std.f64.INFINITY])? }
+    match move r_n2_inf { .Err(.NonFinite { .. }) => {}, _ => assert false }
+
+    // mat_ops 1x1 and rectangular
+    let m11 = mk_mat(1, 1, [5.0])
+    assert bstats.linalg.transpose(m11).get(0, 0) == 5.0
+    assert bstats.linalg.matmul(m11, m11)?.get(0, 0) == 25.0
+    assert bstats.linalg.matvec(m11, [2.0])?[0] == 10.0
+    assert bstats.linalg.mat_add(m11, m11)?.get(0, 0) == 10.0
+    assert bstats.linalg.mat_sub(m11, m11)?.get(0, 0) == 0.0
+    assert bstats.linalg.mat_scale(m11, -2.0).get(0, 0) == -10.0
+    assert bstats.linalg.trace(m11)? == 5.0
+    assert bstats.linalg.frobenius_norm(bstats.core.Matrix.zeros(2, 2)) == 0.0
+    assert bstats.linalg.frobenius_norm(m11) == 5.0
+    assert bstats.linalg.xtx(m11).get(0, 0) == 25.0
+
+    // Error paths on mat_ops
+    let m12 = mk_mat(1, 2, [1.0, 2.0])
+    let r_mv = try { bstats.linalg.matvec(m12, [1.0])? }
+    match move r_mv { .Err(.DimensionMismatch { .. }) => {}, _ => assert false }
+    let r_ma = try { bstats.linalg.mat_add(m11, m12)? }
+    match move r_ma { .Err(.DimensionMismatch { .. }) => {}, _ => assert false }
+    let r_ms = try { bstats.linalg.mat_sub(m11, m12)? }
+    match move r_ms { .Err(.DimensionMismatch { .. }) => {}, _ => assert false }
+    let r_tr = try { bstats.linalg.trace(m12)? }
+    match move r_tr { .Err(.DimensionMismatch { .. }) => {}, _ => assert false }
+    let r_mm_nan = try { bstats.linalg.matmul(mk_mat(1, 1, [std.f64.NAN]), m11)? }
+    match move r_mm_nan { .Err(.ContainsNan { .. }) => {}, _ => assert false }
+}
+
+test "QA linalg: decompositions, solvers, eigen, svd, pinv edge & error paths" {
+    let empty_m = bstats.core.Matrix.zeros(0, 0)
+    let rect_m = mk_mat(2, 3, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+    let zero_2 = bstats.core.Matrix.zeros(2, 2)
+    let m11 = mk_mat(1, 1, [4.0])
+    let sing_2 = mk_mat(2, 2, [1.0, 2.0, 2.0, 4.0])
+    let asym_2 = mk_mat(2, 2, [1.0, 5.0, 0.0, 1.0])
+
+    // 1x1 positive path across all 14 decomp/eigen/svd functions
+    let lu1 = bstats.linalg.lu(m11)?
+    assert lu1.u.get(0, 0) == 4.0
+    let ch1 = bstats.linalg.cholesky(m11)?
+    assert ch1.l.get(0, 0) == 2.0
+    let qr1 = bstats.linalg.qr(m11)?
+    assert bstats.core.approx_eq(qr1.q.get(0, 0) * qr1.r.get(0, 0), 4.0, 1e-12, 1e-12)
+    assert bstats.linalg.solve(m11, [8.0])?[0] == 2.0
+    assert bstats.linalg.solve_mat(m11, mk_mat(1, 2, [8.0, -4.0]))?.get(0, 1) == -1.0
+    assert bstats.linalg.solve_cholesky(m11, [8.0])?[0] == 2.0
+    assert bstats.linalg.lstsq(m11, [8.0])?[0] == 2.0
+    assert bstats.linalg.inv(m11)?.get(0, 0) == 0.25
+    assert bstats.linalg.det(m11)? == 4.0
+    assert bstats.linalg.det(sing_2)? == 0.0
+    assert bstats.core.approx_eq(bstats.linalg.log_det_spd(m11)?, std.f64.ln(4.0), 1e-12, 1e-12)
+    let es1 = bstats.linalg.eigen_sym(m11)?
+    assert es1.values[0] == 4.0 && es1.vectors.get(0, 0) == 1.0
+    let eg1 = bstats.linalg.eigenvalues_general(m11)?
+    assert eg1.len() == 1 && eg1[0].re == 4.0 && eg1[0].im == 0.0
+    let eg_z = bstats.linalg.eigenvalues_general(zero_2)?
+    assert eg_z[0].re == 0.0 && eg_z[1].re == 0.0
+    let sv1 = bstats.linalg.svd(m11)?
+    assert sv1.s[0] == 4.0
+    let sv_z = bstats.linalg.svd(zero_2)?
+    assert sv_z.s[0] == 0.0 && sv_z.s[1] == 0.0
+    let pi1 = bstats.linalg.pinv(m11, 1e-12)?
+    assert pi1.get(0, 0) == 0.25
+
+    // EmptyInput on all
+    match try { bstats.linalg.lu(empty_m)? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.cholesky(empty_m)? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.qr(empty_m)? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.solve(empty_m, [])? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.solve_mat(empty_m, empty_m)? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.solve_cholesky(empty_m, [])? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.lstsq(empty_m, [])? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.inv(empty_m)? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.det(empty_m)? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.log_det_spd(empty_m)? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.eigen_sym(empty_m)? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.eigenvalues_general(empty_m)? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.svd(empty_m)? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.pinv(empty_m, 1e-12)? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+
+    // DimensionMismatch on non-square / mismatched RHS
+    match try { bstats.linalg.lu(rect_m)? } { .Err(.DimensionMismatch { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.cholesky(rect_m)? } { .Err(.DimensionMismatch { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.solve(rect_m, [1.0, 2.0])? } { .Err(.DimensionMismatch { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.solve(m11, [1.0, 2.0])? } { .Err(.DimensionMismatch { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.solve_mat(m11, mk_mat(2, 1, [1.0, 2.0]))? } { .Err(.DimensionMismatch { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.solve_cholesky(m11, [1.0, 2.0])? } { .Err(.DimensionMismatch { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.lstsq(rect_m, [1.0])? } { .Err(.DimensionMismatch { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.inv(rect_m)? } { .Err(.DimensionMismatch { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.det(rect_m)? } { .Err(.DimensionMismatch { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.eigen_sym(rect_m)? } { .Err(.DimensionMismatch { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.eigenvalues_general(rect_m)? } { .Err(.DimensionMismatch { .. }) => {}, _ => assert false }
+
+    // SingularMatrix / NotPositiveDefinite / OutOfRange
+    match try { bstats.linalg.lu(zero_2)? } { .Err(.SingularMatrix { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.inv(sing_2)? } { .Err(.SingularMatrix { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.solve(sing_2, [1.0, 2.0])? } { .Err(.SingularMatrix { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.cholesky(asym_2)? } { .Err(.NotPositiveDefinite { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.log_det_spd(zero_2)? } { .Err(.NotPositiveDefinite { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.solve_cholesky(zero_2, [1.0, 2.0])? } { .Err(.NotPositiveDefinite { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.eigen_sym(asym_2)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.pinv(m11, -0.1)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.linalg.pinv(m11, std.f64.NAN)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+}

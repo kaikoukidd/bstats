@@ -1,0 +1,578 @@
+namespace bstats.tests
+
+priv fn eval_poly_rev(coeffs: [f64], x: f64) -> f64 {
+    let n = coeffs.len()
+    if n == 0 {
+        return 0.0
+    }
+    let acc = coeffs[n - 1]
+    loop (i: u64 = n - 1) {
+        if i == 0 {
+            break acc
+        }
+        let idx = i - 1
+        acc = acc * x + coeffs[idx]
+        continue(idx)
+    }
+}
+
+/// Shapiro-Wilk test of normality using Royston (1995) Algorithm AS R94 (3 <= n <= 5000).
+pub fn shapiro_wilk(xs: [f64]) -> TestResult fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(xs, "shapiro_wilk")?
+    bstats.core.check_finite(xs, "shapiro_wilk")?
+    let n = xs.len()
+    if n < 3 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 3,
+            got: n,
+            context: "shapiro_wilk requires at least 3 observations",
+        }
+    }
+    if n > 5000 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "xs",
+            message: "shapiro_wilk supports n <= 5000",
+        }
+    }
+
+    let sorted = bstats.core.sort_f64(xs)?
+    let x_min = sorted[0]
+    let rng = sorted[n - 1] - x_min
+    if rng == 0.0 {
+        fail bstats.core.StatsError.ZeroVariance { context: "shapiro_wilk" }
+    }
+
+    // Shift by x_min (and scale if range is tiny or offset is huge) to preserve full precision.
+    let work: Vec<f64> = Vec.with_capacity(n)
+    let scale_down = rng < 1e-10 || std.f64.abs(x_min) > 1e6 * rng
+    for i in 0..n {
+        let shifted = sorted[i] - x_min
+        if scale_down {
+            work.push(shifted / rng)
+        } else {
+            work.push(shifted)
+        }
+    }
+
+    let nn2 = n / 2
+    let a: Vec<f64> = Vec.filled(nn2 + 1, 0.0)
+
+    if n == 3 {
+        a[1] = 0.70710678118654752440
+    } else {
+        let an = n.to_f64()
+        let an25 = an + 0.25
+        let summ2: f64 = 0.0
+        for i in 1..=nn2 {
+            let p_i = (i.to_f64() - 0.375) / an25
+            let m_i = bstats.distributions.qnorm(p_i, 0.0, 1.0)?
+            a[i] = m_i
+            summ2 += m_i * m_i
+        }
+        summ2 *= 2.0
+        let ssumm2 = std.f64.sqrt(summ2)
+        let rsn = 1.0 / std.f64.sqrt(an)
+
+        let c1: [f64; 6] = [0.0, 0.221157, -0.147981, -2.07119, 4.434685, -2.706056]
+        let c2: [f64; 6] = [0.0, 0.042981, -0.293762, -1.752461, 5.682633, -3.582633]
+
+        let a1 = eval_poly_rev(c1, rsn) - a[1] / ssumm2
+        let i1: u64 = 2
+        let fac: f64 = 1.0
+        if n > 5 {
+            i1 = 3
+            let a2 = -a[2] / ssumm2 + eval_poly_rev(c2, rsn)
+            let denom = 1.0 - 2.0 * a1 * a1 - 2.0 * a2 * a2
+            let numer = summ2 - 2.0 * a[1] * a[1] - 2.0 * a[2] * a[2]
+            fac = std.f64.sqrt(numer / denom)
+            a[2] = a2
+        } else {
+            let denom = 1.0 - 2.0 * a1 * a1
+            let numer = summ2 - 2.0 * a[1] * a[1]
+            fac = std.f64.sqrt(numer / denom)
+        }
+        a[1] = a1
+        for i in i1..=nn2 {
+            a[i] = -a[i] / fac
+        }
+    }
+
+    let w_num: f64 = 0.0
+    for i in 1..=nn2 {
+        w_num += a[i] * (work[n - i] - work[i - 1])
+    }
+    let m_work = mean_raw(work)
+    let ss = sum_sq_dev_raw(work, m_work)
+    if ss <= 0.0 {
+        fail bstats.core.StatsError.ZeroVariance { context: "shapiro_wilk" }
+    }
+
+    let w = (w_num * w_num) / ss
+    if w > 1.0 {
+        w = 1.0
+    }
+
+    let p_val: f64 = 1.0
+    if n == 3 {
+        let stqr = 1.0471975511965977462 // asin(sqrt(0.75)) = pi / 3
+        let arg = std.f64.clamp(std.f64.sqrt(w), 0.0, 1.0)
+        p_val = (6.0 / std.f64.PI) * (std.f64.asin(arg) - stqr)
+    } else {
+        let w1 = 1.0 - w
+        if w1 <= 0.0 {
+            p_val = 1.0
+        } else {
+            let y = std.f64.ln(w1)
+            if n <= 11 {
+                let an = n.to_f64()
+                let g_c: [f64; 2] = [-2.273, 0.459]
+                let c3: [f64; 4] = [0.5440, -0.39978, 0.025054, -6.714e-4]
+                let c4: [f64; 4] = [1.3822, -0.77857, 0.062767, -0.0020322]
+                let gamma = eval_poly_rev(g_c, an)
+                if y >= gamma {
+                    p_val = 0.0
+                } else {
+                    let y_t = -std.f64.ln(gamma - y)
+                    let m = eval_poly_rev(c3, an)
+                    let s = std.f64.exp(eval_poly_rev(c4, an))
+                    p_val = bstats.distributions.pnorm_upper((y_t - m) / s, 0.0, 1.0)?
+                }
+            } else {
+                let xx = std.f64.ln(n.to_f64())
+                let c5: [f64; 4] = [-1.5861, -0.31082, -0.083751, 0.0038915]
+                let c6: [f64; 3] = [-0.4803, -0.082676, 0.0030302]
+                let m = eval_poly_rev(c5, xx)
+                let s = std.f64.exp(eval_poly_rev(c6, xx))
+                p_val = bstats.distributions.pnorm_upper((y - m) / s, 0.0, 1.0)?
+            }
+        }
+    }
+
+    TestResult {
+        statistic: w,
+        p_value: clamp_pval(p_val),
+        df1: .None,
+        df2: .None,
+        estimate: .None,
+        ci_lower: .None,
+        ci_upper: .None,
+        method: "Shapiro-Wilk normality test",
+    }
+}
+
+/// Jarque-Bera test of normality matching tseries::jarque.bera.test.
+pub fn jarque_bera(xs: [f64]) -> TestResult fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(xs, "jarque_bera")?
+    bstats.core.check_finite(xs, "jarque_bera")?
+    bstats.core.check_min_len(xs, 2, "jarque_bera")?
+
+    let s = bstats.descriptive.skewness(xs)?
+    let k = bstats.descriptive.kurtosis(xs)?
+    let nf = xs.len().to_f64()
+    let jb = (nf / 6.0) * (s * s + 0.25 * k * k)
+    let p_val = bstats.distributions.gammainc_upper(1.0, 0.5 * jb)?
+
+    TestResult {
+        statistic: jb,
+        p_value: clamp_pval(p_val),
+        df1: .Some(2.0),
+        df2: .None,
+        estimate: .None,
+        ci_lower: .None,
+        ci_upper: .None,
+        method: "Jarque-Bera test",
+    }
+}
+
+priv fn ks_asymptotic_pval(z: f64) -> f64 {
+    if z <= 0.0 {
+        return 1.0
+    }
+    if z < 1.0 {
+        let z2 = z * z
+        let pi2 = std.f64.PI * std.f64.PI
+        let sum: f64 = 0.0
+        for k in 1..=20 {
+            let odd = (2 * k - 1).to_f64()
+            let term = std.f64.exp(-(odd * odd * pi2) / (8.0 * z2))
+            sum += term
+            if term <= sum * 1e-16 {
+                break
+            }
+        }
+        let cdf = (std.f64.sqrt(2.0 * std.f64.PI) / z) * sum
+        return clamp_pval(1.0 - cdf)
+    }
+    let z2 = z * z
+    let sum: f64 = 0.0
+    for k in 1..=40 {
+        let kf = k.to_f64()
+        let term = std.f64.exp(-2.0 * kf * kf * z2)
+        if (k % 2) == 1 {
+            sum += term
+        } else {
+            sum -= term
+        }
+        if term <= std.f64.abs(sum) * 1e-16 {
+            break
+        }
+    }
+    clamp_pval(2.0 * sum)
+}
+
+priv fn ks_mat_mul(a: [f64], b: [f64], m: u64) -> Vec<f64> {
+    let c: Vec<f64> = Vec.filled(m * m, 0.0)
+    for i in 0..m {
+        let a_row = i * m
+        let c_row = i * m
+        for r in 0..m {
+            let air = a[a_row + r]
+            if air != 0.0 {
+                let b_row = r * m
+                for j in 0..m {
+                    c[c_row + j] += air * b[b_row + j]
+                }
+            }
+        }
+    }
+    c
+}
+
+priv fn rescale_mat(mut a: [f64], k_idx: u64, m: u64, exp10: i64) -> i64 {
+    let piv = a[k_idx * m + k_idx]
+    if piv > 1e140 {
+        for i in 0..(m * m) {
+            a[i] *= 1e-140
+        }
+        exp10 + 140
+    } else if piv > 0.0 && piv < 1e-140 {
+        for i in 0..(m * m) {
+            a[i] *= 1e140
+        }
+        exp10 - 140
+    } else {
+        exp10
+    }
+}
+
+// Marsaglia-Tsang-Wang (2003) exact 1-sample Kolmogorov CDF P(D_n <= d).
+priv fn ks_mtw_cdf(n: u64, d: f64) -> f64 {
+    if d <= 0.0 {
+        return 0.0
+    }
+    if d >= 1.0 {
+        return 1.0
+    }
+    let nf = n.to_f64()
+    let s = d * d * nf
+    if s > 7.24 || (s > 3.76 && n > 99) {
+        let p = 2.0 * std.f64.exp(-(2.000071 + 0.331 / std.f64.sqrt(nf) + 1.409 / nf) * s)
+        return clamp_pval(1.0 - p)
+    }
+
+    let k = std.f64.floor(nf * d).to_u64() + 1
+    let m = 2 * k - 1
+    let h = k.to_f64() - nf * d
+    let mat_h: Vec<f64> = Vec.filled(m * m, 0.0)
+    for i in 0..m {
+        for j in 0..m {
+            if i + 1 >= j {
+                mat_h[i * m + j] = 1.0
+            }
+        }
+    }
+    for i in 0..m {
+        mat_h[i * m] -= std.f64.pow(h, (i + 1).to_f64())
+        mat_h[(m - 1) * m + i] -= std.f64.pow(h, (m - i).to_f64())
+    }
+    if 2.0 * h - 1.0 > 0.0 {
+        mat_h[(m - 1) * m] += std.f64.pow(2.0 * h - 1.0, m.to_f64())
+    }
+    for i in 0..m {
+        for j in 0..m {
+            if i + 1 > j {
+                let g_max = i + 1 - j
+                let denom: f64 = 1.0
+                for g in 1..=g_max {
+                    denom *= g.to_f64()
+                }
+                mat_h[i * m + j] /= denom
+            }
+        }
+    }
+
+    let k_idx = k - 1
+    let q_mat: Vec<f64> = Vec.filled(m * m, 0.0)
+    for i in 0..m {
+        q_mat[i * m + i] = 1.0
+    }
+    let eq: i64 = 0
+    let b_mat = mat_h
+    let eb: i64 = 0
+    let rem = n
+    loop (iter: u64 = 0) {
+        if rem == 0 {
+            break
+        }
+        if (rem % 2) == 1 {
+            q_mat = ks_mat_mul(q_mat, b_mat, m)
+            eq += eb
+            eq = rescale_mat(mut q_mat.view_of_mut(), k_idx, m, eq)
+        }
+        rem /= 2
+        if rem > 0 {
+            b_mat = ks_mat_mul(b_mat, b_mat, m)
+            eb *= 2
+            eb = rescale_mat(mut b_mat.view_of_mut(), k_idx, m, eb)
+        }
+        continue(iter + 1)
+    }
+
+    let s_val = q_mat[k_idx * m + k_idx]
+    for i in 1..=n {
+        s_val = (s_val * i.to_f64()) / nf
+        if s_val > 0.0 && s_val < 1e-140 {
+            s_val *= 1e140
+            eq -= 140
+        }
+    }
+    if eq != 0 {
+        s_val *= std.f64.pow(10.0, eq.to_f64())
+    }
+    clamp_pval(s_val)
+}
+
+/// One-sample Kolmogorov-Smirnov test against Normal(mean, sd) matching stats::ks.test.
+pub fn ks_test_normal(xs: [f64], mean: f64, sd: f64) -> TestResult fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(xs, "ks_test_normal")?
+    bstats.core.check_finite(xs, "ks_test_normal")?
+    if std.f64.is_nan(mean) || !std.f64.is_finite(mean) {
+        fail bstats.core.StatsError.NonFinite { context: "ks_test_normal: mean" }
+    }
+    if std.f64.is_nan(sd) || !std.f64.is_finite(sd) {
+        fail bstats.core.StatsError.NonFinite { context: "ks_test_normal: sd" }
+    }
+    if sd <= 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "sd",
+            message: "sd must be > 0",
+        }
+    }
+
+    let sorted = bstats.core.sort_f64(xs)?
+    let n = sorted.len()
+    let nf = n.to_f64()
+    let has_ties = false
+    for i in 1..n {
+        if sorted[i] == sorted[i - 1] {
+            has_ties = true
+            break
+        }
+    }
+
+    let d_stat: f64 = 0.0
+    for i in 0..n {
+        let f_i = bstats.distributions.pnorm(sorted[i], mean, sd)?
+        let lo = i.to_f64() / nf
+        let hi = (i + 1).to_f64() / nf
+        let d_minus = f_i - lo
+        let d_plus = hi - f_i
+        if d_minus > d_stat {
+            d_stat = d_minus
+        }
+        if d_plus > d_stat {
+            d_stat = d_plus
+        }
+    }
+
+    let use_exact = n < 100 && !has_ties
+    let p_val = if use_exact {
+        clamp_pval(1.0 - ks_mtw_cdf(n, d_stat))
+    } else {
+        ks_asymptotic_pval(std.f64.sqrt(nf) * d_stat)
+    }
+
+    let method_name = if use_exact {
+        "Exact one-sample Kolmogorov-Smirnov test"
+    } else {
+        "Asymptotic one-sample Kolmogorov-Smirnov test"
+    }
+
+    TestResult {
+        statistic: d_stat,
+        p_value: p_val,
+        df1: .None,
+        df2: .None,
+        estimate: .None,
+        ci_lower: .None,
+        ci_upper: .None,
+        method: method_name,
+    }
+}
+
+// Kim-Jennrich (1970) exact two-sample Kolmogorov-Smirnov DP (no ties).
+priv fn ks_two_sample_exact_pval(nx: u64, ny: u64, d_stat: f64) -> f64 {
+    let nxf = nx.to_f64()
+    let nyf = ny.to_f64()
+    let bound = d_stat * nxf * nyf - 1e-9
+    let dp: Vec<f64> = Vec.filled(ny + 1, 0.0)
+    dp[0] = 1.0
+    for i in 0..=nx {
+        for j in 0..=ny {
+            if i == 0 && j == 0 {
+                continue
+            }
+            let diff = std.f64.abs(i.to_f64() * nyf - j.to_f64() * nxf)
+            if diff >= bound {
+                dp[j] = 0.0
+            } else {
+                let denom = (i + j).to_f64()
+                let from_top = if i > 0 { (i.to_f64() / denom) * dp[j] } else { 0.0 }
+                let from_left = if j > 0 { (j.to_f64() / denom) * dp[j - 1] } else { 0.0 }
+                dp[j] = from_top + from_left
+            }
+        }
+    }
+    clamp_pval(1.0 - dp[ny])
+}
+
+/// Two-sample Kolmogorov-Smirnov test matching stats::ks.test.
+pub fn ks_test_two_sample(x: [f64], y: [f64]) -> TestResult fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x, "ks_test_two_sample: x")?
+    bstats.core.check_non_empty(y, "ks_test_two_sample: y")?
+    bstats.core.check_finite(x, "ks_test_two_sample: x")?
+    bstats.core.check_finite(y, "ks_test_two_sample: y")?
+
+    let sx = bstats.core.sort_f64(x)?
+    let sy = bstats.core.sort_f64(y)?
+    let nx = sx.len()
+    let ny = sy.len()
+    let nxf = nx.to_f64()
+    let nyf = ny.to_f64()
+
+    let ix: u64 = 0
+    let iy: u64 = 0
+    let d_stat: f64 = 0.0
+    let has_ties = false
+    let prev_val: f64 = 0.0
+    let have_prev = false
+
+    while ix < nx || iy < ny {
+        let cur: f64 = if ix < nx && iy < ny {
+            if sx[ix] <= sy[iy] { sx[ix] } else { sy[iy] }
+        } else if ix < nx {
+            sx[ix]
+        } else {
+            sy[iy]
+        }
+        if have_prev && cur == prev_val {
+            has_ties = true
+        }
+        prev_val = cur
+        have_prev = true
+
+        let count_x: u64 = 0
+        while ix < nx && sx[ix] == cur {
+            ix += 1
+            count_x += 1
+        }
+        let count_y: u64 = 0
+        while iy < ny && sy[iy] == cur {
+            iy += 1
+            count_y += 1
+        }
+        if count_x + count_y > 1 {
+            has_ties = true
+        }
+        let diff = std.f64.abs(ix.to_f64() / nxf - iy.to_f64() / nyf)
+        if diff > d_stat {
+            d_stat = diff
+        }
+    }
+
+    let prod_check = nx <= 10000 / ny
+    let use_exact = !has_ties && prod_check && (nx * ny < 10000)
+    let p_val = if use_exact {
+        ks_two_sample_exact_pval(nx, ny, d_stat)
+    } else {
+        let n_eff = (nxf * nyf) / (nxf + nyf)
+        ks_asymptotic_pval(std.f64.sqrt(n_eff) * d_stat)
+    }
+
+    let method_name = if use_exact {
+        "Exact two-sample Kolmogorov-Smirnov test"
+    } else {
+        "Asymptotic two-sample Kolmogorov-Smirnov test"
+    }
+
+    TestResult {
+        statistic: d_stat,
+        p_value: p_val,
+        df1: .None,
+        df2: .None,
+        estimate: .None,
+        ci_lower: .None,
+        ci_upper: .None,
+        method: method_name,
+    }
+}
+
+/// Anderson-Darling test for normality: raw A^2 matching scipy.stats.anderson
+/// and Stephens (1986) A*^2 piecewise p-value matching nortest::ad.test.
+pub fn anderson_darling(xs: [f64]) -> TestResult fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(xs, "anderson_darling")?
+    bstats.core.check_finite(xs, "anderson_darling")?
+    bstats.core.check_min_len(xs, 2, "anderson_darling")?
+    if all_equal(xs) {
+        fail bstats.core.StatsError.ZeroVariance { context: "anderson_darling" }
+    }
+
+    let sorted = bstats.core.sort_f64(xs)?
+    let n = sorted.len()
+    let nf = n.to_f64()
+    let m = mean_raw(sorted)
+    let ss = sum_sq_dev_raw(sorted, m)
+    if ss <= 0.0 {
+        fail bstats.core.StatsError.ZeroVariance { context: "anderson_darling" }
+    }
+    let s = std.f64.sqrt(ss / (nf - 1.0))
+
+    let log_lo: Vec<f64> = Vec.with_capacity(n)
+    let log_hi: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let z = (sorted[i] - m) / s
+        let p_lo = std.f64.max(1e-300, bstats.distributions.pnorm(z, 0.0, 1.0)?)
+        let p_hi = std.f64.max(1e-300, bstats.distributions.pnorm_upper(z, 0.0, 1.0)?)
+        log_lo.push(std.f64.ln(p_lo))
+        log_hi.push(std.f64.ln(p_hi))
+    }
+
+    let sum_term: f64 = 0.0
+    for i in 0..n {
+        let w = (2 * i + 1).to_f64()
+        sum_term += w * (log_lo[i] + log_hi[n - 1 - i])
+    }
+    let a2 = -nf - sum_term / nf
+    let a2_star = a2 * (1.0 + 0.75 / nf + 2.25 / (nf * nf))
+
+    let p_val = if a2_star >= 0.6 {
+        std.f64.exp(1.2937 - 5.709 * a2_star + 0.0186 * a2_star * a2_star)
+    } else if a2_star > 0.34 {
+        std.f64.exp(0.9177 - 4.279 * a2_star - 1.38 * a2_star * a2_star)
+    } else if a2_star > 0.2 {
+        1.0 - std.f64.exp(-8.318 + 42.796 * a2_star - 59.938 * a2_star * a2_star)
+    } else {
+        1.0 - std.f64.exp(-13.436 + 101.14 * a2_star - 223.73 * a2_star * a2_star)
+    }
+
+    TestResult {
+        statistic: a2,
+        p_value: clamp_pval(p_val),
+        df1: .None,
+        df2: .None,
+        estimate: .None,
+        ci_lower: .None,
+        ci_upper: .None,
+        method: "Anderson-Darling normality test",
+    }
+}

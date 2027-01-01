@@ -1,0 +1,225 @@
+namespace blood_stats_compare
+
+priv fn fail_param(param: str, message: str) -> bstats.core.StatsError {
+    bstats.core.StatsError.OutOfRange {
+        param: param.clone(),
+        message: message.clone(),
+    }
+}
+
+priv fn read_f64_vec(c: std.json.Cursor, key: str) -> Vec<f64> fails { std.json.Bad } {
+    c.field(key)?.decode<Vec<f64>>()?
+}
+
+priv fn read_opt_f64_vec(c: std.json.Cursor, key: str) -> Vec<Option<f64>> fails { std.json.Bad } {
+    c.field(key)?.decode<Vec<Option<f64>>>()?
+}
+
+priv fn read_u64_vec(c: std.json.Cursor, key: str) -> Vec<u64> fails { std.json.Bad } {
+    c.field(key)?.decode<Vec<u64>>()?
+}
+
+priv fn read_groups(c: std.json.Cursor, key: str) -> Vec<Vec<f64>> fails { std.json.Bad } {
+    c.field(key)?.decode<Vec<Vec<f64>>>()?
+}
+
+priv fn read_matrix(c: std.json.Cursor, key: str) -> bstats.core.Matrix fails { bstats.core.StatsError, std.json.Bad } {
+    let mc = c.field(key)?
+    let rows = mc.field("rows")?.as_u64()?
+    let cols = mc.field("cols")?.as_u64()?
+    let data = mc.field("data")?.decode<Vec<f64>>()?
+    bstats.core.Matrix.from_vec(rows, cols, move data)?
+}
+
+priv fn write_f64_vec(mut w: std.json.Writer, name: str, xs: [f64]) {
+    w.field_array(name, { mut aw =>
+        for x in xs {
+            aw.f64(x)
+        }
+    })
+}
+
+priv fn write_u64_vec(mut w: std.json.Writer, name: str, xs: [u64]) {
+    w.field_array(name, { mut aw =>
+        for x in xs {
+            aw.u64(x)
+        }
+    })
+}
+
+priv fn write_bool_vec(mut w: std.json.Writer, name: str, xs: [bool]) {
+    w.field_array(name, { mut aw =>
+        for x in xs {
+            aw.bool(x)
+        }
+    })
+}
+
+priv fn write_opt_f64(mut w: std.json.Writer, name: str, v: Option<f64>) {
+    match v {
+        .Some(x) => w.field_f64(name, x)
+        .None => w.field_null(name)
+    }
+}
+
+priv fn write_matrix(mut w: std.json.Writer, name: str, m: bstats.core.Matrix) {
+    w.field_object(name, { mut mw =>
+        mw.field_u64("rows", m.rows)
+        mw.field_u64("cols", m.cols)
+        write_f64_vec(mut mw, "data", m.data)
+    })
+}
+
+priv fn write_test_result_fields(mut w: std.json.Writer, r: bstats.tests.TestResult) {
+    w.field_f64("statistic", r.statistic)
+    w.field_f64("p_value", r.p_value)
+    write_opt_f64(mut w, "df1", r.df1)
+    write_opt_f64(mut w, "df2", r.df2)
+    write_opt_f64(mut w, "estimate", r.estimate)
+    write_opt_f64(mut w, "ci_lower", r.ci_lower)
+    write_opt_f64(mut w, "ci_upper", r.ci_upper)
+    w.field_str("method", r.method)
+}
+
+priv fn write_test_result(r: bstats.tests.TestResult) -> str {
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_test_result_fields(mut ow, r)
+    })
+    w.finish()
+}
+
+priv fn dispatch(cmd: str, input_json: str) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let trimmed = input_json.trim()
+    let payload = if trimmed.is_empty() { "{}" } else { trimmed }
+    let c = std.json.Cursor.new(std.bytes.of_str(payload))
+
+    match cmd {
+        // Linalg
+        "linalg_lu" => handle_linalg_lu(c)?,
+        "linalg_cholesky" => handle_linalg_cholesky(c)?,
+        "linalg_qr" => handle_linalg_qr(c)?,
+        "linalg_svd" => handle_linalg_svd(c)?,
+        "linalg_pinv" => handle_linalg_pinv(c)?,
+        "linalg_eigen_sym" => handle_linalg_eigen_sym(c)?,
+        "linalg_eigen_general" => handle_linalg_eigen_general(c)?,
+        "linalg_solve" => handle_linalg_solve(c)?,
+        "linalg_lstsq" => handle_linalg_lstsq(c)?,
+        "linalg_det_inv" => handle_linalg_det_inv(c)?,
+
+        // Optim
+        "optim_minimize" => handle_optim_minimize(c)?,
+        "optim_mle_normal" => handle_optim_mle_normal(c)?,
+
+        // Preprocess
+        "preprocess_impute" => handle_preprocess_impute(c)?,
+        "preprocess_outliers" => handle_preprocess_outliers(c)?,
+        "preprocess_scale" => handle_preprocess_scale(c)?,
+        "preprocess_boxcox" => handle_preprocess_boxcox(c)?,
+
+        // Descriptive
+        "descriptive_summary" => handle_descriptive_summary(c)?,
+        "descriptive_cor" => handle_descriptive_cor(c)?,
+
+        // Distributions
+        "dist_eval" => handle_dist_eval(c)?,
+
+        // Metrics
+        "metrics_eval" => handle_metrics_eval(c)?,
+
+        // Hypothesis & diagnostic tests
+        "test_eval" => handle_test_eval(c)?,
+
+        // Time Series
+        "ts_ops" => handle_ts_ops(c)?,
+        "ts_decompose_classical" => handle_ts_decompose_classical(c)?,
+        "ts_stl" => handle_ts_stl(c)?,
+        "ts_stationarity" => handle_ts_stationarity(c)?,
+        "ts_smoothing" => handle_ts_smoothing(c)?,
+        "ts_arima" => handle_ts_arima(c)?,
+        "ts_garch" => handle_ts_garch(c)?,
+
+        // Regression
+        "reg_ols" => handle_reg_ols(c)?,
+        "reg_poly" => handle_reg_poly(c)?,
+        "reg_logistic" => handle_reg_logistic(c)?,
+        "reg_regularized" => handle_reg_regularized(c)?,
+        "reg_econometrics" => handle_reg_econometrics(c)?,
+        "reg_phase9_ext" => handle_reg_phase9_ext(c)?,
+        "test_phase9_ext" => handle_test_phase9_ext(c)?,
+        "ts_phase9_ext" => handle_ts_phase9_ext(c)?,
+        "dist_tukey" => handle_dist_tukey(c)?,
+
+        // Multivariate & Resampling
+        "multi_pca" => handle_multi_pca(c)?,
+        "multi_kmeans" => handle_multi_kmeans(c)?,
+        "resamp_bootstrap" => handle_resamp_bootstrap(c)?,
+        "resamp_kfold" => handle_resamp_kfold(c)?,
+
+        // Visualization
+        "viz_all" => handle_viz_all(c)?,
+
+        _ => fail fail_param("command", "unknown compare command: ${cmd}"),
+    }
+}
+
+priv fn write_err_json(msg: str) needs { std.sys.Stdio } {
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        ow.field_str("error", msg)
+    })
+    let out = "${w.finish()}\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(out)) catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln(msg)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() == 0 {
+            write_err_json("usage: blood_stats_compare <command> < input.json")
+            return 2u8
+        }
+        let cmd = args[0]
+
+        let raw_bytes = std.sys.Stdio.read_all_bytes(std.u64.MAX) catch {
+            std.sys.IoError { path, .. } => {
+                write_err_json("stdin read error: ${path}")
+                return 1u8
+            }
+        }
+        let input_str = raw_bytes.to_str() catch {
+            std.Malformed { at } => {
+                write_err_json("stdin is not valid UTF-8 at byte ${std.text.show(at)}")
+                return 1u8
+            }
+        }
+
+        let res: Result<str, bstats.core.StatsError> = try {
+            dispatch(cmd, input_str) catch {
+                std.json.Bad { at, .. } => {
+                    write_err_json("JSON decode error at byte ${std.text.show(at)}")
+                    return 1u8
+                }
+                _ => ?
+            }
+        }
+        match move res {
+            .Ok(json_out) => {
+                let out = "${json_out}\n"
+                std.sys.Stdio.write_out(std.bytes.of_str(out)) catch {
+                    std.sys.IoError { path, .. } => {
+                        write_err_json("stdout write error: ${path}")
+                        return 1u8
+                    }
+                }
+                0u8
+            }
+            .Err(se) => {
+                write_err_json("StatsError: ${std.text.show(se)}")
+                1u8
+            }
+        }
+    }
+}

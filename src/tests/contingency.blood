@@ -1,0 +1,330 @@
+namespace bstats.tests
+
+/// Pearson's Chi-squared goodness-of-fit test matching stats::chisq.test(x, p = ...).
+pub fn chisq_gof(observed: [f64], expected_probs: [f64]) -> TestResult fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(observed, "chisq_gof: observed")?
+    if observed.len() != expected_probs.len() {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: observed.len(),
+            got: expected_probs.len(),
+            context: "chisq_gof",
+        }
+    }
+    bstats.core.check_finite(observed, "chisq_gof: observed")?
+    bstats.core.check_finite(expected_probs, "chisq_gof: expected_probs")?
+    let k = observed.len()
+    if k < 2 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 2,
+            got: k,
+            context: "chisq_gof requires at least 2 categories",
+        }
+    }
+
+    let total_obs: f64 = 0.0
+    let total_prob: f64 = 0.0
+    for i in 0..k {
+        if observed[i] < 0.0 {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "observed",
+                message: "observed counts must be >= 0",
+            }
+        }
+        if expected_probs[i] <= 0.0 {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "expected_probs",
+                message: "expected probabilities must be > 0",
+            }
+        }
+        total_obs += observed[i]
+        total_prob += expected_probs[i]
+    }
+    if total_obs <= 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "observed",
+            message: "at least one entry of observed must be > 0",
+        }
+    }
+    if std.f64.abs(total_prob - 1.0) > 1e-6 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "expected_probs",
+            message: "probabilities must sum to 1",
+        }
+    }
+
+    let stat: f64 = 0.0
+    for i in 0..k {
+        let p_i = expected_probs[i] / total_prob
+        let exp_i = total_obs * p_i
+        let diff = observed[i] - exp_i
+        stat += (diff * diff) / exp_i
+    }
+
+    let df = (k - 1).to_f64()
+    let p_val = bstats.distributions.gammainc_upper(0.5 * df, 0.5 * stat)?
+
+    TestResult {
+        statistic: stat,
+        p_value: clamp_pval(p_val),
+        df1: .Some(df),
+        df2: .None,
+        estimate: .None,
+        ci_lower: .None,
+        ci_upper: .None,
+        method: "Chi-squared test for given probabilities",
+    }
+}
+
+/// Pearson's Chi-squared test of independence for an r x c contingency table
+/// with optional Yates continuity correction for 2 x 2 tables.
+pub fn chisq_independence(table: bstats.core.Matrix, yates: bool) -> TestResult fails { bstats.core.StatsError } {
+    if table.rows == 0 || table.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "chisq_independence" }
+    }
+    if table.rows < 2 || table.cols < 2 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "table",
+            message: "contingency table must be at least 2 x 2",
+        }
+    }
+    bstats.core.check_matrix_finite(table, "chisq_independence")?
+
+    let r = table.rows
+    let c = table.cols
+    let row_sums: Vec<f64> = Vec.filled(r, 0.0)
+    let col_sums: Vec<f64> = Vec.filled(c, 0.0)
+    let total: f64 = 0.0
+
+    for i in 0..r {
+        for j in 0..c {
+            let v = table.get(i, j)
+            if v < 0.0 {
+                fail bstats.core.StatsError.OutOfRange {
+                    param: "table",
+                    message: "contingency table entries must be >= 0",
+                }
+            }
+            row_sums[i] += v
+            col_sums[j] += v
+            total += v
+        }
+    }
+
+    if total <= 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "table",
+            message: "contingency table sum must be > 0",
+        }
+    }
+    for i in 0..r {
+        if row_sums[i] <= 0.0 {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "table",
+                message: "all row sums must be > 0",
+            }
+        }
+    }
+    for j in 0..c {
+        if col_sums[j] <= 0.0 {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "table",
+                message: "all column sums must be > 0",
+            }
+        }
+    }
+
+    let apply_yates = yates && r == 2 && c == 2
+    let stat: f64 = 0.0
+    for i in 0..r {
+        for j in 0..c {
+            let obs = table.get(i, j)
+            let exp = (row_sums[i] * col_sums[j]) / total
+            let diff = std.f64.abs(obs - exp)
+            if apply_yates {
+                diff = std.f64.max(0.0, diff - 0.5)
+            }
+            stat += (diff * diff) / exp
+        }
+    }
+
+    let df = ((r - 1) * (c - 1)).to_f64()
+    let p_val = bstats.distributions.gammainc_upper(0.5 * df, 0.5 * stat)?
+    let method_name = if apply_yates {
+        "Pearson's Chi-squared test with Yates' continuity correction"
+    } else {
+        "Pearson's Chi-squared test"
+    }
+
+    TestResult {
+        statistic: stat,
+        p_value: clamp_pval(p_val),
+        df1: .Some(df),
+        df2: .None,
+        estimate: .None,
+        ci_lower: .None,
+        ci_upper: .None,
+        method: method_name,
+    }
+}
+
+priv fn log_choose(n: u64, k: u64) -> f64 {
+    if k > n {
+        return std.f64.NEG_INFINITY
+    }
+    if k == 0 || k == n {
+        return 0.0
+    }
+    bstats.distributions.lgamma((n + 1).to_f64())
+        - bstats.distributions.lgamma((k + 1).to_f64())
+        - bstats.distributions.lgamma((n - k + 1).to_f64())
+}
+
+priv fn noncentral_hyper_mean(log_dc: [f64], lo: u64, eta: f64) -> f64 {
+    let len = log_dc.len()
+    let max_lp = std.f64.NEG_INFINITY
+    let shifted: Vec<f64> = Vec.with_capacity(len)
+    for idx in 0..len {
+        let x = (lo + idx).to_f64()
+        let v = log_dc[idx] + eta * x
+        shifted.push(v)
+        if v > max_lp {
+            max_lp = v
+        }
+    }
+    let w_sum: f64 = 0.0
+    let wx_sum: f64 = 0.0
+    for idx in 0..len {
+        let d = shifted[idx] - max_lp
+        if d > -745.0 {
+            let w = std.f64.exp(d)
+            w_sum += w
+            wx_sum += w * (lo + idx).to_f64()
+        }
+    }
+    wx_sum / w_sum
+}
+
+/// Fisher's exact test for a 2 x 2 contingency table [[a, b], [c, d]]
+/// computed in log-space via lgamma, matching stats::fisher.test.
+pub fn fisher_exact(a: u64, b: u64, c: u64, d: u64, alt: Alternative) -> TestResult fails { bstats.core.StatsError } {
+    let m = a + c
+    let n = b + d
+    let k = a + b
+    let tot = m + n
+    if tot == 0 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 1,
+            got: 0,
+            context: "fisher_exact requires non-empty table",
+        }
+    }
+
+    let lo: u64 = if k > n { k - n } else { 0 }
+    let hi: u64 = if k < m { k } else { m }
+    let len = hi - lo + 1
+
+    let log_denom = log_choose(tot, k)
+    let log_dc: Vec<f64> = Vec.with_capacity(len)
+    let max_lp = std.f64.NEG_INFINITY
+
+    for x in lo..=hi {
+        let lp = log_choose(m, x) + log_choose(n, k - x) - log_denom
+        log_dc.push(lp)
+        if lp > max_lp {
+            max_lp = lp
+        }
+    }
+
+    let probs: Vec<f64> = Vec.with_capacity(len)
+    let sum_p: f64 = 0.0
+    for idx in 0..len {
+        let d_lp = log_dc[idx] - max_lp
+        let p = if d_lp < -745.0 { 0.0 } else { std.f64.exp(d_lp) }
+        probs.push(p)
+        sum_p += p
+    }
+    for idx in 0..len {
+        probs[idx] /= sum_p
+    }
+
+    let obs_idx = a - lo
+    let p_obs = probs[obs_idx]
+    let p_val: f64 = 0.0
+
+    match alt {
+        .Less => {
+            for idx in 0..=obs_idx {
+                p_val += probs[idx]
+            }
+        },
+        .Greater => {
+            for idx in obs_idx..len {
+                p_val += probs[idx]
+            }
+        },
+        .TwoSided => {
+            let thresh = p_obs * (1.0 + 1e-12)
+            for idx in 0..len {
+                if probs[idx] <= thresh {
+                    p_val += probs[idx]
+                }
+            }
+        },
+    }
+
+    let target_a = a.to_f64()
+    let or_est: f64 = if lo == hi {
+        1.0
+    } else if a == lo {
+        0.0
+    } else if a == hi {
+        std.f64.INFINITY
+    } else {
+        let mu1 = noncentral_hyper_mean(log_dc, lo, 0.0)
+        if std.f64.abs(mu1 - target_a) <= 1e-13 {
+            1.0
+        } else {
+            let eta_lo: f64 = if mu1 > target_a { -50.0 } else { 0.0 }
+            let eta_hi: f64 = if mu1 > target_a { 0.0 } else { 50.0 }
+            // Expand bracket if needed for extreme tables
+            loop (step: u64 = 0) {
+                if step >= 10 || noncentral_hyper_mean(log_dc, lo, eta_lo) <= target_a {
+                    break
+                }
+                eta_lo *= 2.0
+                continue(step + 1)
+            }
+            loop (step: u64 = 0) {
+                if step >= 10 || noncentral_hyper_mean(log_dc, lo, eta_hi) >= target_a {
+                    break
+                }
+                eta_hi *= 2.0
+                continue(step + 1)
+            }
+            loop (iter: u64 = 0) {
+                let mid = 0.5 * (eta_lo + eta_hi)
+                if iter >= 80 || (eta_hi - eta_lo) <= 1e-13 {
+                    break std.f64.exp(mid)
+                }
+                let val = noncentral_hyper_mean(log_dc, lo, mid)
+                if val < target_a {
+                    eta_lo = mid
+                } else {
+                    eta_hi = mid
+                }
+                continue(iter + 1)
+            }
+        }
+    }
+
+    TestResult {
+        statistic: or_est,
+        p_value: clamp_pval(p_val),
+        df1: .None,
+        df2: .None,
+        estimate: .Some(or_est),
+        ci_lower: .None,
+        ci_upper: .None,
+        method: "Fisher's Exact Test for Count Data",
+    }
+}

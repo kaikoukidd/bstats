@@ -1,0 +1,261 @@
+namespace bstats.multivariate
+
+@derive(Show)
+pub struct KmeansResult {
+    pub centroids: bstats.core.Matrix
+    pub labels: Vec<u64>
+    pub inertia: f64
+    pub iterations: u64
+}
+
+priv fn dist_sq_row(
+    x: bstats.core.Matrix,
+    row_x: u64,
+    centroids: [f64],
+    row_c: u64,
+) -> f64 {
+    let p = x.cols
+    let x_off = row_x * p
+    let c_off = row_c * p
+    let ssq: f64 = 0.0
+    for j in 0..p {
+        let d = x.data[x_off + j] - centroids[c_off + j]
+        ssq += d * d
+    }
+    ssq
+}
+
+priv fn kmeans_pp_init(
+    x: bstats.core.Matrix,
+    k: u64,
+    mut rng: bstats.core.Rng,
+) -> Vec<f64> fails { bstats.core.StatsError } {
+    let n = x.rows
+    let p = x.cols
+    let centroids: Vec<f64> = Vec.filled(k * p, 0.0)
+
+    let first = rng.next_below(n)?
+    for j in 0..p {
+        centroids[j] = x.data[first * p + j]
+    }
+
+    let min_d2: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        min_d2.push(dist_sq_row(x, i, centroids, 0))
+    }
+
+    for c in 1..k {
+        let total: f64 = 0.0
+        for i in 0..n {
+            total += min_d2[i]
+        }
+
+        let chosen: u64 = 0
+        if total <= 0.0 || !std.f64.is_finite(total) {
+            chosen = rng.next_below(n)?
+        } else {
+            let target = rng.next_f64() * total
+            let acc: f64 = 0.0
+            chosen = n - 1
+            for i in 0..n {
+                acc += min_d2[i]
+                if acc >= target {
+                    chosen = i
+                    break
+                }
+            }
+        }
+
+        let c_off = c * p
+        let x_off = chosen * p
+        for j in 0..p {
+            centroids[c_off + j] = x.data[x_off + j]
+        }
+        for i in 0..n {
+            let d2 = dist_sq_row(x, i, centroids, c)
+            if d2 < min_d2[i] {
+                min_d2[i] = d2
+            }
+        }
+    }
+
+    centroids
+}
+
+priv fn assign_clusters(
+    x: bstats.core.Matrix,
+    centroids: [f64],
+    k: u64,
+) -> (Vec<u64>, Vec<f64>, Vec<u64>, f64) {
+    let n = x.rows
+    let labels: Vec<u64> = Vec.with_capacity(n)
+    let best_d2: Vec<f64> = Vec.with_capacity(n)
+    let counts: Vec<u64> = Vec.filled(k, 0)
+    let inertia: f64 = 0.0
+
+    for i in 0..n {
+        let best_c: u64 = 0
+        let best_val = dist_sq_row(x, i, centroids, 0)
+        for c in 1..k {
+            let d2 = dist_sq_row(x, i, centroids, c)
+            if d2 < best_val {
+                best_val = d2
+                best_c = c
+            }
+        }
+        labels.push(best_c)
+        best_d2.push(best_val)
+        counts[best_c] += 1
+        inertia += best_val
+    }
+
+    (labels, best_d2, counts, inertia)
+}
+
+priv fn kmeans_single(
+    x: bstats.core.Matrix,
+    k: u64,
+    max_iter: u64,
+    tol: f64,
+    mut rng: bstats.core.Rng,
+) -> KmeansResult fails { bstats.core.StatsError } {
+    let n = x.rows
+    let p = x.cols
+    let centroids = kmeans_pp_init(x, k, mut rng)?
+    let iters: u64 = 0
+    let labels: Vec<u64> = Vec.filled(n, 0)
+    let inertia: f64 = 0.0
+
+    loop (iter: u64 = 0) {
+        let (cur_labels, best_d2, counts, cur_inertia) = assign_clusters(x, centroids, k)
+        labels = cur_labels
+        inertia = cur_inertia
+
+        // Handle any empty clusters by reseeding to the farthest point
+        let reseeded = false
+        for c in 0..k {
+            if counts[c] == 0 {
+                reseeded = true
+                let far_idx: u64 = 0
+                let far_d2: f64 = -1.0
+                for i in 0..n {
+                    if counts[labels[i]] > 1 && best_d2[i] > far_d2 {
+                        far_d2 = best_d2[i]
+                        far_idx = i
+                    }
+                }
+                if far_d2 < 0.0 {
+                    for i in 0..n {
+                        if best_d2[i] > far_d2 {
+                            far_d2 = best_d2[i]
+                            far_idx = i
+                        }
+                    }
+                }
+                let old_c = labels[far_idx]
+                counts[old_c] -= 1
+                counts[c] = 1
+                labels[far_idx] = c
+                inertia -= best_d2[far_idx]
+                best_d2[far_idx] = 0.0
+            }
+        }
+
+        if iter >= max_iter {
+            iters = iter
+            break
+        }
+
+        let new_centroids: Vec<f64> = Vec.filled(k * p, 0.0)
+        for i in 0..n {
+            let c_off = labels[i] * p
+            let x_off = i * p
+            for j in 0..p {
+                new_centroids[c_off + j] += x.data[x_off + j]
+            }
+        }
+        for c in 0..k {
+            let cnt = counts[c].to_f64()
+            let c_off = c * p
+            for j in 0..p {
+                new_centroids[c_off + j] /= cnt
+            }
+        }
+
+        let shift_sq: f64 = 0.0
+        for idx in 0..(k * p) {
+            let d = new_centroids[idx] - centroids[idx]
+            shift_sq += d * d
+        }
+        centroids = new_centroids
+        iters = iter + 1
+
+        if !reseeded && std.f64.sqrt(shift_sq) <= tol {
+            let (final_labels, _, _, final_inertia) = assign_clusters(x, centroids, k)
+            labels = final_labels
+            inertia = final_inertia
+            break
+        }
+        continue(iter + 1)
+    }
+
+    if iters == max_iter {
+        let (final_labels, _, _, final_inertia) = assign_clusters(x, centroids, k)
+        labels = final_labels
+        inertia = final_inertia
+    }
+
+    KmeansResult {
+        centroids: bstats.core.Matrix { rows: k, cols: p, data: centroids },
+        labels,
+        inertia,
+        iterations: iters,
+    }
+}
+
+pub fn kmeans(
+    x: bstats.core.Matrix,
+    k: u64,
+    max_iter: u64,
+    n_init: u64,
+    tol: f64,
+    mut rng: bstats.core.Rng,
+) -> KmeansResult fails { bstats.core.StatsError } {
+    if x.rows == 0 || x.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "kmeans" }
+    }
+    bstats.core.check_matrix_finite(x, "kmeans")?
+    if k == 0 || k > x.rows {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "k",
+            message: "k must be in 1..=x.rows",
+        }
+    }
+    if max_iter == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "max_iter",
+            message: "max_iter must be >= 1",
+        }
+    }
+    if n_init == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "n_init",
+            message: "n_init must be >= 1",
+        }
+    }
+    if !std.f64.is_finite(tol) || tol < 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "tol",
+            message: "tol must be finite and >= 0",
+        }
+    }
+
+    let best = kmeans_single(x, k, max_iter, tol, mut rng)?
+    for _ in 1..n_init {
+        let cand = kmeans_single(x, k, max_iter, tol, mut rng)?
+        if cand.inertia < best.inertia {
+            best = cand
+        }
+    }
+    best
+}

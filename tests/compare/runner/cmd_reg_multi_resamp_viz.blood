@@ -1,0 +1,420 @@
+namespace blood_stats_compare
+
+priv fn write_ols_result(res: bstats.regression.OlsResult, pred: [f64]) -> str {
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_f64_vec(mut ow, "coefficients", res.coefficients)
+        write_f64_vec(mut ow, "se", res.se)
+        write_f64_vec(mut ow, "t_stats", res.t_stats)
+        write_f64_vec(mut ow, "p_values", res.p_values)
+        ow.field_f64("r_squared", res.r_squared)
+        ow.field_f64("adj_r_squared", res.adj_r_squared)
+        ow.field_f64("f_stat", res.f_stat)
+        ow.field_f64("f_p_value", res.f_p_value)
+        write_f64_vec(mut ow, "residuals", res.residuals)
+        write_f64_vec(mut ow, "fitted", res.fitted)
+        ow.field_f64("sigma", res.sigma)
+        ow.field_u64("df_resid", res.df_resid)
+        ow.field_f64("aic", res.aic)
+        ow.field_f64("bic", res.bic)
+        ow.field_bool("has_intercept", res.has_intercept)
+        write_f64_vec(mut ow, "pred", pred)
+    })
+    w.finish()
+}
+
+priv fn handle_reg_ols(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let x = read_matrix(c, "x")?
+    let y = read_f64_vec(c, "y")?
+    let add_intercept = c.bool_or("add_intercept", true)?
+    let res = bstats.regression.ols(x, y, add_intercept)?
+    let pred = match c.opt_field("x_new")? {
+        .Some(_) => {
+            let xn = read_matrix(c, "x_new")?
+            bstats.regression.ols_predict(res, xn)?
+        }
+        .None => [],
+    }
+    write_ols_result(res, pred)
+}
+
+priv fn handle_reg_poly(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let x = read_f64_vec(c, "x")?
+    let y = read_f64_vec(c, "y")?
+    let degree = c.field("degree")?.as_u64()?
+    let res = bstats.regression.poly_fit(x, y, degree)?
+    let pred = match c.opt_field("x_new")? {
+        .Some(xc) => {
+            let xn = xc.decode<Vec<f64>>()?
+            bstats.regression.poly_predict(res, xn, degree)?
+        }
+        .None => [],
+    }
+    write_ols_result(res, pred)
+}
+
+priv fn handle_reg_logistic(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let x = read_matrix(c, "x")?
+    let y = read_f64_vec(c, "y")?
+    let add_intercept = c.bool_or("add_intercept", true)?
+    let max_iter = c.u64_or("max_iter", 200)?
+    let tol = c.f64_or("tol", 1e-8)?
+    let threshold = c.f64_or("threshold", 0.5)?
+
+    let res = bstats.regression.logistic_fit(x, y, add_intercept, max_iter, tol)?
+    let pred_prob: Vec<f64> = Vec.new()
+    let pred_class: Vec<u64> = Vec.new()
+    if c.opt_field("x_new")?.is_some() {
+        let xn = read_matrix(c, "x_new")?
+        pred_prob = bstats.regression.logistic_predict_prob(res, xn)?
+        pred_class = bstats.regression.logistic_predict_class(res, xn, threshold)?
+    }
+
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_f64_vec(mut ow, "coefficients", res.coefficients)
+        write_f64_vec(mut ow, "se", res.se)
+        write_f64_vec(mut ow, "z_stats", res.z_stats)
+        write_f64_vec(mut ow, "p_values", res.p_values)
+        ow.field_f64("deviance", res.deviance)
+        ow.field_f64("null_deviance", res.null_deviance)
+        ow.field_f64("aic", res.aic)
+        write_f64_vec(mut ow, "probs", res.probs)
+        ow.field_u64("iterations", res.iterations)
+        ow.field_bool("converged", res.converged)
+        ow.field_bool("has_intercept", res.has_intercept)
+        write_f64_vec(mut ow, "pred_prob", pred_prob)
+        write_u64_vec(mut ow, "pred_class", pred_class)
+    })
+    w.finish()
+}
+
+priv fn handle_reg_regularized(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let method = c.field("method")?.as_str()?
+    let x = read_matrix(c, "x")?
+    let y = read_f64_vec(c, "y")?
+    let lambda = c.field("lambda")?.as_f64()?
+    let standardize = c.bool_or("standardize", true)?
+    let add_intercept = c.bool_or("add_intercept", true)?
+    let max_iter = c.u64_or("max_iter", 5000)?
+    let tol = c.f64_or("tol", 1e-10)?
+
+    let reg_opts = bstats.regression.RegularizedOptions { standardize, add_intercept }
+    let res = match method {
+        "ridge" => bstats.regression.ridge_fit(x, y, lambda, reg_opts)?,
+        "lasso" => bstats.regression.lasso_fit(x, y, lambda, reg_opts, max_iter, tol)?,
+        _ => fail fail_param("method", "expected ridge or lasso, got: ${method}"),
+    }
+
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        ow.field_f64("intercept", res.intercept)
+        write_f64_vec(mut ow, "coefficients", res.coefficients)
+        ow.field_f64("lambda", res.lambda)
+        ow.field_u64("iterations", res.iterations)
+    })
+    w.finish()
+}
+
+priv fn handle_multi_pca(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let x = read_matrix(c, "x")?
+    let center = c.bool_or("center", true)?
+    let scale = c.bool_or("scale", false)?
+    let n_components = c.opt_u64("n_components")?
+
+    let res = bstats.multivariate.pca(x, bstats.multivariate.PcaOptions { center, scale, n_components })?
+    let has_new = c.opt_field("x_new")?.is_some()
+    let transformed_opt: Option<bstats.core.Matrix> = if has_new {
+        let xn = read_matrix(c, "x_new")?
+        .Some(bstats.multivariate.pca_transform(res, xn)?)
+    } else {
+        .None
+    }
+
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_matrix(mut ow, "components", res.components)
+        write_f64_vec(mut ow, "explained_variance", res.explained_variance)
+        write_f64_vec(mut ow, "explained_variance_ratio", res.explained_variance_ratio)
+        write_f64_vec(mut ow, "sdev", res.sdev)
+        write_matrix(mut ow, "scores", res.scores)
+        write_f64_vec(mut ow, "mean", res.mean)
+        write_f64_vec(mut ow, "scale_factors", res.scale_factors)
+        match move transformed_opt {
+            .Some(tm) => write_matrix(mut ow, "transformed", tm)
+            .None => ow.field_null("transformed")
+        }
+    })
+    w.finish()
+}
+
+priv fn handle_multi_kmeans(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let x = read_matrix(c, "x")?
+    let k = c.field("k")?.as_u64()?
+    let max_iter = c.u64_or("max_iter", 300)?
+    let n_init = c.u64_or("n_init", 10)?
+    let tol = c.f64_or("tol", 1e-8)?
+    let seed = c.u64_or("seed", 42)?
+    let rng = bstats.core.Rng.from_seed(seed)
+
+    let res = bstats.multivariate.kmeans(x, k, max_iter, n_init, tol, mut rng)?
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_matrix(mut ow, "centroids", res.centroids)
+        write_u64_vec(mut ow, "labels", res.labels)
+        ow.field_f64("inertia", res.inertia)
+        ow.field_u64("iterations", res.iterations)
+    })
+    w.finish()
+}
+
+priv fn handle_resamp_bootstrap(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let x = read_f64_vec(c, "x")?
+    let n_boot = c.u64_or("n_boot", 1000)?
+    let conf_level = c.f64_or("conf_level", 0.95)?
+    let seed = c.u64_or("seed", 42)?
+    let stat_name = c.str_or("stat", "mean")?
+    let rng = bstats.core.Rng.from_seed(seed)
+
+    let res = match stat_name {
+        "mean" => bstats.resampling.bootstrap(x, n_boot, conf_level, mut rng, { s =>
+            try { bstats.descriptive.mean(s)? }
+        })?,
+        "median" => bstats.resampling.bootstrap(x, n_boot, conf_level, mut rng, { s =>
+            try { bstats.descriptive.median(s)? }
+        })?,
+        "sd" => bstats.resampling.bootstrap(x, n_boot, conf_level, mut rng, { s =>
+            try { bstats.descriptive.sd(s)? }
+        })?,
+        _ => fail fail_param("stat", "expected mean, median, or sd, got: ${stat_name}"),
+    }
+
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        ow.field_f64("estimate", res.estimate)
+        ow.field_f64("bias", res.bias)
+        ow.field_f64("se", res.se)
+        ow.field_f64("ci_lower", res.ci_lower)
+        ow.field_f64("ci_upper", res.ci_upper)
+    })
+    w.finish()
+}
+
+priv fn handle_resamp_kfold(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let n = c.field("n")?.as_u64()?
+    let k = c.field("k")?.as_u64()?
+    let shuffle = c.bool_or("shuffle", true)?
+    let seed = c.u64_or("seed", 42)?
+    let rng = bstats.core.Rng.from_seed(seed)
+
+    let folds = bstats.resampling.kfold_splits(n, k, shuffle, mut rng)?
+    let strat_indices: Vec<u64> = match c.opt_field("strata")? {
+        .Some(sc) => {
+            let strata = sc.decode<Vec<u64>>()?
+            let frac = c.f64_or("strat_frac", 0.5)?
+            bstats.resampling.stratified_sample_indices(strata, frac, false, mut rng)?
+        }
+        .None => [],
+    }
+
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        ow.field_array("folds", { mut aw =>
+            for f in folds {
+                aw.object({ mut fw =>
+                    write_u64_vec(mut fw, "train", f.train)
+                    write_u64_vec(mut fw, "test", f.r#test)
+                })
+            }
+        })
+        write_u64_vec(mut ow, "stratified", strat_indices)
+    })
+    w.finish()
+}
+
+priv fn handle_viz_all(_c: std.json.Cursor) -> str fails { bstats.core.StatsError } {
+    let rng = bstats.core.Rng.from_seed(123)
+    let sample_norm = bstats.distributions.rnorm(60, 0.0, 1.0, mut rng)?
+
+    let cfg = bstats.viz.PlotConfig {
+        width: 720.0,
+        height: 460.0,
+        title: "Blood_Stats <Viz> & \"Check\"",
+        x_label: "X",
+        y_label: "Y",
+        show_grid: true,
+        show_legend: true,
+    }
+
+    let s_hist = bstats.viz.svg_histogram_kde(sample_norm, 10, cfg)?
+    let s_box = bstats.viz.svg_boxplot(
+        [
+            [1.0, 2.0, 2.5, 3.0, 3.5, 4.0, 9.5],
+            [2.2, 2.8, 3.1, 3.4, 3.9, 4.2, 4.5],
+        ],
+        ["Group A", "Group B"],
+        cfg,
+    )?
+    let s_qq = bstats.viz.svg_qq_plot(sample_norm, cfg)?
+
+    let ts: Vec<f64> = Vec.with_capacity(36)
+    for t in 0..36 {
+        let tf = t.to_f64()
+        ts.push(20.0 + 0.5 * tf + 4.0 * std.f64.sin(2.0 * std.f64.PI * tf / 6.0) + 0.3 * sample_norm[t])
+    }
+    let decomp = bstats.timeseries.decompose_classical(ts, 6, .Additive)?
+    let s_decomp = bstats.viz.svg_decomposition(decomp, cfg)?
+
+    let acf_vals = bstats.timeseries.acf(ts, 12)?
+    let s_corr = bstats.viz.svg_correlogram(acf_vals, ts.len(), false, cfg)?
+
+    let arima_m = bstats.timeseries.arima_fit(
+        ts,
+        bstats.timeseries.ArimaOrder { p: 1, d: 1, q: 0 },
+        false,
+    )?
+    let arima_fc = bstats.timeseries.arima_forecast(arima_m, 6, [80.0, 95.0])?
+    let s_arima = bstats.viz.svg_arima_forecast(ts, arima_fc, cfg)?
+
+    let s_fc = bstats.viz.svg_forecast(
+        ts,
+        arima_fc.mean,
+        arima_fc.lower,
+        arima_fc.upper,
+        ["80% CI", "95% CI"],
+        cfg,
+    )?
+
+    let garch_ret = bstats.distributions.rnorm(80, 0.0, 1.0, mut rng)?
+    let garch_m = bstats.timeseries.garch_fit(garch_ret, 1, 1, true)?
+    let garch_fc = bstats.timeseries.garch_forecast(garch_m, 6)?
+    let s_garch_fc = bstats.viz.svg_garch_forecast(garch_ret, garch_fc, cfg)?
+    let s_garch_vol = bstats.viz.svg_garch_volatility(garch_m.sigma_t, garch_fc, cfg)?
+
+    let rx: Vec<f64> = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+    let ry: Vec<f64> = [2.1, 3.9, 6.2, 7.8, 10.1, 12.2, 13.9, 16.0]
+    let ols_m = bstats.regression.ols_simple(rx, ry)?
+    let s_reg = bstats.viz.svg_scatter_regression(
+        rx,
+        ry,
+        ols_m.coefficients[1],
+        ols_m.coefficients[0],
+        cfg,
+    )?
+    let s_resid = bstats.viz.svg_residuals_fitted(ols_m.fitted, ols_m.residuals, cfg)?
+
+    let s_cluster = bstats.viz.svg_cluster_2d(
+        [-2.0, -1.8, -2.2, 2.0, 2.3, 1.9],
+        [-1.0, -1.2, -0.8, 1.5, 1.2, 1.7],
+        [0, 0, 0, 1, 1, 1],
+        [-2.0, 2.06],
+        [-1.0, 1.46],
+        cfg,
+    )?
+
+    let sm_cols: Vec<Vec<f64>> = [
+        [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+        [2.1, 3.8, 6.2, 7.9, 10.1, 12.2],
+        [6.0, 4.5, 5.0, 3.2, 2.8, 1.5],
+    ]
+    let s_pairs = bstats.viz.svg_scatter_matrix(sm_cols, ["X", "Y", "Z"], cfg)?
+    let lm_x = bstats.core.Matrix.from_vec(8, 1, rx.clone())?
+    let s_lm_diag = bstats.viz.svg_lm_diagnostics(lm_x, ols_m, cfg)?
+    let s_line = bstats.viz.svg_line_series(
+        [1948.0, 1949.0, 1950.0, 1951.0, 1952.0],
+        [-1.2, 0.5, 1.8, -0.4, 0.9],
+        cfg,
+    )?
+    let s_bar = bstats.viz.svg_bar_chart(
+        ["Q1", "Q2", "Q3", "Q4"],
+        [12.5, -3.2, 8.1, 4.4],
+        .Some(5.0),
+        cfg,
+    )?
+    let ml_series: [Vec<f64>; 2] = [
+        [-1.0, 0.5, 1.4, 2.2, 2.9],
+        [1.8, 0.9, 0.1, -0.4, -1.1],
+    ]
+    let s_multi = bstats.viz.svg_multi_line(
+        [1.0, 2.0, 3.0, 4.0, 5.0],
+        ml_series,
+        ["Series A", "Series B"],
+        cfg,
+    )?
+    let s_coef = bstats.viz.svg_coef_plot(
+        ["(Intercept)", "x1", "x2"],
+        [1.5, -0.8, 0.3],
+        [0.9, -1.4, -0.1],
+        [2.1, -0.2, 0.7],
+        cfg,
+    )?
+    let s_scree = bstats.viz.svg_scree_plot([0.52, 0.28, 0.13, 0.07], cfg)?
+
+    let a_series = bstats.viz.ascii_series(ts, 50, 10, "ASCII Series")?
+    let a_hist = bstats.viz.ascii_histogram(sample_norm, 8, 30, "ASCII Histogram")?
+
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        ow.field_object("svgs", { mut sw =>
+            sw.field_str("histogram_kde", s_hist)
+            sw.field_str("boxplot", s_box)
+            sw.field_str("qq_plot", s_qq)
+            sw.field_str("forecast", s_fc)
+            sw.field_str("arima_forecast", s_arima)
+            sw.field_str("garch_forecast", s_garch_fc)
+            sw.field_str("garch_volatility", s_garch_vol)
+            sw.field_str("correlogram", s_corr)
+            sw.field_str("decomposition", s_decomp)
+            sw.field_str("scatter_regression", s_reg)
+            sw.field_str("residuals_fitted", s_resid)
+            sw.field_str("cluster_2d", s_cluster)
+            sw.field_str("scatter_matrix", s_pairs)
+            sw.field_str("lm_diagnostics", s_lm_diag)
+            sw.field_str("line_series", s_line)
+            sw.field_str("bar_chart", s_bar)
+            sw.field_str("multi_line", s_multi)
+            sw.field_str("coef_plot", s_coef)
+            sw.field_str("scree_plot", s_scree)
+        })
+        ow.field_object("ascii", { mut aw =>
+            aw.field_str("series", a_series)
+            aw.field_str("histogram", a_hist)
+        })
+    })
+    w.finish()
+}
+
+priv fn handle_reg_econometrics(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let x = read_matrix(c, "x")?
+    let y = read_f64_vec(c, "y")?
+    let level = c.f64_or("level", 0.95)?
+    let nw_lag = c.u64_or("nw_lag", 2)?
+
+    let m = bstats.regression.ols(x, y, true)?
+    let vf = bstats.regression.vif(x)?
+    let ci = bstats.regression.confint(m, level)?
+    let hc0 = bstats.regression.vcov_hc(x, m.residuals, true, .HC0)?
+    let hc1 = bstats.regression.vcov_hc(x, m.residuals, true, .HC1)?
+    let hc2 = bstats.regression.vcov_hc(x, m.residuals, true, .HC2)?
+    let hc3 = bstats.regression.vcov_hc(x, m.residuals, true, .HC3)?
+    let nw0 = bstats.regression.vcov_hac(x, m.residuals, true, .Some(nw_lag), .None)?
+    let nw1 = bstats.regression.vcov_hac(x, m.residuals, true, .Some(nw_lag), .SmallSample)?
+    let ct = bstats.regression.coef_test(m, hc3)?
+
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_f64_vec(mut ow, "vif", vf.vif)
+        write_f64_vec(mut ow, "ci_lower", ci.lower)
+        write_f64_vec(mut ow, "ci_upper", ci.upper)
+        write_f64_vec(mut ow, "hc0_diag", hc0.diag())
+        write_f64_vec(mut ow, "hc1_diag", hc1.diag())
+        write_f64_vec(mut ow, "hc2_diag", hc2.diag())
+        write_f64_vec(mut ow, "hc3_diag", hc3.diag())
+        write_f64_vec(mut ow, "nw0_diag", nw0.diag())
+        write_f64_vec(mut ow, "nw1_diag", nw1.diag())
+        write_f64_vec(mut ow, "ct_se", ct.se)
+        write_f64_vec(mut ow, "ct_t", ct.t_stats)
+        write_f64_vec(mut ow, "ct_p", ct.p_values)
+    })
+    w.finish()
+}

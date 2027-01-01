@@ -1,0 +1,420 @@
+namespace bstats.preprocess
+
+@derive(Show)
+pub struct BoxCoxResult {
+    pub transformed: Vec<f64>
+    pub lambda: f64
+    pub loglik: f64
+}
+
+pub fn scale_minmax_range(xs: [f64], lo: f64, hi: f64) -> Vec<f64> fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(xs, "scale_minmax_range")?
+    bstats.core.check_finite(xs, "scale_minmax_range")?
+    if !std.f64.is_finite(lo) || !std.f64.is_finite(hi) {
+        fail bstats.core.StatsError.NonFinite { context: "scale_minmax_range" }
+    }
+    if lo >= hi {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "lo/hi",
+            message: "target range must satisfy lo < hi",
+        }
+    }
+
+    let min_v = xs[0]
+    let max_v = xs[0]
+    for i in 1..xs.len() {
+        let x = xs[i]
+        if x < min_v {
+            min_v = x
+        }
+        if x > max_v {
+            max_v = x
+        }
+    }
+    let span = max_v - min_v
+    if span <= 0.0 {
+        fail bstats.core.StatsError.ZeroVariance { context: "scale_minmax_range" }
+    }
+
+    let target_span = hi - lo
+    let out: Vec<f64> = Vec.with_capacity(xs.len())
+    for x in xs {
+        out.push(lo + ((x - min_v) / span) * target_span)
+    }
+    out
+}
+
+pub fn scale_minmax(xs: [f64]) -> Vec<f64> fails { bstats.core.StatsError } {
+    scale_minmax_range(xs, 0.0, 1.0)?
+}
+
+pub fn scale_zscore(xs: [f64]) -> Vec<f64> fails { bstats.core.StatsError } {
+    bstats.core.check_finite(xs, "scale_zscore")?
+    bstats.core.check_min_len(xs, 2, "scale_zscore")?
+    if pp_all_equal(xs) {
+        fail bstats.core.StatsError.ZeroVariance { context: "scale_zscore" }
+    }
+    let m = pp_mean(xs)
+    let ss = pp_sum_sq_dev(xs, m)
+    let sd_val = std.f64.sqrt(ss / (xs.len() - 1).to_f64())
+    if sd_val <= 0.0 {
+        fail bstats.core.StatsError.ZeroVariance { context: "scale_zscore" }
+    }
+    let out: Vec<f64> = Vec.with_capacity(xs.len())
+    for x in xs {
+        out.push((x - m) / sd_val)
+    }
+    out
+}
+
+pub fn scale_zscore_pop(xs: [f64]) -> Vec<f64> fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(xs, "scale_zscore_pop")?
+    bstats.core.check_finite(xs, "scale_zscore_pop")?
+    if pp_all_equal(xs) {
+        fail bstats.core.StatsError.ZeroVariance { context: "scale_zscore_pop" }
+    }
+    let m = pp_mean(xs)
+    let ss = pp_sum_sq_dev(xs, m)
+    let sd_val = std.f64.sqrt(ss / xs.len().to_f64())
+    if sd_val <= 0.0 {
+        fail bstats.core.StatsError.ZeroVariance { context: "scale_zscore_pop" }
+    }
+    let out: Vec<f64> = Vec.with_capacity(xs.len())
+    for x in xs {
+        out.push((x - m) / sd_val)
+    }
+    out
+}
+
+pub fn transform_log(xs: [f64]) -> Vec<f64> fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(xs, "transform_log")?
+    bstats.core.check_finite(xs, "transform_log")?
+    let out: Vec<f64> = Vec.with_capacity(xs.len())
+    for x in xs {
+        if x <= 0.0 {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "xs",
+                message: "transform_log requires strictly positive values",
+            }
+        }
+        out.push(std.f64.ln(x))
+    }
+    out
+}
+
+pub fn transform_log1p(xs: [f64]) -> Vec<f64> fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(xs, "transform_log1p")?
+    bstats.core.check_finite(xs, "transform_log1p")?
+    let out: Vec<f64> = Vec.with_capacity(xs.len())
+    for x in xs {
+        if x <= -1.0 {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "xs",
+                message: "transform_log1p requires values strictly greater than -1",
+            }
+        }
+        out.push(std.f64.log1p(x))
+    }
+    out
+}
+
+pub fn boxcox(xs: [f64], lambda: f64) -> Vec<f64> fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(xs, "boxcox")?
+    bstats.core.check_finite(xs, "boxcox")?
+    if !std.f64.is_finite(lambda) {
+        fail bstats.core.StatsError.NonFinite { context: "boxcox" }
+    }
+    let out: Vec<f64> = Vec.with_capacity(xs.len())
+    let use_log = std.f64.abs(lambda) < 1e-12
+    for x in xs {
+        if x <= 0.0 {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "xs",
+                message: "boxcox requires strictly positive values",
+            }
+        }
+        if use_log {
+            out.push(std.f64.ln(x))
+        } else {
+            out.push(std.f64.expm1(lambda * std.f64.ln(x)) / lambda)
+        }
+    }
+    out
+}
+
+priv fn boxcox_neg_llf(ln_x: [f64], sum_ln_x: f64, lam: f64) -> f64 {
+    let n = ln_x.len()
+    let nf = n.to_f64()
+    let y: Vec<f64> = Vec.with_capacity(n)
+    let use_log = std.f64.abs(lam) < 1e-12
+    for lxi in ln_x {
+        let yi = if use_log {
+            lxi
+        } else {
+            std.f64.expm1(lam * lxi) / lam
+        }
+        if !std.f64.is_finite(yi) {
+            return std.f64.INFINITY
+        }
+        y.push(yi)
+    }
+    let m = pp_mean(y)
+    let ss = pp_sum_sq_dev(y, m)
+    let var_y = ss / nf
+    if !std.f64.is_finite(var_y) || var_y <= 0.0 {
+        return std.f64.INFINITY
+    }
+    let llf = -0.5 * nf * std.f64.ln(var_y) + (lam - 1.0) * sum_ln_x
+    if std.f64.is_finite(llf) { -llf } else { std.f64.INFINITY }
+}
+
+priv fn boxcox_dllf(ln_x: [f64], sum_ln_x: f64, lam: f64) -> f64 {
+    let n = ln_x.len()
+    let nf = n.to_f64()
+    let y: Vec<f64> = Vec.with_capacity(n)
+    let dy: Vec<f64> = Vec.with_capacity(n)
+    for lxi in ln_x {
+        let u = lam * lxi
+        let yi: f64 = 0.0
+        let dyi: f64 = 0.0
+        if std.f64.abs(u) < 1e-4 {
+            yi = lxi * (1.0 + u * (0.5 + u * (1.0 / 6.0 + u / 24.0)))
+            dyi = lxi * lxi * (0.5 + u * (1.0 / 3.0 + u * (0.125 + u / 30.0)))
+        } else {
+            let em1 = std.f64.expm1(u)
+            yi = em1 / lam
+            dyi = (u * std.f64.exp(u) - em1) / (lam * lam)
+        }
+        if !std.f64.is_finite(yi) || !std.f64.is_finite(dyi) {
+            return std.f64.NAN
+        }
+        y.push(yi)
+        dy.push(dyi)
+    }
+    let my = pp_mean(y)
+    let mdy = pp_mean(dy)
+    let var_sum: f64 = 0.0
+    let cov_sum: f64 = 0.0
+    for i in 0..n {
+        let ym = y[i] - my
+        let dym = dy[i] - mdy
+        var_sum += ym * ym
+        cov_sum += ym * dym
+    }
+    let var_y = var_sum / nf
+    let dvar_y = 2.0 * cov_sum / nf
+    if !std.f64.is_finite(var_y) || var_y <= 0.0 || !std.f64.is_finite(dvar_y) {
+        return std.f64.NAN
+    }
+    -0.5 * nf * (dvar_y / var_y) + sum_ln_x
+}
+
+pub fn boxcox_auto(xs: [f64]) -> BoxCoxResult fails { bstats.core.StatsError } {
+    bstats.core.check_finite(xs, "boxcox_auto")?
+    bstats.core.check_min_len(xs, 2, "boxcox_auto")?
+    if pp_all_equal(xs) {
+        fail bstats.core.StatsError.ZeroVariance { context: "boxcox_auto" }
+    }
+
+    let n = xs.len()
+    let ln_x: Vec<f64> = Vec.with_capacity(n)
+    let sum_ln_x: f64 = 0.0
+    for x in xs {
+        if x <= 0.0 {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "xs",
+                message: "boxcox_auto requires strictly positive values",
+            }
+        }
+        let lx = std.f64.ln(x)
+        sum_ln_x += lx
+        ln_x.push(lx)
+    }
+
+    // Coarse grid search over [-5.0, 5.0] to bracket global maximum
+    let n_grid: u64 = 40
+    let best_k: u64 = 0
+    let best_grid_val = std.f64.INFINITY
+    let found_finite = false
+    for k in 0..=n_grid {
+        let lam = -5.0 + 0.25 * k.to_f64()
+        let val = boxcox_neg_llf(ln_x, sum_ln_x, lam)
+        if std.f64.is_finite(val) && (!found_finite || val < best_grid_val) {
+            best_grid_val = val
+            best_k = k
+            found_finite = true
+        }
+    }
+    if !found_finite {
+        fail bstats.core.StatsError.NonFinite { context: "boxcox_auto" }
+    }
+
+    let a: f64 = if best_k == 0 {
+        -5.0
+    } else {
+        -5.0 + 0.25 * (best_k - 1).to_f64()
+    }
+    let b: f64 = if best_k == n_grid {
+        5.0
+    } else {
+        -5.0 + 0.25 * (best_k + 1).to_f64()
+    }
+
+    // Self-contained 1D Brent (golden-section + parabolic) minimization on [a, b]
+    let c_gold: f64 = 0.3819660112501051
+    let tol: f64 = 1e-11
+    let x = a + c_gold * (b - a)
+    let w = x
+    let v = x
+    let e: f64 = 0.0
+    let d: f64 = 0.0
+    let fx = boxcox_neg_llf(ln_x, sum_ln_x, x)
+    let fw = fx
+    let fv = fx
+
+    loop (iter: u64 = 0) {
+        if iter >= 200 {
+            break
+        }
+        let xm = 0.5 * (a + b)
+        let tol1 = tol * std.f64.abs(x) + 1e-14
+        let tol2 = 2.0 * tol1
+        if std.f64.abs(x - xm) <= tol2 - 0.5 * (b - a) {
+            break
+        }
+
+        let take_golden = true
+        if std.f64.abs(e) > tol1 {
+            let r = (x - w) * (fx - fv)
+            let q = (x - v) * (fx - fw)
+            let p = (x - v) * q - (x - w) * r
+            let q2 = 2.0 * (q - r)
+            if q2 > 0.0 {
+                p = -p
+            }
+            let q_abs = std.f64.abs(q2)
+            let etemp = e
+            e = d
+            if std.f64.abs(p) < std.f64.abs(0.5 * q_abs * etemp) && p > q_abs * (a - x) && p < q_abs * (b - x) {
+                d = p / q_abs
+                let u_try = x + d
+                if (u_try - a) < tol2 || (b - u_try) < tol2 {
+                    d = if xm - x >= 0.0 { tol1 } else { -tol1 }
+                }
+                take_golden = false
+            }
+        }
+        if take_golden {
+            e = if x >= xm { a - x } else { b - x }
+            d = c_gold * e
+        }
+
+        let u = if std.f64.abs(d) >= tol1 {
+            x + d
+        } else if d >= 0.0 {
+            x + tol1
+        } else {
+            x - tol1
+        }
+        let fu = boxcox_neg_llf(ln_x, sum_ln_x, u)
+
+        if fu <= fx {
+            if u >= x {
+                a = x
+            } else {
+                b = x
+            }
+            v = w
+            fv = fw
+            w = x
+            fw = fx
+            x = u
+            fx = fu
+        } else {
+            if u < x {
+                a = u
+            } else {
+                b = u
+            }
+            if fu <= fw || w == x {
+                v = w
+                fv = fw
+                w = u
+                fw = fu
+            } else if fu <= fv || v == x || v == w {
+                v = u
+                fv = fu
+            }
+        }
+        continue(iter + 1)
+    }
+
+    let best_lam = x
+    let best_nll = fx
+
+    // Guard boundary endpoints and lambda = 0.0
+    let candidates: [f64; 4] = [-5.0, 0.0, 5.0, -5.0 + 0.25 * best_k.to_f64()]
+    for cand in candidates {
+        let c_nll = boxcox_neg_llf(ln_x, sum_ln_x, cand)
+        if std.f64.is_finite(c_nll) && c_nll < best_nll {
+            best_nll = c_nll
+            best_lam = cand
+        }
+    }
+
+    // Machine-precision root polish of the analytic profile log-likelihood derivative
+    if best_lam > -4.9999 && best_lam < 4.9999 {
+        let lo = std.f64.max(-5.0, best_lam - 1e-4)
+        let hi = std.f64.min(5.0, best_lam + 1e-4)
+        let f_lo = boxcox_dllf(ln_x, sum_ln_x, lo)
+        let f_hi = boxcox_dllf(ln_x, sum_ln_x, hi)
+        if !std.f64.is_finite(f_lo) || !std.f64.is_finite(f_hi) || f_lo * f_hi > 0.0 {
+            lo = std.f64.max(-5.0, best_lam - 1e-3)
+            hi = std.f64.min(5.0, best_lam + 1e-3)
+            f_lo = boxcox_dllf(ln_x, sum_ln_x, lo)
+            f_hi = boxcox_dllf(ln_x, sum_ln_x, hi)
+        }
+        if std.f64.is_finite(f_lo) && std.f64.is_finite(f_hi) && f_lo * f_hi <= 0.0 {
+            let root = best_lam
+            for _ in 0..80 {
+                let mid = 0.5 * (lo + hi)
+                let cand = mid
+                if std.f64.abs(f_hi - f_lo) > 1e-30 {
+                    let sec = lo - f_lo * (hi - lo) / (f_hi - f_lo)
+                    if sec > lo && sec < hi {
+                        cand = sec
+                    }
+                }
+                let fc = boxcox_dllf(ln_x, sum_ln_x, cand)
+                root = cand
+                if !std.f64.is_finite(fc) {
+                    cand = mid
+                    fc = boxcox_dllf(ln_x, sum_ln_x, cand)
+                    root = cand
+                }
+                if !std.f64.is_finite(fc) || std.f64.abs(fc) <= 1e-15 || std.f64.abs(hi - lo) <= 1e-15 * (1.0 + std.f64.abs(root)) {
+                    break
+                }
+                if f_lo * fc <= 0.0 {
+                    hi = cand
+                    f_hi = fc
+                } else {
+                    lo = cand
+                    f_lo = fc
+                }
+            }
+            let c_nll = boxcox_neg_llf(ln_x, sum_ln_x, root)
+            if std.f64.is_finite(c_nll) && c_nll <= best_nll + 1e-14 * (1.0 + std.f64.abs(best_nll)) {
+                best_lam = root
+                best_nll = c_nll
+            }
+        }
+    }
+
+    let transformed = boxcox(xs, best_lam)?
+    BoxCoxResult {
+        transformed,
+        lambda: best_lam,
+        loglik: -best_nll,
+    }
+}

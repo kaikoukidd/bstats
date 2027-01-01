@@ -1,0 +1,534 @@
+namespace blood_bench
+
+@derive(Show)
+enum BenchError {
+    Stats(bstats.core.StatsError)
+    Report(bstats.report.ReportError)
+    Sql(str)
+    InvalidArg(str)
+}
+
+priv fn val_to_f64(v: bsqlite.OwnedVal) -> f64 {
+    match v {
+        .Null => std.f64.NAN
+        .Int(iv) => iv.to_f64()
+        .Real(rv) => rv
+        _ => std.f64.NAN
+    }
+}
+
+priv fn query_col_f64(mut db: bsqlite.Database, sql: str) -> Vec<f64> needs { std.sys.Fs } fails { BenchError } {
+    let rs = db.query(sql) catch {
+        err => fail BenchError.Sql(bsqlite.error_text(err))
+    }
+    let out: Vec<f64> = Vec.with_capacity(rs.rows.len())
+    for r in 0..rs.rows.len() {
+        out.push(val_to_f64(rs.rows[r].vals[0]))
+    }
+    out
+}
+
+priv fn query_cols_f64(mut db: bsqlite.Database, sql: str, ncols: u64) -> Vec<Vec<f64>> needs { std.sys.Fs } fails { BenchError } {
+    let rs = db.query(sql) catch {
+        err => fail BenchError.Sql(bsqlite.error_text(err))
+    }
+    let cols: Vec<Vec<f64>> = Vec.with_capacity(ncols)
+    for _ in 0..ncols {
+        cols.push(Vec.with_capacity(rs.rows.len()))
+    }
+    for r in 0..rs.rows.len() {
+        for c in 0..ncols {
+            cols[c].push(val_to_f64(rs.rows[r].vals[c]))
+        }
+    }
+    cols
+}
+
+priv fn query_matrix_rowmajor(mut db: bsqlite.Database, sql: str, rows: u64, cols: u64, val_col: u64) -> bstats.core.Matrix needs { std.sys.Fs } fails { BenchError } {
+    let rs = db.query(sql) catch {
+        err => fail BenchError.Sql(bsqlite.error_text(err))
+    }
+    let data: Vec<f64> = Vec.with_capacity(rs.rows.len())
+    for r in 0..rs.rows.len() {
+        data.push(val_to_f64(rs.rows[r].vals[val_col]))
+    }
+    let m = bstats.core.Matrix.from_vec(rows, cols, move data) catch {
+        se => fail BenchError.Stats(se)
+    }
+    m
+}
+
+priv fn write_f64_arr(mut w: std.json.Writer, name: str, xs: [f64], limit: u64) {
+    w.field_array(name, { mut aw =>
+        let cnt = if limit < xs.len() { limit } else { xs.len() }
+        for i in 0..cnt {
+            aw.f64(xs[i])
+        }
+    })
+}
+
+priv fn is_valid_svg_basic(svg: str) -> bool {
+    svg.starts_with("<?xml")
+        && svg.contains("<svg xmlns=\"http://www.w3.org/2000/svg\"")
+        && svg.contains("</svg>")
+        && !svg.contains("NaN")
+        && !svg.contains("Infinity")
+}
+
+priv fn run_workload(mut db: bsqlite.Database, workload: str) -> (u64, str) needs { std.sys.Fs } fails { BenchError } {
+    if workload == "linalg_chol_solve" {
+        let a_mat = query_matrix_rowmajor(
+            mut db,
+            "SELECT row_idx, col_idx, val FROM spd_matrix ORDER BY row_idx, col_idx",
+            64,
+            64,
+            2,
+        )?
+        let b_cols = query_cols_f64(mut db, "SELECT idx, b FROM spd_rhs ORDER BY idx", 2)?
+        let r_mat = query_matrix_rowmajor(
+            mut db,
+            "SELECT row_idx, col_idx, val FROM rect_matrix ORDER BY row_idx, col_idx",
+            200,
+            12,
+            2,
+        )?
+        let chol = bstats.linalg.cholesky(a_mat) catch { se => fail BenchError.Stats(se) }
+        let x = bstats.linalg.solve_cholesky_factor(chol, b_cols[1]) catch { se => fail BenchError.Stats(se) }
+        let svd_res = bstats.linalg.svd(r_mat) catch { se => fail BenchError.Stats(se) }
+        let x_norm = bstats.linalg.norm2(x) catch { se => fail BenchError.Stats(se) }
+        let s_sum: f64 = 0.0
+        for sv in svd_res.s {
+            s_sum += sv
+        }
+        let w = std.json.Writer.new()
+        w.object({ mut ow =>
+            write_f64_arr(mut ow, "x_head", x, 5)
+            write_f64_arr(mut ow, "s_head", svd_res.s, 5)
+            ow.field_f64("x_norm", x_norm)
+            ow.field_f64("s_sum", s_sum)
+        })
+        return (3, w.finish())
+    }
+
+    if workload == "optim_bfgs_rosen" {
+        let opts = bstats.optim.OptimOptions {
+            max_iter: 1000,
+            tol: 1e-8,
+            grad_tol: 1e-8,
+            step_size: 1e-6,
+        }
+        let res = bstats.optim.bfgs([-1.2, 1.0], opts, { p =>
+            let a = 1.0 - p[0]
+            let b = p[1] - p[0] * p[0]
+            a * a + 100.0 * b * b
+        }) catch { se => fail BenchError.Stats(se) }
+        let w = std.json.Writer.new()
+        w.object({ mut ow =>
+            write_f64_arr(mut ow, "params", res.params, 2)
+            ow.field_f64("value", res.value)
+        })
+        return (0, w.finish())
+    }
+
+    if workload == "preprocess_pipeline" {
+        let cols = query_cols_f64(mut db, "SELECT idx, val FROM preprocess_series ORDER BY idx", 2)?
+        let imp = bstats.preprocess.impute_linear(cols[1]) catch { se => fail BenchError.Stats(se) }
+        let mask = bstats.preprocess.outliers_iqr(imp, 1.5) catch { se => fail BenchError.Stats(se) }
+        let z = bstats.preprocess.scale_zscore(imp) catch { se => fail BenchError.Stats(se) }
+        let out_cnt: u64 = 0
+        for fl in mask {
+            if fl {
+                out_cnt += 1
+            }
+        }
+        let sum_abs: f64 = 0.0
+        for zv in z {
+            sum_abs += std.f64.abs(zv)
+        }
+        let w = std.json.Writer.new()
+        w.object({ mut ow =>
+            ow.field_u64("outlier_count", out_cnt)
+            write_f64_arr(mut ow, "z_head", z, 5)
+            ow.field_f64("z_sum_abs", sum_abs)
+        })
+        return (1, w.finish())
+    }
+
+    if workload == "descriptive_stats_cor" {
+        let cols = query_cols_f64(mut db, "SELECT y, x1, x2, x3, x4, x5 FROM panel_data ORDER BY idx", 6)?
+        let n = cols[0].len()
+        let mat_data: Vec<f64> = Vec.with_capacity(n * 6)
+        for r in 0..n {
+            for c in 0..6 {
+                mat_data.push(cols[c][r])
+            }
+        }
+        let mat = bstats.core.Matrix.from_vec(n, 6, move mat_data) catch { se => fail BenchError.Stats(se) }
+        let m = bstats.descriptive.mean(cols[0]) catch { se => fail BenchError.Stats(se) }
+        let s = bstats.descriptive.sd(cols[0]) catch { se => fail BenchError.Stats(se) }
+        let q75 = bstats.descriptive.quantile(cols[0], 0.75) catch { se => fail BenchError.Stats(se) }
+        let cmat = bstats.descriptive.cor_matrix(mat, .Pearson) catch { se => fail BenchError.Stats(se) }
+        let row0 = cmat.row(0) catch { se => fail BenchError.Stats(se) }
+        let w = std.json.Writer.new()
+        w.object({ mut ow =>
+            ow.field_f64("mean", m)
+            ow.field_f64("sd", s)
+            ow.field_f64("q75", q75)
+            write_f64_arr(mut ow, "cor_row0", row0, 6)
+        })
+        return (1, w.finish())
+    }
+
+    if workload == "dist_normal_batch" {
+        let cols = query_cols_f64(mut db, "SELECT x, p FROM dist_inputs ORDER BY idx", 2)?
+        let n = cols[0].len()
+        let d_sum: f64 = 0.0
+        let p_sum: f64 = 0.0
+        let q_sum: f64 = 0.0
+        for i in 0..n {
+            let dv = bstats.distributions.dnorm(cols[0][i], 2.0, 1.5) catch { se => fail BenchError.Stats(se) }
+            let pv = bstats.distributions.pnorm(cols[0][i], 2.0, 1.5) catch { se => fail BenchError.Stats(se) }
+            let qv = bstats.distributions.qnorm(cols[1][i], 2.0, 1.5) catch { se => fail BenchError.Stats(se) }
+            d_sum += dv
+            p_sum += pv
+            q_sum += qv
+        }
+        let w = std.json.Writer.new()
+        w.object({ mut ow =>
+            ow.field_f64("d_sum", d_sum)
+            ow.field_f64("p_sum", p_sum)
+            ow.field_f64("q_sum", q_sum)
+        })
+        return (1, w.finish())
+    }
+
+    if workload == "metrics_eval_batch" {
+        let cols = query_cols_f64(mut db, "SELECT y, y_pred FROM panel_data ORDER BY idx", 2)?
+        let act = cols[0]
+        let prd = cols[1]
+        let n = act.len()
+        let rmse_v = bstats.metrics.rmse(act, prd) catch { se => fail BenchError.Stats(se) }
+        let mae_v = bstats.metrics.mae(act, prd) catch { se => fail BenchError.Stats(se) }
+        let smape_v = bstats.metrics.smape(act, prd) catch { se => fail BenchError.Stats(se) }
+        let rss: f64 = 0.0
+        for i in 0..n {
+            let e = act[i] - prd[i]
+            rss += e * e
+        }
+        let nf = n.to_f64()
+        let ll = -0.5 * nf * (std.f64.ln(2.0 * std.f64.PI) + std.f64.ln(rss / nf) + 1.0)
+        let aic_v = bstats.metrics.aic(ll, 6)
+        let bic_v = bstats.metrics.bic(ll, 6, n) catch { se => fail BenchError.Stats(se) }
+        let w = std.json.Writer.new()
+        w.object({ mut ow =>
+            ow.field_f64("rmse", rmse_v)
+            ow.field_f64("mae", mae_v)
+            ow.field_f64("smape", smape_v)
+            ow.field_f64("aic", aic_v)
+            ow.field_f64("bic", bic_v)
+        })
+        return (1, w.finish())
+    }
+
+    if workload == "tests_suite" {
+        let ts_cols = query_cols_f64(mut db, "SELECT grp, val FROM twosample_data ORDER BY grp, idx", 2)?
+        let pan_cols = query_cols_f64(mut db, "SELECT y, x1, x2, x3, x4, x5 FROM panel_data WHERE idx < 200 ORDER BY idx", 6)?
+        let g1: Vec<f64> = Vec.new()
+        let g2: Vec<f64> = Vec.new()
+        for i in 0..ts_cols[0].len() {
+            if ts_cols[0][i] < 0.5 {
+                g1.push(ts_cols[1][i])
+            } else {
+                g2.push(ts_cols[1][i])
+            }
+        }
+        let sw = bstats.tests.shapiro_wilk(g1) catch { se => fail BenchError.Stats(se) }
+        let tt = bstats.tests.t_test_two_sample(g1, g2, false, .TwoSided, 0.95) catch { se => fail BenchError.Stats(se) }
+
+        let n_pan = pan_cols[0].len()
+        let x_data: Vec<f64> = Vec.with_capacity(n_pan * 5)
+        let x_dw_data: Vec<f64> = Vec.with_capacity(n_pan * 6)
+        for r in 0..n_pan {
+            x_dw_data.push(1.0)
+            for c in 1..6 {
+                x_data.push(pan_cols[c][r])
+                x_dw_data.push(pan_cols[c][r])
+            }
+        }
+        let x_mat = bstats.core.Matrix.from_vec(n_pan, 5, move x_data) catch { se => fail BenchError.Stats(se) }
+        let x_dw_mat = bstats.core.Matrix.from_vec(n_pan, 6, move x_dw_data) catch { se => fail BenchError.Stats(se) }
+        let ols_res = bstats.regression.ols(x_mat, pan_cols[0], true) catch { se => fail BenchError.Stats(se) }
+        let dw = bstats.tests.durbin_watson(x_dw_mat, ols_res.residuals, .TwoSided) catch { se => fail BenchError.Stats(se) }
+
+        let w = std.json.Writer.new()
+        w.object({ mut ow =>
+            ow.field_f64("sw_stat", sw.statistic)
+            ow.field_f64("sw_p", sw.p_value)
+            ow.field_f64("t_stat", tt.statistic)
+            ow.field_f64("t_p", tt.p_value)
+            ow.field_f64("dw_stat", dw.statistic)
+            ow.field_f64("dw_p", dw.p_value)
+        })
+        return (2, w.finish())
+    }
+
+    if workload == "reg_ols_ridge" {
+        let cols = query_cols_f64(mut db, "SELECT y, x1, x2, x3, x4, x5 FROM panel_data ORDER BY idx", 6)?
+        let n = cols[0].len()
+        let x_data: Vec<f64> = Vec.with_capacity(n * 5)
+        for r in 0..n {
+            for c in 1..6 {
+                x_data.push(cols[c][r])
+            }
+        }
+        let x_mat = bstats.core.Matrix.from_vec(n, 5, move x_data) catch { se => fail BenchError.Stats(se) }
+        let ols_res = bstats.regression.ols(x_mat, cols[0], true) catch { se => fail BenchError.Stats(se) }
+        let ridge_res = bstats.regression.ridge_fit(x_mat, cols[0], 0.5, bstats.regression.RegularizedOptions { standardize: true, add_intercept: true }) catch { se => fail BenchError.Stats(se) }
+        let w = std.json.Writer.new()
+        w.object({ mut ow =>
+            write_f64_arr(mut ow, "ols_coef", ols_res.coefficients, 6)
+            ow.field_f64("ols_r2", ols_res.r_squared)
+            ow.field_f64("ridge_intercept", ridge_res.intercept)
+            write_f64_arr(mut ow, "ridge_coef", ridge_res.coefficients, 5)
+        })
+        return (1, w.finish())
+    }
+
+    if workload == "ts_stl_arima" {
+        let y = query_col_f64(mut db, "SELECT y FROM timeseries_monthly ORDER BY t")?
+        let acf_v = bstats.timeseries.acf(y, 24) catch { se => fail BenchError.Stats(se) }
+        let stl_res = bstats.timeseries.stl(y, 12, 7, .None, false) catch { se => fail BenchError.Stats(se) }
+        let model = bstats.timeseries.arima_fit(
+            y,
+            bstats.timeseries.ArimaOrder { p: 1, d: 0, q: 1 },
+            true,
+        ) catch { se => fail BenchError.Stats(se) }
+        let fc = bstats.timeseries.arima_forecast(model, 12, [80.0, 95.0]) catch { se => fail BenchError.Stats(se) }
+        let w = std.json.Writer.new()
+        w.object({ mut ow =>
+            write_f64_arr(mut ow, "acf_head", acf_v, 6)
+            write_f64_arr(mut ow, "stl_seas_head", stl_res.seasonal, 6)
+            write_f64_arr(mut ow, "stl_trend_head", stl_res.trend, 6)
+            ow.field_f64("ar", model.ar[0])
+            ow.field_f64("ma", model.ma[0])
+            ow.field_f64("intercept", model.intercept)
+            ow.field_f64("loglik", model.loglik)
+            write_f64_arr(mut ow, "fc_head", fc.mean, 4)
+        })
+        return (1, w.finish())
+    }
+
+    if workload == "ts_garch_11" {
+        let ret = query_col_f64(mut db, "SELECT ret FROM garch_returns ORDER BY t")?
+        let gm = bstats.timeseries.garch_fit(ret, 1, 1, false) catch { se => fail BenchError.Stats(se) }
+        let gfc = bstats.timeseries.garch_forecast(gm, 10) catch { se => fail BenchError.Stats(se) }
+        let w = std.json.Writer.new()
+        w.object({ mut ow =>
+            ow.field_f64("omega", gm.omega)
+            ow.field_f64("alpha", gm.alpha[0])
+            ow.field_f64("beta", gm.beta[0])
+            ow.field_f64("loglik", gm.loglik)
+            ow.field_f64("vol0", gfc.volatility[0])
+        })
+        return (1, w.finish())
+    }
+
+    if workload == "multi_pca_kmeans_boot" {
+        let cols = query_cols_f64(mut db, "SELECT y, x1, x2, x3, x4, x5 FROM panel_data ORDER BY idx", 6)?
+        let n = cols[0].len()
+        let mat_data: Vec<f64> = Vec.with_capacity(n * 6)
+        for r in 0..n {
+            for c in 0..6 {
+                mat_data.push(cols[c][r])
+            }
+        }
+        let mat = bstats.core.Matrix.from_vec(n, 6, move mat_data) catch { se => fail BenchError.Stats(se) }
+        let pca_res = bstats.multivariate.pca(mat, bstats.multivariate.PcaOptions { center: true, scale: true, n_components: .Some(3) }) catch { se => fail BenchError.Stats(se) }
+        let rng = bstats.core.Rng.from_seed(42)
+        let km_res = bstats.multivariate.kmeans(pca_res.scores, 3, 50, 3, 1e-6, mut rng) catch { se => fail BenchError.Stats(se) }
+        let boot_res = bstats.resampling.bootstrap(
+            cols[0],
+            200,
+            0.95,
+            mut rng,
+            { xs => try { bstats.descriptive.mean(xs)? } },
+        ) catch { se => fail BenchError.Stats(se) }
+        let w = std.json.Writer.new()
+        w.object({ mut ow =>
+            write_f64_arr(mut ow, "sdev", pca_res.sdev, 3)
+            ow.field_f64("inertia", km_res.inertia)
+            ow.field_f64("boot_est", boot_res.estimate)
+            ow.field_f64("boot_se", boot_res.se)
+        })
+        return (1, w.finish())
+    }
+
+    if workload == "viz_report_e2e" {
+        let ds = bstats.report.load_sqlite_from_db(
+            mut db,
+            "SELECT y, x_cov FROM timeseries_monthly ORDER BY t",
+            "timeseries_monthly",
+        ) catch { re => fail BenchError.Report(re) }
+        let cfg = bstats.report.AutoEdaConfig {
+            target_col: 0,
+            impute: .Linear,
+            outlier_method: .Iqr { k: 1.5 },
+            alpha: 0.05,
+            seasonal_period: .Some(12),
+            forecast_horizon: 12,
+            criterion: .Aicc,
+            confidence_levels: [80.0, 95.0],
+        }
+        let rep = bstats.report.auto_eda(ds, cfg) catch { se => fail BenchError.Stats(se) }
+        let cor_yx = match rep.correlations {
+            .Some(c) => c.pearson.get(0, 1)
+            .None => std.f64.NAN
+        }
+        let svg_hist_ok = is_valid_svg_basic(rep.artifacts.histogram_svg)
+        let svg_qq_ok = is_valid_svg_basic(rep.artifacts.qq_svg)
+        let svg_fc_ok = is_valid_svg_basic(rep.artifacts.forecast_svg)
+        let svg_corr_ok = match rep.artifacts.correlation_svg {
+            .Some(s) => is_valid_svg_basic(s)
+            .None => false
+        }
+        let svg_dec_ok = match rep.artifacts.decomposition_svg {
+            .Some(s) => is_valid_svg_basic(s)
+            .None => false
+        }
+        let n_svgs: u64 = (if svg_hist_ok { 1 } else { 0 })
+            + (if svg_qq_ok { 1 } else { 0 })
+            + (if svg_corr_ok { 1 } else { 0 })
+            + (if svg_dec_ok { 1 } else { 0 })
+            + (if svg_fc_ok { 1 } else { 0 })
+        let svg_len = if svg_fc_ok { rep.artifacts.forecast_svg.len() } else { 0 }
+        let md_len = rep.artifacts.markdown.len()
+        let w = std.json.Writer.new()
+        w.object({ mut ow =>
+            ow.field_f64("mean", rep.summaries[0].mean)
+            ow.field_f64("sd", rep.summaries[0].sd)
+            ow.field_f64("cor", cor_yx)
+            ow.field_f64("adf_stat", rep.timeseries.adf.statistic)
+            ow.field_f64("kpss_stat", rep.timeseries.kpss.statistic)
+            ow.field_f64("fc0", rep.forecast.mean[0])
+            ow.field_u64("n_candidates", rep.forecast.candidates.len())
+            ow.field_u64("n_svgs", n_svgs)
+            ow.field_u64("svg_len", svg_len)
+            ow.field_u64("md_len", md_len)
+        })
+        return (1, w.finish())
+    }
+
+    fail BenchError.InvalidArg("unknown workload: ${workload}")
+}
+
+priv fn run_bench() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 5 {
+        std.sys.Stdio.eprintln("Usage: blood_bench <db_path> <workload> <warmup> <batches> <repeats>")
+        return 2u8
+    }
+    let db_path = args[0]
+    let workload = args[1]
+    let warmup = std.num.parse_u64(args[2]) catch {
+        _ => {
+            std.sys.Stdio.eprintln("Invalid warmup")
+            return 2u8
+        }
+    }
+    let batches = std.num.parse_u64(args[3]) catch {
+        _ => {
+            std.sys.Stdio.eprintln("Invalid batches")
+            return 2u8
+        }
+    }
+    let repeats = std.num.parse_u64(args[4]) catch {
+        _ => {
+            std.sys.Stdio.eprintln("Invalid repeats")
+            return 2u8
+        }
+    }
+
+    let db = bsqlite.Database.open(db_path) catch {
+        err => {
+            std.sys.Stdio.eprintln("SQLite open error: ${bsqlite.error_text(err)}")
+            return 1u8
+        }
+    }
+
+    let res: Result<(f64, f64, f64, u64, str), BenchError> = try {
+        let last_q: u64 = 0
+        let last_parity: str = "{}"
+        for _ in 0..warmup {
+            let (q, p) = run_workload(mut db, workload)?
+            last_q = q
+            last_parity = p
+        }
+
+        let sum_ms: f64 = 0.0
+        let max_ms: f64 = 0.0
+        for _ in 0..batches {
+            let t0 = std.perf.now_ns()
+            for _ in 0..repeats {
+                let (q, p) = run_workload(mut db, workload)?
+                last_q = q
+                last_parity = p
+            }
+            let t1 = std.perf.now_ns()
+            let elapsed_ns = (t1 - t0).to_f64()
+            let ms = (elapsed_ns / 1_000_000.0) / repeats.to_f64()
+            sum_ms += ms
+            if ms > max_ms {
+                max_ms = ms
+            }
+        }
+        let avg_ms = sum_ms / batches.to_f64()
+        let ops_per_sec = if avg_ms > 0.0 { 1000.0 / avg_ms } else { 0.0 }
+        (avg_ms, max_ms, ops_per_sec, last_q, last_parity)
+    }
+    db.close()
+
+    match move res {
+        .Ok((avg_ms, max_ms, ops, db_q, parity_json)) => {
+            let w = std.json.Writer.new()
+            let json_res: Result<(), std.json.Bad> = try {
+                w.object({ mut ow =>
+                    ow.field_str("language", "Blood")
+                    ow.field_str("workload", workload)
+                    ow.field_u64("warmup", warmup)
+                    ow.field_u64("batches", batches)
+                    ow.field_u64("repeats", repeats)
+                    ow.field_f64("avg_ms", avg_ms)
+                    ow.field_f64("max_ms", max_ms)
+                    ow.field_f64("ops_per_sec", ops)
+                    ow.field_u64("db_queries", db_q)
+                    ow.field_raw("parity", parity_json)?
+                })
+            }
+            match json_res {
+                .Ok(_) => {}
+                .Err(je) => {
+                    std.sys.Stdio.eprintln("JSON error: ${std.text.show(je)}")
+                    return 1u8
+                }
+            }
+            let out = "${w.finish()}\n"
+            std.sys.Stdio.write_out(std.bytes.of_str(out)) catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("stdout write error")
+                    return 1u8
+                }
+            }
+            0u8
+        }
+        .Err(be) => {
+            std.sys.Stdio.eprintln("BenchError: ${std.text.show(be)}")
+            1u8
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        run_bench()
+    }
+}

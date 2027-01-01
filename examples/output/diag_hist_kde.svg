@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="460" viewBox="0 0 760 460">
+<rect width="760" height="460" fill="#ffffff"/>
+<g class="grid" stroke="#e2e8f0" stroke-width="1">
+<line x1="72" y1="402" x2="732" y2="402"/>
+<line x1="72" y1="330.8" x2="732" y2="330.8"/>
+<line x1="72" y1="259.6" x2="732" y2="259.6"/>
+<line x1="72" y1="188.4" x2="732" y2="188.4"/>
+<line x1="72" y1="117.2" x2="732" y2="117.2"/>
+<line x1="72" y1="46" x2="732" y2="46"/>
+<line x1="72" y1="46" x2="72" y2="402"/>
+<line x1="237" y1="46" x2="237" y2="402"/>
+<line x1="402" y1="46" x2="402" y2="402"/>
+<line x1="567" y1="46" x2="567" y2="402"/>
+<line x1="732" y1="46" x2="732" y2="402"/>
+</g>
+<g class="axes">
+<line x1="72" y1="402" x2="732" y2="402" stroke="#475569" stroke-width="1.2"/>
+<line x1="72" y1="46" x2="72" y2="402" stroke="#475569" stroke-width="1.2"/>
+<line x1="68" y1="402" x2="72" y2="402" stroke="#475569" stroke-width="1"/>
+<text x="64" y="405.5" text-anchor="end" font-family="sans-serif" font-size="10" fill="#475569">0</text>
+<line x1="68" y1="330.8" x2="72" y2="330.8" stroke="#475569" stroke-width="1"/>
+<text x="64" y="334.3" text-anchor="end" font-family="sans-serif" font-size="10" fill="#475569">0.1</text>
+<line x1="68" y1="259.6" x2="72" y2="259.6" stroke="#475569" stroke-width="1"/>
+<text x="64" y="263.1" text-anchor="end" font-family="sans-serif" font-size="10" fill="#475569">0.2</text>
+<line x1="68" y1="188.4" x2="72" y2="188.4" stroke="#475569" stroke-width="1"/>
+<text x="64" y="191.9" text-anchor="end" font-family="sans-serif" font-size="10" fill="#475569">0.3</text>
+<line x1="68" y1="117.2" x2="72" y2="117.2" stroke="#475569" stroke-width="1"/>
+<text x="64" y="120.7" text-anchor="end" font-family="sans-serif" font-size="10" fill="#475569">0.4</text>
+<line x1="68" y1="46" x2="72" y2="46" stroke="#475569" stroke-width="1"/>
+<text x="64" y="49.5" text-anchor="end" font-family="sans-serif" font-size="10" fill="#475569">0.5</text>
+<line x1="72" y1="402" x2="72" y2="406" stroke="#475569" stroke-width="1"/>
+<text x="72" y="417" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#475569">-4</text>
+<line x1="237" y1="402" x2="237" y2="406" stroke="#475569" stroke-width="1"/>
+<text x="237" y="417" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#475569">-2</text>
+<line x1="402" y1="402" x2="402" y2="406" stroke="#475569" stroke-width="1"/>
+<text x="402" y="417" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#475569">0</text>
+<line x1="567" y1="402" x2="567" y2="406" stroke="#475569" stroke-width="1"/>
+<text x="567" y="417" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#475569">2</text>
+<line x1="732" y1="402" x2="732" y2="406" stroke="#475569" stroke-width="1"/>
+<text x="732" y="417" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#475569">4</text>
+</g>
+<g class="histogram">
+<rect x="227.5" y="342.38" width="26.27" height="59.62" fill="#3b82f6" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="1"/>
+<rect x="253.77" y="342.38" width="26.27" height="59.62" fill="#3b82f6" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="1"/>
+<rect x="280.04" y="327.47" width="26.27" height="74.53" fill="#3b82f6" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="1"/>
+<rect x="306.31" y="208.23" width="26.27" height="193.77" fill="#3b82f6" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="1"/>
+<rect x="332.59" y="148.61" width="26.27" height="253.39" fill="#3b82f6" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="1"/>
+<rect x="358.86" y="163.52" width="26.27" height="238.48" fill="#3b82f6" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="1"/>
+<rect x="385.13" y="118.8" width="26.27" height="283.2" fill="#3b82f6" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="1"/>
+<rect x="411.41" y="74.09" width="26.27" height="327.91" fill="#3b82f6" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="1"/>
+<rect x="437.68" y="163.52" width="26.27" height="238.48" fill="#3b82f6" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="1"/>
+<rect x="463.95" y="178.42" width="26.27" height="223.58" fill="#3b82f6" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="1"/>
+<rect x="490.22" y="208.23" width="26.27" height="193.77" fill="#3b82f6" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="1"/>
+<rect x="516.5" y="372.19" width="26.27" height="29.81" fill="#3b82f6" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="1"/>
+<rect x="542.77" y="357.28" width="26.27" height="44.72" fill="#3b82f6" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="1"/>
+<rect x="569.04" y="387.09" width="26.27" height="14.91" fill="#3b82f6" fill-opacity="0.6" stroke="#1d4ed8" stroke-width="1"/>
+</g>
+<path class="kde" d="M 191.57 397.12 L 195.26 395.64 L 198.96 393.86 L 202.65 391.78 L 206.35 389.39 L 210.04 386.72 L 213.73 383.78 L 217.43 380.61 L 221.12 377.27 L 224.82 373.8 L 228.51 370.26 L 232.21 366.7 L 235.9 363.17 L 239.6 359.72 L 243.29 356.37 L 246.99 353.13 L 250.68 350.01 L 254.38 347 L 258.07 344.04 L 261.77 341.09 L 265.46 338.07 L 269.16 334.9 L 272.85 331.45 L 276.55 327.63 L 280.24 323.3 L 283.94 318.36 L 287.63 312.71 L 291.33 306.27 L 295.02 298.98 L 298.72 290.86 L 302.41 281.93 L 306.1 272.28 L 309.8 262.05 L 313.49 251.39 L 317.19 240.52 L 320.88 229.66 L 324.58 219.05 L 328.27 208.92 L 331.97 199.47 L 335.66 190.88 L 339.36 183.24 L 343.05 176.62 L 346.75 170.97 L 350.44 166.22 L 354.14 162.19 L 357.83 158.68 L 361.53 155.43 L 365.22 152.17 L 368.92 148.66 L 372.61 144.68 L 376.31 140.06 L 380 134.74 L 383.7 128.74 L 387.39 122.2 L 391.08 115.35 L 394.78 108.53 L 398.47 102.13 L 402.17 96.57 L 405.86 92.24 L 409.56 89.49 L 413.25 88.56 L 416.95 89.57 L 420.64 92.51 L 424.34 97.23 L 428.03 103.48 L 431.73 110.91 L 435.42 119.12 L 439.12 127.72 L 442.81 136.33 L 446.51 144.63 L 450.2 152.39 L 453.9 159.47 L 457.59 165.83 L 461.29 171.52 L 464.98 176.68 L 468.68 181.51 L 472.37 186.26 L 476.06 191.19 L 479.76 196.56 L 483.45 202.61 L 487.15 209.5 L 490.84 217.35 L 494.54 226.18 L 498.23 235.91 L 501.93 246.41 L 505.62 257.47 L 509.32 268.83 L 513.01 280.2 L 516.71 291.33 L 520.4 301.96 L 524.1 311.92 L 527.79 321.07 L 531.49 329.36 L 535.18 336.78 L 538.88 343.38 L 542.57 349.26 L 546.27 354.5 L 549.96 359.21 L 553.66 363.47 L 557.35 367.36 L 561.04 370.92 L 564.74 374.18 L 568.43 377.14 L 572.13 379.83 L 575.82 382.24 L 579.52 384.39 L 583.21 386.29 L 586.91 387.96 L 590.6 389.45 L 594.3 390.79 L 597.99 392 L 601.69 393.12 L 605.38 394.17 L 609.08 395.16 L 612.77 396.09 L 616.47 396.97 L 620.16 397.78 L 623.86 398.53 L 627.55 399.19 L 631.25 399.78" fill="none" stroke="#dc2626" stroke-width="2.2"/>
+<text x="380" y="28.52" text-anchor="middle" font-family="sans-serif" font-size="16" font-weight="600" fill="#0f172a">Returns Distribution &amp; Gaussian KDE</text>
+<text x="402" y="450" text-anchor="middle" font-family="sans-serif" font-size="12" fill="#334155">Return</text>
+<text x="16" y="224" text-anchor="middle" font-family="sans-serif" font-size="12" fill="#334155" transform="rotate(-90 16 224)">Density</text>
+<g class="legend">
+<rect x="608" y="54" width="116" height="46" rx="4" fill="#ffffff" fill-opacity="0.9" stroke="#cbd5e1" stroke-width="1"/>
+<rect x="618" y="60" width="12" height="10" fill="#3b82f6" fill-opacity="0.65" stroke="#3b82f6" stroke-width="1"/>
+<text x="638" y="68" font-family="sans-serif" font-size="11" fill="#1e293b">Histogram</text>
+<line x1="618" y1="83" x2="632" y2="83" stroke="#dc2626" stroke-width="2.2"/>
+<text x="638" y="86" font-family="sans-serif" font-size="11" fill="#1e293b">Gaussian KDE</text>
+</g>
+</svg>

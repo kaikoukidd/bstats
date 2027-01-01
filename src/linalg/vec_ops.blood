@@ -1,0 +1,101 @@
+namespace bstats.linalg
+
+priv fn check_same_len(a: [f64], b: [f64], context: str) fails { bstats.core.StatsError } {
+    if a.len() != b.len() {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: a.len(),
+            got: b.len(),
+            context: context.clone(),
+        }
+    }
+}
+
+pub fn dot(a: [f64], b: [f64]) -> f64 fails { bstats.core.StatsError } {
+    check_same_len(a, b, "dot")?
+    bstats.core.check_finite(a, "dot")?
+    bstats.core.check_finite(b, "dot")?
+    let acc: f64 = 0.0
+    for i in 0..a.len() {
+        acc += a[i] * b[i]
+    }
+    acc
+}
+
+pub fn norm2(a: [f64]) -> f64 fails { bstats.core.StatsError } {
+    bstats.core.check_finite(a, "norm2")?
+    let n = a.len()
+    if n == 0 {
+        return 0.0
+    }
+    let scale: f64 = 0.0
+    for x in a {
+        let ax = std.f64.abs(x)
+        if ax > scale {
+            scale = ax
+        }
+    }
+    if scale == 0.0 {
+        return 0.0
+    }
+    let ssq: f64 = 0.0
+    for x in a {
+        let r = x / scale
+        ssq += r * r
+    }
+    scale * std.f64.sqrt(ssq)
+}
+
+pub fn norm1(a: [f64]) -> f64 fails { bstats.core.StatsError } {
+    bstats.core.check_finite(a, "norm1")?
+    let acc: f64 = 0.0
+    for x in a {
+        acc += std.f64.abs(x)
+    }
+    acc
+}
+
+pub fn vec_add(a: [f64], b: [f64]) -> Vec<f64> fails { bstats.core.StatsError } {
+    check_same_len(a, b, "vec_add")?
+    bstats.core.check_finite(a, "vec_add")?
+    bstats.core.check_finite(b, "vec_add")?
+    let n = a.len()
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        out.push(a[i] + b[i])
+    }
+    out
+}
+
+pub fn vec_sub(a: [f64], b: [f64]) -> Vec<f64> fails { bstats.core.StatsError } {
+    check_same_len(a, b, "vec_sub")?
+    bstats.core.check_finite(a, "vec_sub")?
+    bstats.core.check_finite(b, "vec_sub")?
+    let n = a.len()
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        out.push(a[i] - b[i])
+    }
+    out
+}
+
+pub fn vec_scale(a: [f64], s: f64) -> Vec<f64> {
+    let n = a.len()
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        out.push(a[i] * s)
+    }
+    out
+}
+
+pub fn outer(a: [f64], b: [f64]) -> bstats.core.Matrix {
+    let m = a.len()
+    let n = b.len()
+    let data: Vec<f64> = Vec.with_capacity(m * n)
+    for i in 0..m {
+        let ai = a[i]
+        for j in 0..n {
+            data.push(ai * b[j])
+        }
+    }
+    bstats.core.Matrix { rows: m, cols: n, data }
+}

@@ -1,0 +1,98 @@
+namespace bstats.core
+
+@derive(Copy, Eq, Show)
+pub struct Rng {
+    priv s0: u64
+    priv s1: u64
+    priv s2: u64
+    priv s3: u64
+}
+
+@overflow(wrap)
+priv fn splitmix64_next(state: u64) -> (u64, u64) {
+    let next = state + 0x9e3779b97f4a7c15
+    let z1 = (next ^ (next >> 30)) * 0xbf58476d1ce4e5b9
+    let z2 = (z1 ^ (z1 >> 27)) * 0x94d049bb133111eb
+    let res = z2 ^ (z2 >> 31)
+    (next, res)
+}
+
+pub fn Rng.from_seed(seed: u64) -> Rng {
+    let (st0, r0) = splitmix64_next(seed)
+    let (st1, r1) = splitmix64_next(st0)
+    let (st2, r2) = splitmix64_next(st1)
+    let (_, r3) = splitmix64_next(st2)
+    let s0 = if r0 == 0 && r1 == 0 && r2 == 0 && r3 == 0 { 1 } else { r0 }
+    Rng { s0, s1: r1, s2: r2, s3: r3 }
+}
+
+@overflow(wrap)
+pub fn Rng.next_u64(mut r: Rng) -> u64 {
+    let result = std.u64.rotate_left(r.s1 * 5, 7) * 9
+    let t = r.s1 << 17
+    r.s2 = r.s2 ^ r.s0
+    r.s3 = r.s3 ^ r.s1
+    r.s1 = r.s1 ^ r.s2
+    r.s0 = r.s0 ^ r.s3
+    r.s2 = r.s2 ^ t
+    r.s3 = std.u64.rotate_left(r.s3, 45)
+    result
+}
+
+pub fn Rng.next_f64(mut r: Rng) -> f64 {
+    let u = r.next_u64() >> 11
+    u.to_f64() * (1.0 / 9007199254740992.0)
+}
+
+pub fn Rng.next_open01(mut r: Rng) -> f64 {
+    loop (u: f64 = r.next_f64()) {
+        if u > 0.0 {
+            break u
+        }
+        continue(r.next_f64())
+    }
+}
+
+priv fn next_below_raw(mut r: Rng, bound: u64) -> u64 {
+    if bound <= 1 {
+        return 0
+    }
+    let threshold = std.u64.wrapping_sub(0, bound) % bound
+    loop (x: u64 = r.next_u64()) {
+        if x >= threshold {
+            break x % bound
+        }
+        continue(r.next_u64())
+    }
+}
+
+pub fn Rng.next_below(mut r: Rng, bound: u64) -> u64 fails { StatsError } {
+    if bound == 0 {
+        fail StatsError.OutOfRange {
+            param: "bound",
+            message: "bound must be positive",
+        }
+    }
+    next_below_raw(mut r, bound)
+}
+
+pub fn Rng.next_normal(mut r: Rng) -> f64 {
+    let u1 = r.next_open01()
+    let u2 = r.next_f64()
+    std.f64.sqrt(-2.0 * std.f64.ln(u1)) * std.f64.cos(std.f64.TAU * u2)
+}
+
+pub fn Rng.shuffle<T: ?Discard>(mut r: Rng, mut xs: [T]) {
+    let n = xs.len()
+    if n <= 1 {
+        return
+    }
+    loop (i: u64 = n - 1) {
+        if i == 0 {
+            break
+        }
+        let j = next_below_raw(mut r, i + 1)
+        std.slice.swap(mut xs, i, j)
+        continue(i - 1)
+    }
+}

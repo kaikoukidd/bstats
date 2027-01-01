@@ -1,0 +1,237 @@
+namespace blood_stats_compare
+
+priv fn handle_linalg_lu(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let a = read_matrix(c, "a")?
+    let res = bstats.linalg.lu(a)?
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_matrix(mut ow, "l", res.l)
+        write_matrix(mut ow, "u", res.u)
+        write_u64_vec(mut ow, "perm", res.perm)
+        ow.field_i64("sign", res.sign)
+    })
+    w.finish()
+}
+
+priv fn handle_linalg_cholesky(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let a = read_matrix(c, "a")?
+    let res = bstats.linalg.cholesky(a)?
+    let ld = bstats.linalg.log_det_spd(a)?
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_matrix(mut ow, "l", res.l)
+        ow.field_f64("log_det", ld)
+    })
+    w.finish()
+}
+
+priv fn handle_linalg_qr(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let a = read_matrix(c, "a")?
+    let res = bstats.linalg.qr(a)?
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_matrix(mut ow, "q", res.q)
+        write_matrix(mut ow, "r", res.r)
+    })
+    w.finish()
+}
+
+priv fn handle_linalg_svd(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let a = read_matrix(c, "a")?
+    let res = bstats.linalg.svd(a)?
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_matrix(mut ow, "u", res.u)
+        write_f64_vec(mut ow, "s", res.s)
+        write_matrix(mut ow, "vt", res.vt)
+    })
+    w.finish()
+}
+
+priv fn handle_linalg_pinv(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let a = read_matrix(c, "a")?
+    let rcond = c.f64_or("rcond", 1e-12)?
+    let p = bstats.linalg.pinv(a, rcond)?
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_matrix(mut ow, "pinv", p)
+    })
+    w.finish()
+}
+
+priv fn handle_linalg_eigen_sym(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let a = read_matrix(c, "a")?
+    let res = bstats.linalg.eigen_sym(a)?
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_f64_vec(mut ow, "values", res.values)
+        write_matrix(mut ow, "vectors", res.vectors)
+    })
+    w.finish()
+}
+
+priv fn handle_linalg_eigen_general(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let a = read_matrix(c, "a")?
+    let vals = bstats.linalg.eigenvalues_general(a)?
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        ow.field_array("eigenvalues", { mut aw =>
+            for ev in vals {
+                aw.object({ mut ew =>
+                    ew.field_f64("re", ev.re)
+                    ew.field_f64("im", ev.im)
+                })
+            }
+        })
+    })
+    w.finish()
+}
+
+priv fn handle_linalg_solve(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let a = read_matrix(c, "a")?
+    let b = read_f64_vec(c, "b")?
+    let x = bstats.linalg.solve(a, b)?
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_f64_vec(mut ow, "x", x)
+    })
+    w.finish()
+}
+
+priv fn handle_linalg_lstsq(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let a = read_matrix(c, "a")?
+    let b = read_f64_vec(c, "b")?
+    let x = bstats.linalg.lstsq(a, b)?
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_f64_vec(mut ow, "x", x)
+    })
+    w.finish()
+}
+
+priv fn handle_linalg_det_inv(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let a = read_matrix(c, "a")?
+    let d = bstats.linalg.det(a)?
+    let inv_m = bstats.linalg.inv(a)?
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        ow.field_f64("det", d)
+        write_matrix(mut ow, "inv", inv_m)
+    })
+    w.finish()
+}
+
+priv fn obj_rosenbrock(x: [f64]) -> f64 {
+    let a = 1.0 - x[0]
+    let b = x[1] - x[0] * x[0]
+    a * a + 100.0 * b * b
+}
+
+priv fn obj_himmelblau(x: [f64]) -> f64 {
+    let t1 = x[0] * x[0] + x[1] - 11.0
+    let t2 = x[0] + x[1] * x[1] - 7.0
+    t1 * t1 + t2 * t2
+}
+
+priv fn obj_quadratic(x: [f64]) -> f64 {
+    let s: f64 = 0.0
+    for i in 0..x.len() {
+        let target = (i + 1).to_f64()
+        let d = x[i] - target
+        s += target * d * d
+    }
+    s
+}
+
+priv fn handle_optim_minimize(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let method = c.field("method")?.as_str()?
+    let objective = c.field("objective")?.as_str()?
+    let x0 = read_f64_vec(c, "x0")?
+    let max_iter = c.u64_or("max_iter", 2000)?
+    let tol = c.f64_or("tol", 1e-10)?
+    let grad_tol = c.f64_or("grad_tol", 1e-8)?
+
+    let opts = bstats.optim.OptimOptions {
+        max_iter,
+        tol,
+        grad_tol,
+        step_size: 1e-6,
+    }
+
+    let res = match (method, objective) {
+        ("nelder_mead", "rosenbrock") => {
+            if x0.len() != 2 { fail fail_param("x0", "rosenbrock requires 2 parameters") }
+            bstats.optim.nelder_mead(x0, opts, { p => obj_rosenbrock(p) })?
+        }
+        ("nelder_mead", "himmelblau") => {
+            if x0.len() != 2 { fail fail_param("x0", "himmelblau requires 2 parameters") }
+            bstats.optim.nelder_mead(x0, opts, { p => obj_himmelblau(p) })?
+        }
+        ("nelder_mead", "quadratic") => {
+            bstats.optim.nelder_mead(x0, opts, { p => obj_quadratic(p) })?
+        }
+        ("bfgs", "rosenbrock") => {
+            if x0.len() != 2 { fail fail_param("x0", "rosenbrock requires 2 parameters") }
+            bstats.optim.bfgs(x0, opts, { p => obj_rosenbrock(p) })?
+        }
+        ("bfgs", "himmelblau") => {
+            if x0.len() != 2 { fail fail_param("x0", "himmelblau requires 2 parameters") }
+            bstats.optim.bfgs(x0, opts, { p => obj_himmelblau(p) })?
+        }
+        ("bfgs", "quadratic") => {
+            bstats.optim.bfgs(x0, opts, { p => obj_quadratic(p) })?
+        }
+        _ => fail fail_param("method/objective", "unsupported optim combination: ${method}/${objective}"),
+    }
+
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_f64_vec(mut ow, "params", res.params)
+        ow.field_f64("value", res.value)
+        ow.field_u64("iterations", res.iterations)
+        ow.field_bool("converged", res.converged)
+    })
+    w.finish()
+}
+
+priv fn normal_loglik(data: [f64], params: [f64]) -> f64 {
+    let mu = params[0]
+    let log_sig = params[1]
+    let sig = std.f64.exp(log_sig)
+    let inv_var = 1.0 / (sig * sig)
+    let n = data.len().to_f64()
+    let ss: f64 = 0.0
+    for x in data {
+        let d = x - mu
+        ss += d * d
+    }
+    -0.5 * n * std.f64.ln(2.0 * std.f64.PI) - n * log_sig - 0.5 * inv_var * ss
+}
+
+priv fn handle_optim_mle_normal(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let data = read_f64_vec(c, "data")?
+    let x0 = read_f64_vec(c, "x0")?
+    if x0.len() != 2 {
+        fail fail_param("x0", "normal MLE expects [mu0, log_sigma0]")
+    }
+    let max_iter = c.u64_or("max_iter", 1000)?
+    let tol = c.f64_or("tol", 1e-10)?
+    let opts = bstats.optim.OptimOptions {
+        max_iter,
+        tol,
+        grad_tol: 1e-8,
+        step_size: 1e-6,
+    }
+    let res = bstats.optim.mle_maximize(x0, opts, { p => normal_loglik(data, p) })?
+    let se = bstats.optim.mle_se(res.params, { p => normal_loglik(data, p) })?
+
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_f64_vec(mut ow, "params", res.params)
+        ow.field_f64("loglik", res.value)
+        write_f64_vec(mut ow, "se", se)
+        ow.field_u64("iterations", res.iterations)
+        ow.field_bool("converged", res.converged)
+    })
+    w.finish()
+}

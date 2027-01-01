@@ -1,0 +1,304 @@
+namespace bstats.viz_extra_tests
+
+// Verification suite for extra charts in bstats.viz (100% pure Blood SVG):
+// - svg_bar_chart (positive/negative bars, ref_line, XML escaping, error paths)
+// - svg_multi_line (multiple <polyline>, legend, zero-line, single-point, error paths)
+// - svg_coef_plot (CI whiskers, dashed x=0 line, XML escaping, ci_lower > ci_upper error)
+// - svg_scree_plot (bars + cumulative <polyline>, single PC, out-of-range > 1.0 error)
+
+priv fn count_occurrences(haystack: str, needle: str) -> u64 {
+    let hb = std.bytes.of_str(haystack)
+    let nb = std.bytes.of_str(needle)
+    let hn = hb.len()
+    let nn = nb.len()
+    if nn == 0 || nn > hn {
+        return 0
+    }
+    let count: u64 = 0
+    let i: u64 = 0
+    while i + nn <= hn {
+        let matched = true
+        for j in 0..nn {
+            if hb[i + j] != nb[j] {
+                matched = false
+                break
+            }
+        }
+        if matched {
+            count += 1
+            i += nn
+        } else {
+            i += 1
+        }
+    }
+    count
+}
+
+priv fn assert_valid_svg(svg: str) {
+    assert svg.starts_with("<?xml")
+    assert svg.contains("<svg xmlns=\"http://www.w3.org/2000/svg\"")
+    assert svg.contains("</svg>")
+    assert !svg.contains("NaN")
+    assert !svg.contains("Infinity")
+
+    let bytes = std.bytes.of_str(svg)
+    let n = bytes.len()
+    let stack: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < n {
+        if bytes[i] == '<' {
+            let in_quote: u8 = 0
+            let close_pos: u64 = i + 1
+            while close_pos < n {
+                let c = bytes[close_pos]
+                if in_quote != 0 {
+                    if c == in_quote {
+                        in_quote = 0
+                    }
+                } else {
+                    if c == '"' || c == '\'' {
+                        in_quote = c
+                    } else if c == '>' {
+                        break
+                    }
+                }
+                close_pos += 1
+            }
+            assert close_pos < n
+            assert in_quote == 0
+
+            if i + 1 < close_pos {
+                let first = bytes[i + 1]
+                if first != '?' && first != '!' {
+                    if first == '/' {
+                        let tb = std.text.Builder.new()
+                        let p = i + 2
+                        while p < close_pos && bytes[p] != ' ' && bytes[p] != '\t' && bytes[p] != '\n' {
+                            tb.push_byte(bytes[p])
+                            p += 1
+                        }
+                        let name = tb.finish()
+                        assert stack.len() > 0
+                        let top = stack[stack.len() - 1]
+                        assert top == name
+                        let _ = stack.pop() catch {
+                            std.NotFound => {
+                                assert false
+                                ""
+                            }
+                        }
+                    } else {
+                        let self_closing = bytes[close_pos - 1] == '/'
+                        if !self_closing {
+                            let tb = std.text.Builder.new()
+                            let p = i + 1
+                            while p < close_pos && bytes[p] != ' ' && bytes[p] != '\t' && bytes[p] != '\n' && bytes[p] != '/' {
+                                tb.push_byte(bytes[p])
+                                p += 1
+                            }
+                            let name = tb.finish()
+                            assert name.len() > 0
+                            stack.push(name)
+                        }
+                    }
+                }
+            }
+            i = close_pos + 1
+        } else {
+            i += 1
+        }
+    }
+    assert stack.len() == 0
+}
+
+test "svg_bar_chart renders positive/negative bars, ref_line, XML escaping, and errors" {
+    let cfg = bstats.viz.PlotConfig {
+        width: 720.0,
+        height: 440.0,
+        title: "Bars & <Delta>",
+        x_label: "Category",
+        y_label: "Value",
+        show_grid: true,
+        show_legend: true,
+    }
+    let labels: [str; 4] = ["A & 1", "B < 2", "C > 3", "D \"4\""]
+    let values: [f64; 4] = [12.5, -4.2, 8.0, -1.5]
+    let svg = bstats.viz.svg_bar_chart(labels, values, .Some(5.0), cfg)?
+    assert_valid_svg(svg)
+    assert svg.contains("<line class=\"baseline\"")
+    assert svg.contains("<g class=\"bars\">")
+    assert svg.contains("<g class=\"bar-labels\">")
+    assert svg.contains("<line class=\"ref-line\"")
+    assert svg.contains("stroke-dasharray=\"6,4\"")
+    assert svg.contains("fill=\"#2563eb\"")
+    assert svg.contains("fill=\"#dc2626\"")
+    assert svg.contains("Bars &amp; &lt;Delta&gt;")
+    assert svg.contains("A &amp; 1")
+    assert svg.contains("B &lt; 2")
+    assert svg.contains("C &gt; 3")
+    assert svg.contains("D &quot;4&quot;")
+    assert svg.contains("<g class=\"legend\">")
+    assert count_occurrences(svg, "<rect ") >= 5
+
+    // Without ref_line: no ref-line element, no legend
+    let svg_no_ref = bstats.viz.svg_bar_chart(["X", "Y"], [3.0, 4.0], .None, cfg)?
+    assert_valid_svg(svg_no_ref)
+    assert !svg_no_ref.contains("class=\"ref-line\"")
+    assert !svg_no_ref.contains("<g class=\"legend\">")
+
+    // Error: empty input
+    let empty_l: [str; 0] = []
+    let empty_v: [f64; 0] = []
+    let e_empty = try { bstats.viz.svg_bar_chart(empty_l, empty_v, .None, cfg)? }
+    match move e_empty { .Ok(_) => assert false, .Err(e) => match e { .EmptyInput { context: _ } => {}, _ => assert false } }
+
+    // Error: length mismatch
+    let e_len = try { bstats.viz.svg_bar_chart(["A"], [1.0, 2.0], .None, cfg)? }
+    match move e_len { .Ok(_) => assert false, .Err(e) => match e { .InvalidLength { expected: _, got: _, context: _ } => {}, _ => assert false } }
+
+    // Error: NaN in values
+    let e_nan = try { bstats.viz.svg_bar_chart(["A", "B"], [1.0, std.f64.NAN], .None, cfg)? }
+    match move e_nan { .Ok(_) => assert false, .Err(e) => match e { .ContainsNan { context: _ } => {}, _ => assert false } }
+
+    // Error: non-finite ref_line
+    let e_ref = try { bstats.viz.svg_bar_chart(["A"], [1.0], .Some(std.f64.INFINITY), cfg)? }
+    match move e_ref { .Ok(_) => assert false, .Err(e) => match e { .NonFinite { context: _ } => {}, _ => assert false } }
+}
+
+test "svg_multi_line renders multiple polylines, legend, zero-line, and errors" {
+    let cfg = bstats.viz.PlotConfig {
+        width: 740.0,
+        height: 440.0,
+        title: "Multi <Series> & Fit",
+        x_label: "t",
+        y_label: "y",
+        show_grid: true,
+        show_legend: true,
+    }
+    let x: [f64; 5] = [1.0, 2.0, 3.0, 4.0, 5.0]
+    let s1: Vec<f64> = [-1.0, 0.5, 1.2, 2.0, 2.8]
+    let s2: Vec<f64> = [2.0, 1.1, 0.3, -0.5, -1.2]
+    let s3: Vec<f64> = [0.2, 0.4, 0.9, 1.0, 1.5]
+    let series: [Vec<f64>; 3] = [s1, s2, s3]
+    let labels: [str; 3] = ["Obs & 1", "Pred < 2", "Trend"]
+
+    let svg = bstats.viz.svg_multi_line(x, series, labels, cfg)?
+    assert_valid_svg(svg)
+    assert svg.contains("<g class=\"series\">")
+    assert count_occurrences(svg, "<polyline class=\"series-line\"") == 3
+    assert svg.contains("<line class=\"zero-line\"")
+    assert svg.contains("<g class=\"legend\">")
+    assert svg.contains("Obs &amp; 1")
+    assert svg.contains("Pred &lt; 2")
+    assert svg.contains("Trend")
+
+    // Single-point series: circles instead of polylines
+    let s_one: [Vec<f64>; 2] = [[1.0], [2.5]]
+    let svg1 = bstats.viz.svg_multi_line([0.0], s_one, ["S1", "S2"], cfg)?
+    assert_valid_svg(svg1)
+    assert !svg1.contains("<polyline ")
+    assert count_occurrences(svg1, "<circle ") == 2
+
+    // Error: empty x
+    let e_x = try { bstats.viz.svg_multi_line([], [[1.0]], ["S"], cfg)? }
+    match move e_x { .Ok(_) => assert false, .Err(e) => match e { .EmptyInput { context: _ } => {}, _ => assert false } }
+
+    // Error: empty series
+    let empty_s: [Vec<f64>; 0] = []
+    let empty_l: [str; 0] = []
+    let e_s = try { bstats.viz.svg_multi_line([1.0, 2.0], empty_s, empty_l, cfg)? }
+    match move e_s { .Ok(_) => assert false, .Err(e) => match e { .EmptyInput { context: _ } => {}, _ => assert false } }
+
+    // Error: label count mismatch
+    let e_lbl = try { bstats.viz.svg_multi_line([1.0, 2.0], [[1.0, 2.0]], ["A", "B"], cfg)? }
+    match move e_lbl { .Ok(_) => assert false, .Err(e) => match e { .InvalidLength { expected: _, got: _, context: _ } => {}, _ => assert false } }
+
+    // Error: inner series length mismatch
+    let e_inner = try { bstats.viz.svg_multi_line([1.0, 2.0, 3.0], [[1.0, 2.0]], ["A"], cfg)? }
+    match move e_inner { .Ok(_) => assert false, .Err(e) => match e { .InvalidLength { expected: _, got: _, context: _ } => {}, _ => assert false } }
+}
+
+test "svg_coef_plot renders CI whiskers, dashed zero line, escaping, and errors" {
+    let cfg = bstats.viz.PlotConfig {
+        width: 720.0,
+        height: 420.0,
+        title: "Coefficients (95% CI)",
+        x_label: "Estimate",
+        y_label: "",
+        show_grid: true,
+        show_legend: true,
+    }
+    let labels: [str; 3] = ["(Intercept)", "x1 & x2", "lag<1>"]
+    let est: [f64; 3] = [1.5, -0.8, 0.25]
+    let lo: [f64; 3] = [0.9, -1.4, -0.1]
+    let hi: [f64; 3] = [2.1, -0.2, 0.6]
+
+    let svg = bstats.viz.svg_coef_plot(labels, est, lo, hi, cfg)?
+    assert_valid_svg(svg)
+    assert svg.contains("<line class=\"zero-line\"")
+    assert svg.contains("stroke-dasharray=\"6,4\"")
+    assert svg.contains("<g class=\"coef-intervals\">")
+    assert svg.contains("<g class=\"coef-points\">")
+    assert svg.contains("<g class=\"coef-labels\">")
+    // 3 coefficient point markers + 1 Estimate legend dot (kind: 3)
+    assert count_occurrences(svg, "<circle ") == 4
+    assert svg.contains("(Intercept)")
+    assert svg.contains("x1 &amp; x2")
+    assert svg.contains("lag&lt;1&gt;")
+    assert svg.contains("<g class=\"legend\">")
+
+    // Error: ci_lower > ci_upper
+    let e_ci = try { bstats.viz.svg_coef_plot(["b0"], [0.5], [1.0], [0.0], cfg)? }
+    match move e_ci { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
+
+    // Error: length mismatch
+    let e_len = try { bstats.viz.svg_coef_plot(["b0", "b1"], [0.5], [0.0], [1.0], cfg)? }
+    match move e_len { .Ok(_) => assert false, .Err(e) => match e { .InvalidLength { expected: _, got: _, context: _ } => {}, _ => assert false } }
+
+    // Error: empty estimates
+    let empty_l: [str; 0] = []
+    let empty_v: [f64; 0] = []
+    let e_empty = try { bstats.viz.svg_coef_plot(empty_l, empty_v, empty_v, empty_v, cfg)? }
+    match move e_empty { .Ok(_) => assert false, .Err(e) => match e { .EmptyInput { context: _ } => {}, _ => assert false } }
+}
+
+test "svg_scree_plot renders bars and cumulative polyline, handles single PC, and errors" {
+    let cfg = bstats.viz.PlotConfig {
+        width: 720.0,
+        height: 440.0,
+        title: "PCA Scree Plot",
+        x_label: "Component",
+        y_label: "Variance Explained (%)",
+        show_grid: true,
+        show_legend: true,
+    }
+    let ratio: [f64; 4] = [0.55, 0.25, 0.12, 0.08]
+    let svg = bstats.viz.svg_scree_plot(ratio, cfg)?
+    assert_valid_svg(svg)
+    assert svg.contains("<g class=\"scree-bars\">")
+    assert svg.contains("<polyline class=\"scree-cumulative\"")
+    assert svg.contains("<g class=\"scree-points\">")
+    assert svg.contains("PC1")
+    assert svg.contains("PC4")
+    assert count_occurrences(svg, "<circle ") == 4
+    assert svg.contains("<g class=\"legend\">")
+
+    // Single PC: no cumulative polyline, 1 circle
+    let svg1 = bstats.viz.svg_scree_plot([1.0], cfg)?
+    assert_valid_svg(svg1)
+    assert !svg1.contains("<polyline ")
+    assert count_occurrences(svg1, "<circle ") == 1
+
+    // Error: out-of-range > 1.0
+    let e_hi = try { bstats.viz.svg_scree_plot([0.5, 1.2], cfg)? }
+    match move e_hi { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
+
+    // Error: out-of-range < 0.0
+    let e_lo = try { bstats.viz.svg_scree_plot([-0.05, 0.5], cfg)? }
+    match move e_lo { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
+
+    // Error: empty input
+    let empty_r: [f64; 0] = []
+    let e_empty = try { bstats.viz.svg_scree_plot(empty_r, cfg)? }
+    match move e_empty { .Ok(_) => assert false, .Err(e) => match e { .EmptyInput { context: _ } => {}, _ => assert false } }
+}

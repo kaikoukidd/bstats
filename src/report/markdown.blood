@@ -1,0 +1,357 @@
+namespace bstats.report
+
+priv fn md_fmt_num(x: f64, decimals: u64) -> str {
+    if !std.f64.is_finite(x) {
+        return "N/A"
+    }
+    let ax = std.f64.abs(x)
+    if ax >= 1e10 {
+        return std.text.show(x)
+    }
+    let pow10: u64 = 1
+    for _ in 0..decimals {
+        pow10 *= 10
+    }
+    let scaled_f = std.f64.round(ax * pow10.to_f64())
+    if !std.f64.is_finite(scaled_f) || scaled_f >= 1e18 {
+        return std.text.show(x)
+    }
+    let scaled = scaled_f.to_u64()
+    if scaled == 0 {
+        if decimals == 0 {
+            return "0"
+        }
+        let zb = std.text.Builder.new()
+        zb.push_str("0.")
+        for _ in 0..decimals {
+            zb.push_str("0")
+        }
+        return zb.finish()
+    }
+    let int_part = scaled / pow10
+    let frac_part = scaled % pow10
+    let b = std.text.Builder.new()
+    if x < 0.0 {
+        b.push_str("-")
+    }
+    b.push_u64(int_part)
+    if decimals > 0 {
+        let digits: Vec<u64> = Vec.filled(decimals, 0)
+        let rem = frac_part
+        loop (idx: u64 = decimals) {
+            if idx == 0 {
+                break
+            }
+            let pos = idx - 1
+            digits[pos] = rem % 10
+            rem /= 10
+            continue(pos)
+        }
+        b.push_str(".")
+        for i in 0..decimals {
+            b.push_u64(digits[i])
+        }
+    }
+    b.finish()
+}
+
+priv fn md_fmt_pval(p: f64) -> str {
+    if !std.f64.is_finite(p) {
+        return "N/A"
+    }
+    if p < 0.0001 {
+        "< 0.0001"
+    } else {
+        md_fmt_num(p, 4)
+    }
+}
+
+priv fn md_escape_cell(s: str) -> str {
+    let out = s.replace("|", "\\|")
+    out.replace("\n", " ")
+}
+
+priv fn push_matrix_table(mut sb: std.text.Builder, cols: [str], m: bstats.core.Matrix) {
+    sb.push_str("| Variable |")
+    for c in cols {
+        sb.push_str(" ")
+        sb.push_str(md_escape_cell(c))
+        sb.push_str(" |")
+    }
+    sb.push_str("\n|---|")
+    for _ in cols {
+        sb.push_str("---|")
+    }
+    sb.push_str("\n")
+    for r in 0..m.rows {
+        sb.push_str("| ")
+        sb.push_str(md_escape_cell(cols[r]))
+        sb.push_str(" |")
+        for c in 0..m.cols {
+            sb.push_str(" ")
+            sb.push_str(md_fmt_num(m.get(r, c), 3))
+            sb.push_str(" |")
+        }
+        sb.push_str("\n")
+    }
+}
+
+pub fn render_markdown(report: AutoEdaReport, svg_dir_rel: str) -> str {
+    let dir = if svg_dir_rel.is_empty() { "." } else { svg_dir_rel }
+    let sb = std.text.Builder.new()
+
+    sb.push_str("# Informe Automático de Análisis Estadístico — ")
+    sb.push_str(report.dataset_name)
+    sb.push_str("\n\n")
+    sb.push_str("> Generado automáticamente por **Blood_Stats** (`bstats.report`).\n\n")
+
+    // 1. Resumen Ejecutivo
+    sb.push_str("## 1. Resumen Ejecutivo\n\n")
+    sb.push_str(report.executive_summary)
+    sb.push_str("\n\n")
+
+    // 2. Auditoría y Limpieza
+    sb.push_str("## 2. Auditoría y Limpieza de Datos\n\n")
+    sb.push_str("| Columna | Total | Faltantes | % Faltantes | Outliers | Limpios |\n")
+    sb.push_str("|---|---:|---:|---:|---:|---:|\n")
+    for a in report.audits {
+        sb.push_str("| ")
+        sb.push_str(md_escape_cell(a.name))
+        sb.push_str(" | ")
+        sb.push_u64(a.n_total)
+        sb.push_str(" | ")
+        sb.push_u64(a.n_missing)
+        sb.push_str(" | ")
+        sb.push_str(md_fmt_num(a.missing_pct, 2))
+        sb.push_str("% | ")
+        sb.push_u64(a.n_outliers)
+        sb.push_str(" | ")
+        sb.push_u64(a.n_clean)
+        sb.push_str(" |\n")
+    }
+    sb.push_str("\n")
+
+    // 3. Diagnóstico Distribucional y Normalidad
+    sb.push_str("## 3. Diagnóstico Distribucional y Normalidad\n\n")
+    sb.push_str("### Estadística Descriptiva\n\n")
+    sb.push_str("| Columna | n | Media | Desv. Est. | Mín | Q1 | Mediana | Q3 | Máx | IQR | Asimetría | Curtosis |\n")
+    sb.push_str("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n")
+    for s in report.summaries {
+        sb.push_str("| ")
+        sb.push_str(md_escape_cell(s.name))
+        sb.push_str(" | ")
+        sb.push_u64(s.n)
+        sb.push_str(" | ")
+        sb.push_str(md_fmt_num(s.mean, 4))
+        sb.push_str(" | ")
+        sb.push_str(md_fmt_num(s.sd, 4))
+        sb.push_str(" | ")
+        sb.push_str(md_fmt_num(s.min, 4))
+        sb.push_str(" | ")
+        sb.push_str(md_fmt_num(s.q1, 4))
+        sb.push_str(" | ")
+        sb.push_str(md_fmt_num(s.median, 4))
+        sb.push_str(" | ")
+        sb.push_str(md_fmt_num(s.q3, 4))
+        sb.push_str(" | ")
+        sb.push_str(md_fmt_num(s.max, 4))
+        sb.push_str(" | ")
+        sb.push_str(md_fmt_num(s.iqr, 4))
+        sb.push_str(" | ")
+        sb.push_str(md_fmt_num(s.skewness, 4))
+        sb.push_str(" | ")
+        sb.push_str(md_fmt_num(s.kurtosis, 4))
+        sb.push_str(" |\n")
+    }
+    sb.push_str("\n### Pruebas de Normalidad\n\n")
+    sb.push_str("| Columna | Shapiro-Wilk W | p-valor (SW) | Jarque-Bera | p-valor (JB) | Normal | Interpretación |\n")
+    sb.push_str("|---|---:|---:|---:|---:|:---:|---|\n")
+    for s in report.summaries {
+        let nm = s.normality
+        sb.push_str("| ")
+        sb.push_str(md_escape_cell(s.name))
+        sb.push_str(" | ")
+        sb.push_str(md_fmt_num(nm.shapiro_w, 4))
+        sb.push_str(" | ")
+        sb.push_str(md_fmt_pval(nm.shapiro_p))
+        sb.push_str(" | ")
+        sb.push_str(md_fmt_num(nm.jarque_bera_stat, 4))
+        sb.push_str(" | ")
+        sb.push_str(md_fmt_pval(nm.jarque_bera_p))
+        sb.push_str(" | ")
+        sb.push_str(if nm.is_normal { "Sí" } else { "No" })
+        sb.push_str(" | ")
+        sb.push_str(md_escape_cell(nm.interpretation))
+        sb.push_str(" |\n")
+    }
+    sb.push_str("\n![Histograma y KDE](")
+    sb.push_str(dir)
+    sb.push_str("/histograma_kde.svg)\n\n")
+    sb.push_str("![Q-Q Plot](")
+    sb.push_str(dir)
+    sb.push_str("/qq_plot.svg)\n\n")
+
+    // 4. Análisis de Relaciones y Correlaciones
+    match report.correlations {
+        .None => {}
+        .Some(corr) => {
+            sb.push_str("## 4. Análisis de Relaciones y Correlaciones\n\n")
+            sb.push_str("### Matriz de Correlación de Pearson\n\n")
+            push_matrix_table(mut sb, corr.columns, corr.pearson)
+            sb.push_str("\n### Matriz de Correlación de Spearman\n\n")
+            push_matrix_table(mut sb, corr.columns, corr.spearman)
+            sb.push_str("\n### Relaciones Estadísticamente Significativas\n\n")
+            if corr.significant_pairs.len() == 0 {
+                sb.push_str("No se detectaron pares con correlación estadísticamente significativa al nivel α configurado.\n\n")
+            } else {
+                sb.push_str("| Variable A | Variable B | Pearson r | p-valor (Pearson) | Spearman ρ | p-valor (Spearman) | Intensidad |\n")
+                sb.push_str("|---|---|---:|---:|---:|---:|---|\n")
+                for pair in corr.significant_pairs {
+                    sb.push_str("| ")
+                    sb.push_str(md_escape_cell(pair.col_a))
+                    sb.push_str(" | ")
+                    sb.push_str(md_escape_cell(pair.col_b))
+                    sb.push_str(" | ")
+                    sb.push_str(md_fmt_num(pair.pearson_r, 4))
+                    sb.push_str(" | ")
+                    sb.push_str(md_fmt_pval(pair.pearson_p))
+                    sb.push_str(" | ")
+                    sb.push_str(md_fmt_num(pair.spearman_rho, 4))
+                    sb.push_str(" | ")
+                    sb.push_str(md_fmt_pval(pair.spearman_p))
+                    sb.push_str(" | ")
+                    sb.push_str(pair.strength)
+                    sb.push_str(" |\n")
+                }
+                sb.push_str("\n")
+            }
+            sb.push_str("![Matriz de Correlación](")
+            sb.push_str(dir)
+            sb.push_str("/correlacion.svg)\n\n")
+        }
+    }
+
+    // 5. Series Temporales y Desestacionalización
+    let ts = report.timeseries
+    sb.push_str("## 5. Series Temporales y Desestacionalización\n\n")
+    sb.push_str("- **Serie objetivo:** `")
+    sb.push_str(ts.target_name)
+    sb.push_str("`\n")
+    sb.push_str("- **Periodo estacional detectado/configurado:** ")
+    match ts.period {
+        .Some(p) => sb.push_u64(p)
+        .None => sb.push_str("No detectado")
+    }
+    sb.push_str("\n")
+    sb.push_str("- **Diagnóstico de estacionariedad:** ")
+    sb.push_str(ts.stationarity_summary)
+    sb.push_str("\n\n")
+
+    sb.push_str("| Prueba | Estadístico | p-valor |\n")
+    sb.push_str("|---|---:|---:|\n")
+    sb.push_str("| Dickey-Fuller Aumentado (ADF) | ")
+    sb.push_str(md_fmt_num(ts.adf.statistic, 4))
+    sb.push_str(" | ")
+    sb.push_str(md_fmt_pval(ts.adf.p_value))
+    sb.push_str(" |\n")
+    sb.push_str("| KPSS (Nivel) | ")
+    sb.push_str(md_fmt_num(ts.kpss.statistic, 4))
+    sb.push_str(" | ")
+    sb.push_str(md_fmt_pval(ts.kpss.p_value))
+    sb.push_str(" |\n\n")
+
+    if ts.deseasonalized.len() > 0 {
+        let ds_mean_res: Result<f64, bstats.core.StatsError> = try {
+            bstats.descriptive.mean(ts.deseasonalized)?
+        }
+        let ds_mean = match move ds_mean_res { .Ok(v) => v, .Err(_) => std.f64.NAN }
+        let ds_sd_res: Result<f64, bstats.core.StatsError> = try {
+            bstats.descriptive.sd(ts.deseasonalized)?
+        }
+        let ds_sd = match move ds_sd_res { .Ok(v) => v, .Err(_) => std.f64.NAN }
+        sb.push_str("Serie desestacionalizada: `n = ")
+        sb.push_u64(ts.deseasonalized.len())
+        sb.push_str("`, media = ")
+        sb.push_str(md_fmt_num(ds_mean, 4))
+        sb.push_str(", desv. est. = ")
+        sb.push_str(md_fmt_num(ds_sd, 4))
+        sb.push_str(".\n\n")
+    }
+
+    match ts.decomposition {
+        .Some(_) => {
+            sb.push_str("![Descomposición Estacional](")
+            sb.push_str(dir)
+            sb.push_str("/descomposicion.svg)\n\n")
+        }
+        .None => {}
+    }
+
+    // 6. Auto-Selección de Modelo y Pronóstico
+    let fc = report.forecast
+    sb.push_str("## 6. Auto-Selección de Modelo y Pronóstico\n\n")
+    sb.push_str("- **Modelo seleccionado:** `")
+    sb.push_str(fc.selected_model)
+    sb.push_str("`\n")
+    sb.push_str("- **Criterio de selección:** ")
+    sb.push_str(fc.criterion_name)
+    sb.push_str("\n")
+    sb.push_str("- **Horizonte:** ")
+    sb.push_u64(fc.horizon)
+    sb.push_str(" pasos\n\n")
+
+    sb.push_str("### Evaluación de Modelos Candidatos\n\n")
+    sb.push_str("| Modelo | AICc | AIC | RMSE | MAE | Seleccionado |\n")
+    sb.push_str("|---|---:|---:|---:|---:|:---:|\n")
+    for cand in fc.candidates {
+        sb.push_str("| ")
+        sb.push_str(md_escape_cell(cand.model_name))
+        sb.push_str(" | ")
+        sb.push_str(md_fmt_num(cand.aicc, 4))
+        sb.push_str(" | ")
+        sb.push_str(md_fmt_num(cand.aic, 4))
+        sb.push_str(" | ")
+        sb.push_str(md_fmt_num(cand.rmse, 4))
+        sb.push_str(" | ")
+        sb.push_str(md_fmt_num(cand.mae, 4))
+        sb.push_str(" | ")
+        sb.push_str(if cand.model_name == fc.selected_model { "★" } else { "" })
+        sb.push_str(" |\n")
+    }
+
+    sb.push_str("\n### Pronóstico con Intervalos de Confianza\n\n")
+    sb.push_str("| Paso | Pronóstico |")
+    for lvl in fc.levels {
+        let ls = md_fmt_num(lvl, 0)
+        sb.push_str(" LI ")
+        sb.push_str(ls)
+        sb.push_str("% | LS ")
+        sb.push_str(ls)
+        sb.push_str("% |")
+    }
+    sb.push_str("\n|---:|---:|")
+    for _ in fc.levels {
+        sb.push_str("---:|---:|")
+    }
+    sb.push_str("\n")
+    for k in 0..fc.horizon {
+        sb.push_str("| ")
+        sb.push_u64(k + 1)
+        sb.push_str(" | ")
+        sb.push_str(md_fmt_num(fc.mean[k], 4))
+        sb.push_str(" |")
+        for bi in 0..fc.levels.len() {
+            sb.push_str(" ")
+            sb.push_str(md_fmt_num(fc.lower[bi][k], 4))
+            sb.push_str(" | ")
+            sb.push_str(md_fmt_num(fc.upper[bi][k], 4))
+            sb.push_str(" |")
+        }
+        sb.push_str("\n")
+    }
+    sb.push_str("\n![Pronóstico](")
+    sb.push_str(dir)
+    sb.push_str("/pronostico.svg)\n")
+
+    sb.finish()
+}

@@ -1,0 +1,212 @@
+namespace blood_stats_compare
+
+priv fn handle_dist_tukey(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let qs = read_f64_vec(c, "q")?
+    let ps = read_f64_vec(c, "p")?
+    let nmeans = c.field("nmeans")?.as_f64()?
+    let df = c.field("df")?.as_f64()?
+    let p_out: Vec<f64> = Vec.with_capacity(qs.len())
+    for q in qs {
+        p_out.push(bstats.distributions.ptukey(q, nmeans, df)?)
+    }
+    let q_out: Vec<f64> = Vec.with_capacity(ps.len())
+    for p in ps {
+        q_out.push(bstats.distributions.qtukey(p, nmeans, df)?)
+    }
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_f64_vec(mut ow, "p", p_out)
+        write_f64_vec(mut ow, "q", q_out)
+    })
+    w.finish()
+}
+
+priv fn handle_reg_phase9_ext(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let x = read_matrix(c, "x")?
+    let y = read_f64_vec(c, "y")?
+    let weights = read_f64_vec(c, "weights")?
+    let omega = read_matrix(c, "omega")?
+    let x_new = read_matrix(c, "x_new")?
+    let r_mat = read_matrix(c, "r_mat")?
+    let q_vec = read_f64_vec(c, "q_vec")?
+    let x_res = read_matrix(c, "x_restricted")?
+    let z_iv = read_matrix(c, "z_iv")?
+    let y_pois = read_f64_vec(c, "y_pois")?
+    let y_rlm = read_f64_vec(c, "y_rlm")?
+
+    let m = bstats.regression.ols(x, y, true)?
+    let m_r = bstats.regression.ols(x_res, y, true)?
+    let m_wls = bstats.regression.wls(x, y, weights, true)?
+    let m_gls = bstats.regression.gls(x, y, omega, true)?
+    let cond = bstats.regression.condition_number(x, true)?
+    let h = bstats.regression.hatvalues(x, true)?
+    let rs = bstats.regression.rstandard(x, m)?
+    let rst = bstats.regression.rstudent(x, m)?
+    let cd = bstats.regression.cooks_distance(x, m)?
+    let dfi = bstats.regression.dffits(x, m)?
+    let pi_c = bstats.regression.ols_predict_interval(m, x_new, 0.95, .Confidence)?
+    let pi_p = bstats.regression.ols_predict_interval(m, x_new, 0.95, .Prediction)?
+    let lh = bstats.regression.linear_hypothesis(m, r_mat, q_vec)?
+    let an = bstats.regression.anova_models(m_r, m)?
+    let iv = bstats.regression.iv_2sls(x, z_iv, y, true)?
+    let gp = bstats.regression.glm_poisson(x, y_pois, true, 100, 1e-10)?
+    let rl = bstats.regression.rlm(x, y_rlm, true, 1.345, 200, 1e-10)?
+
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_f64_vec(mut ow, "wls_coef", m_wls.coefficients)
+        write_f64_vec(mut ow, "wls_se", m_wls.se)
+        ow.field_f64("wls_r2", m_wls.r_squared)
+        ow.field_f64("wls_sigma", m_wls.sigma)
+        write_f64_vec(mut ow, "gls_coef", m_gls.coefficients)
+        write_f64_vec(mut ow, "gls_se", m_gls.se)
+        ow.field_f64("gls_sigma", m_gls.sigma)
+        ow.field_f64("kappa", cond.kappa)
+        write_f64_vec(mut ow, "hatvalues", h)
+        write_f64_vec(mut ow, "rstandard", rs)
+        write_f64_vec(mut ow, "rstudent", rst)
+        write_f64_vec(mut ow, "cooks_d", cd)
+        write_f64_vec(mut ow, "dffits", dfi)
+        write_f64_vec(mut ow, "ci_fit", pi_c.fit)
+        write_f64_vec(mut ow, "ci_lo", pi_c.lower)
+        write_f64_vec(mut ow, "ci_hi", pi_c.upper)
+        write_f64_vec(mut ow, "pi_lo", pi_p.lower)
+        write_f64_vec(mut ow, "pi_hi", pi_p.upper)
+        ow.field_f64("lh_f", match lh.f_stat { .Some(v) => v, .None => 0.0 })
+        ow.field_f64("lh_p", match lh.p_value_f { .Some(v) => v, .None => 1.0 })
+        ow.field_f64("anova_f", an.f_stat)
+        ow.field_f64("anova_p", an.p_value)
+        write_f64_vec(mut ow, "iv_coef", iv.coefficients)
+        write_f64_vec(mut ow, "iv_se", iv.se)
+        ow.field_f64("iv_sargan", match iv.sargan_stat { .Some(v) => v, .None => 0.0 })
+        write_f64_vec(mut ow, "pois_coef", gp.coefficients)
+        write_f64_vec(mut ow, "pois_se", gp.se)
+        ow.field_f64("pois_dev", gp.deviance)
+        ow.field_f64("pois_aic", gp.aic)
+        write_f64_vec(mut ow, "rlm_coef", rl.coefficients)
+        write_f64_vec(mut ow, "rlm_se", rl.se)
+        ow.field_f64("rlm_scale", rl.scale)
+    })
+    w.finish()
+}
+
+priv fn handle_test_phase9_ext(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let x = read_matrix(c, "x")?
+    let y = read_f64_vec(c, "y")?
+    let resid = read_f64_vec(c, "residuals")?
+    let cx = read_f64_vec(c, "cx")?
+    let cy = read_f64_vec(c, "cy")?
+    let p_in = read_f64_vec(c, "p_in")?
+    let g1 = read_f64_vec(c, "g1")?
+    let g2 = read_f64_vec(c, "g2")?
+    let g3 = read_f64_vec(c, "g3")?
+
+    let bg = bstats.tests.breusch_godfrey(x, resid, 2, true)?
+    let rst = bstats.tests.reset_test(x, y, 3, true)?
+    let arch = bstats.tests.arch_lm_test(resid, 2)?
+    let gq = bstats.tests.goldfeld_quandt(x, y, 0.0, true, .Greater)?
+    let chow = bstats.tests.chow_test(x, y, 6, true)?
+    let cus = bstats.tests.cusum_test(x, y, true)?
+
+    let cp = bstats.tests.cor_test(cx, cy, .Pearson, .TwoSided, 0.95)?
+    let cs = bstats.tests.cor_test(cx, cy, .Spearman, .TwoSided, 0.95)?
+    let ck = bstats.tests.cor_test(cx, cy, .Kendall, .TwoSided, 0.95)?
+    let vt = bstats.tests.var_test(g1, g2, 1.0, .TwoSided, 0.95)?
+
+    let pa_bonf = bstats.tests.p_adjust(p_in, .Bonferroni)?
+    let pa_holm = bstats.tests.p_adjust(p_in, .Holm)?
+    let pa_bh = bstats.tests.p_adjust(p_in, .BH)?
+    let pa_by = bstats.tests.p_adjust(p_in, .BY)?
+
+    let pt1 = bstats.tests.prop_test_one(18, 30, 0.5, .TwoSided, 0.95, true)?
+    let pt2 = bstats.tests.prop_test_two(18, 30, 12, 30, .TwoSided, 0.95, true)?
+    let bt = bstats.tests.binom_test(18, 30, 0.5, .TwoSided, 0.95)?
+    let mc = bstats.tests.mcnemar_test(20, 15, 5, 10, true)?
+    let tk = bstats.tests.tukey_hsd([g1, g2, g3], 0.95)?
+    let tk_diff: Vec<f64> = Vec.new()
+    let tk_p: Vec<f64> = Vec.new()
+    for pr in tk.pairs {
+        tk_diff.push(pr.diff)
+        tk_p.push(pr.p_adj)
+    }
+
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        ow.field_f64("bg_stat", bg.statistic); ow.field_f64("bg_p", bg.p_value)
+        ow.field_f64("reset_stat", rst.statistic); ow.field_f64("reset_p", rst.p_value)
+        ow.field_f64("arch_stat", arch.statistic); ow.field_f64("arch_p", arch.p_value)
+        ow.field_f64("gq_stat", gq.statistic); ow.field_f64("gq_p", gq.p_value)
+        ow.field_f64("chow_stat", chow.statistic); ow.field_f64("chow_p", chow.p_value)
+        ow.field_f64("cusum_stat", cus.statistic); ow.field_f64("cusum_p", cus.p_value)
+        ow.field_f64("cor_p_stat", cp.statistic); ow.field_f64("cor_p_p", cp.p_value)
+        ow.field_f64("cor_s_stat", cs.statistic); ow.field_f64("cor_s_p", cs.p_value)
+        ow.field_f64("cor_k_stat", ck.statistic); ow.field_f64("cor_k_p", ck.p_value)
+        ow.field_f64("var_stat", vt.statistic); ow.field_f64("var_p", vt.p_value)
+        write_f64_vec(mut ow, "pa_bonf", pa_bonf)
+        write_f64_vec(mut ow, "pa_holm", pa_holm)
+        write_f64_vec(mut ow, "pa_bh", pa_bh)
+        write_f64_vec(mut ow, "pa_by", pa_by)
+        ow.field_f64("prop1_stat", pt1.statistic); ow.field_f64("prop1_p", pt1.p_value)
+        ow.field_f64("prop2_stat", pt2.statistic); ow.field_f64("prop2_p", pt2.p_value)
+        ow.field_f64("binom_p", bt.p_value)
+        ow.field_f64("mcnemar_stat", mc.statistic); ow.field_f64("mcnemar_p", mc.p_value)
+        write_f64_vec(mut ow, "tukey_diff", tk_diff)
+        write_f64_vec(mut ow, "tukey_p", tk_p)
+    })
+    w.finish()
+}
+
+priv fn handle_ts_phase9_ext(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let x = read_f64_vec(c, "x")?
+    let y = read_f64_vec(c, "y")?
+    let x_mat = read_matrix(c, "x_mat")?
+    let var_y = read_matrix(c, "var_y")?
+    let ax_y = read_f64_vec(c, "ax_y")?
+    let ax_x = read_matrix(c, "ax_x")?
+    let ax_new = read_matrix(c, "ax_new")?
+
+    let cc = bstats.timeseries.ccf(x, y, 4)?
+    let ppa = bstats.timeseries.pp_test(y, .ZAlpha, true)?
+    let ppt = bstats.timeseries.pp_test(y, .ZTAlpha, true)?
+    let gr = bstats.timeseries.granger_test(x, y, 2)?
+    let eg = bstats.timeseries.engle_granger(y, x_mat, bstats.timeseries.EngleGrangerOptions { demean: true, lshort: true, adf_lag: .None })?
+
+    let axm = bstats.timeseries.arimax_fit(
+        ax_y,
+        ax_x,
+        bstats.timeseries.ArimaOrder { p: 1, d: 0, q: 0 },
+        bstats.timeseries.SeasonalOrder { p: 0, d: 0, q: 0, period: 1 },
+        true,
+    )?
+    let axfc = bstats.timeseries.arimax_forecast(axm, ax_new, 3, [95.0])?
+
+    let vm = bstats.timeseries.var_fit(var_y, 1, true)?
+    let vf = bstats.timeseries.var_forecast(vm, 2)?
+    let ir = bstats.timeseries.irf(vm, 2, true)?
+    let fv = bstats.timeseries.fevd(vm, 2)?
+    let jo = bstats.timeseries.johansen_test(var_y, 2, .Const)?
+
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_f64_vec(mut ow, "ccf", cc.values)
+        ow.field_f64("pp_za", ppa.statistic); ow.field_f64("pp_za_p", ppa.p_value)
+        ow.field_f64("pp_zt", ppt.statistic); ow.field_f64("pp_zt_p", ppt.p_value)
+        ow.field_f64("granger_f", gr.statistic); ow.field_f64("granger_p", gr.p_value)
+        ow.field_f64("po_stat", eg.statistic); ow.field_f64("po_p", eg.p_value)
+        write_f64_vec(mut ow, "arimax_ar", axm.arima.ar)
+        ow.field_f64("arimax_intercept", axm.arima.intercept)
+        write_f64_vec(mut ow, "arimax_xreg", axm.xreg_coefs)
+        write_f64_vec(mut ow, "arimax_fc", axfc.mean)
+        write_f64_vec(mut ow, "var_a1", vm.a_mats[0].data)
+        write_f64_vec(mut ow, "var_intercept", vm.intercept)
+        ow.field_bool("var_stable", vm.is_stable)
+        write_f64_vec(mut ow, "var_fc", vf.data)
+        write_f64_vec(mut ow, "irf_0", ir.responses[0].data)
+        write_f64_vec(mut ow, "irf_1", ir.responses[1].data)
+        write_f64_vec(mut ow, "fevd_1", fv.decomp[1].data)
+        write_f64_vec(mut ow, "jo_eig", jo.eigenvalues)
+        write_f64_vec(mut ow, "jo_trace", jo.trace_stats)
+        write_f64_vec(mut ow, "jo_max", jo.max_eigen_stats)
+    })
+    w.finish()
+}

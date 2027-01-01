@@ -1,0 +1,329 @@
+namespace bstats.qa_viz_report_sqlite_tests
+
+priv fn check_svg(svg: str) {
+    assert svg.starts_with("<?xml")
+    assert svg.contains("</svg>")
+    assert !svg.contains("NaN")
+    assert !svg.contains("Infinity")
+}
+
+test "QA viz: all 17 functions, edge cases, PlotConfig errors, and IoError" {
+    let cfg = bstats.viz.PlotConfig {
+        width: 400.0,
+        height: 300.0,
+        title: "QA <Plot> & \"Test\"",
+        x_label: "X",
+        y_label: "Y",
+        show_grid: true,
+        show_legend: true,
+    }
+    let bad_cfg = bstats.viz.PlotConfig {
+        width: 0.0,
+        height: 300.0,
+        title: "",
+        x_label: "",
+        y_label: "",
+        show_grid: false,
+        show_legend: false,
+    }
+
+    let esc = bstats.viz.escape_xml("<a&b\"c'>")
+    assert esc == "&lt;a&amp;b&quot;c&apos;&gt;"
+
+    let as1 = bstats.viz.ascii_series([5.0], 6, 3, "single")?
+    assert !as1.is_empty()
+    let ah1 = bstats.viz.ascii_histogram([5.0, 5.0], 2, 6, "const")?
+    assert !ah1.is_empty()
+
+    check_svg(bstats.viz.svg_histogram_kde([5.0], 3, cfg)?)
+    check_svg(bstats.viz.svg_boxplot([[5.0], [1.0, 2.0, 3.0, 10.0]], ["A", "B"], cfg)?)
+    check_svg(bstats.viz.svg_qq_plot([5.0, 5.0, 5.0], cfg)?)
+    check_svg(bstats.viz.svg_forecast([1.0, 2.0], [3.0, 4.0], [[2.5, 3.5]], [[3.5, 4.5]], ["95%"], cfg)?)
+
+    let s: Vec<f64> = Vec.with_capacity(24)
+    for t in 0..24 {
+        s.push(20.0 + 0.5 * t.to_f64() + 3.0 * std.f64.sin(2.0 * std.f64.PI * t.to_f64() / 6.0))
+    }
+    let am = bstats.timeseries.arima_fit(s, bstats.timeseries.ArimaOrder { p: 1, d: 1, q: 0 }, false)?
+    let afc = bstats.timeseries.arima_forecast(am, 3, [80.0, 95.0])?
+    check_svg(bstats.viz.svg_arima_forecast(s, afc, cfg)?)
+
+    let rng = bstats.core.Rng.from_seed(11)
+    let gm = bstats.timeseries.garch_fit(bstats.distributions.rnorm(30, 0.0, 1.0, mut rng)?, 1, 1, false)?
+    let gfc = bstats.timeseries.garch_forecast(gm, 3)?
+    check_svg(bstats.viz.svg_garch_forecast(s, gfc, cfg)?)
+    check_svg(bstats.viz.svg_garch_volatility(gm.sigma_t, gfc, cfg)?)
+
+    check_svg(bstats.viz.svg_correlogram([1.0, 0.5, -0.2], 24, true, cfg)?)
+    let dec = bstats.timeseries.decompose_classical(s, 6, .Additive)?
+    check_svg(bstats.viz.svg_decomposition(dec, cfg)?)
+    check_svg(bstats.viz.svg_scatter_regression([1.0, 2.0], [2.0, 4.0], 2.0, 0.0, cfg)?)
+    check_svg(bstats.viz.svg_residuals_fitted([1.0, 2.0], [0.1, -0.1], cfg)?)
+    check_svg(bstats.viz.svg_cluster_2d([1.0, 2.0], [3.0, 4.0], [0, 1], [1.0, 2.0], [3.0, 4.0], cfg)?)
+    check_svg(bstats.viz.svg_correlation_heatmap(bstats.core.Matrix.identity(1), ["x"], cfg)?)
+
+    // write_svg normal + IoError under MemFs
+    provide { std.sys.MemFs() } {
+        let svg = bstats.viz.svg_histogram_kde([1.0, 2.0, 3.0], 2, cfg)?
+        bstats.viz.write_svg("qa_chart.svg", svg)?
+        let read_back = std.sys.Fs.read_text("qa_chart.svg")?
+        assert read_back == svg
+
+        let bad_wr = try { bstats.viz.write_svg("missing_dir/no.svg", svg)? }
+        match move bad_wr {
+            .Err(std.sys.IoError { .. }) => {}
+            _ => assert false
+        }
+    }
+
+    // Error paths for viz
+    match try { bstats.viz.ascii_series([1.0, 2.0], 3, 2, "")? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.viz.ascii_histogram([1.0], 0, 6, "")? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.viz.svg_histogram_kde([1.0], 2, bad_cfg)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.viz.svg_histogram_kde([], 2, cfg)? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.viz.svg_boxplot([[1.0]], ["A", "B"], cfg)? } { .Err(.InvalidLength { .. }) => {}, _ => assert false }
+    match try { bstats.viz.svg_qq_plot([1.0], cfg)? } { .Err(.InsufficientData { .. }) => {}, _ => assert false }
+    match try { bstats.viz.svg_forecast([1.0], [], [], [], [], cfg)? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.viz.svg_correlogram([0.5], 0, false, cfg)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.viz.svg_scatter_regression([1.0], [1.0, 2.0], 1.0, 0.0, cfg)? } { .Err(.InvalidLength { .. }) => {}, _ => assert false }
+    match try { bstats.viz.svg_residuals_fitted([1.0], [std.f64.NAN], cfg)? } { .Err(.ContainsNan { .. }) => {}, _ => assert false }
+    match try { bstats.viz.svg_cluster_2d([1.0], [1.0], [0, 1], [], [], cfg)? } { .Err(.InvalidLength { .. }) => {}, _ => assert false }
+    match try { bstats.viz.svg_correlation_heatmap(bstats.core.Matrix.zeros(2, 3), ["a", "b"], cfg)? } { .Err(.DimensionMismatch { .. }) => {}, _ => assert false }
+}
+
+test "QA report: TabularDataset, CSV, auto_eda_series, render_markdown, export_report, IoError" {
+    let ds_col = bstats.report.TabularDataset.from_columns("d1", ["a", "b"], [[1.0, 2.0], [3.0, 4.0]])?
+    assert ds_col.col_index("b") == .Some(1)
+    assert ds_col.col_index("missing") == .None
+
+    let ds_mat = bstats.report.TabularDataset.from_matrix(
+        "dm",
+        ["c0", "c1"],
+        bstats.core.Matrix.from_vec(2, 2, [1.0, 2.0, 3.0, 4.0])?,
+    )?
+    assert ds_mat.n_rows == 2
+
+    let ser: Vec<f64> = Vec.with_capacity(20)
+    for t in 0..20 {
+        ser.push(10.0 + 0.3 * t.to_f64() + 2.0 * std.f64.cos(t.to_f64()))
+    }
+    let ds_ser = bstats.report.TabularDataset.from_series("ds", "y", ser)?
+    assert ds_ser.columns.len() == 1 && ds_ser.n_rows == 20
+
+    let cfg = bstats.report.AutoEdaConfig {
+        target_col: 0,
+        impute: .Linear,
+        outlier_method: .None,
+        alpha: 0.05,
+        seasonal_period: .None,
+        forecast_horizon: 4,
+        criterion: .Aicc,
+        confidence_levels: [80.0, 95.0],
+    }
+    let rep = bstats.report.auto_eda(ds_ser, cfg)?
+    let rep_s = bstats.report.auto_eda_series("ser_eda", ser, cfg)?
+    assert rep_s.n_rows_raw == 20
+    let md = bstats.report.render_markdown(rep, "figs")
+    assert md.contains("figs/histograma_kde.svg")
+
+    // TabularDataset / auto_eda errors
+    match try { bstats.report.TabularDataset.from_columns("bad", [], [])? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.report.TabularDataset.from_columns("bad", ["a"], [[1.0], [2.0]])? } { .Err(.InvalidLength { .. }) => {}, _ => assert false }
+    match try { bstats.report.TabularDataset.from_columns("bad", ["a"], [[]])? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.report.TabularDataset.from_matrix("bad", ["a"], bstats.core.Matrix.identity(2))? } { .Err(.InvalidLength { .. }) => {}, _ => assert false }
+    match try { bstats.report.TabularDataset.from_series("bad", "y", [])? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+
+    // auto_eda_series with n=1 triggers ConvergenceFailed
+    match try { bstats.report.auto_eda_series("tiny", [1.0], cfg)? } { .Err(.ConvergenceFailed { .. }) => {}, _ => assert false }
+
+    // CSV format errors & MemFs load_csv_file / export_report IoError
+    let csv_opts = bstats.report.CsvLoadOptions { delimiter: ',', header: .FirstRow }
+    match try { bstats.report.parse_csv("e", "", csv_opts)? } { .Err(.DataFormat { .. }) => {}, _ => assert false }
+    match try { bstats.report.parse_csv("h", "a,b\n", csv_opts)? } { .Err(.DataFormat { .. }) => {}, _ => assert false }
+    match try { bstats.report.parse_csv("j", "a,b\n1,2\n3\n", csv_opts)? } { .Err(.DataFormat { .. }) => {}, _ => assert false }
+    match try { bstats.report.parse_csv("t", "a,b\nx,y\nz,w\n", csv_opts)? } { .Err(.DataFormat { .. }) => {}, _ => assert false }
+
+    // No-header CSV
+    let ds_nh = bstats.report.parse_csv(
+        "nh",
+        "1.0,2.0\n3.0,4.0\n",
+        bstats.report.CsvLoadOptions { delimiter: ',', header: .None },
+    )?
+    assert ds_nh.columns[0] == "col_0" && ds_nh.n_rows == 2
+
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.write_atomic("ok.csv", std.bytes.of_str("v\n1.0\n2.0\n3.0\n4.0\n5.0\n6.0\n7.0\n8.0\n"))?
+        let loaded = bstats.report.load_csv_file("ok.csv", "ok", csv_opts)?
+        assert loaded.n_rows == 8
+        let exp_csv = bstats.report.run_auto_eda_csv("ok.csv", "ok_eda", csv_opts, cfg, "out_qa_csv")?
+        assert exp_csv.markdown_path == "out_qa_csv/REPORT.md"
+
+        // Missing file -> ReportError.Io
+        match try { bstats.report.load_csv_file("nope.csv", "nope", csv_opts)? } {
+            .Err(.Io(std.sys.IoError { .. })) => {}
+            _ => assert false
+        }
+
+        // Invalid UTF-8 -> ReportError.DataFormat
+        let bad_utf8: [u8; 3] = [0xff, 0xfe, 0x0a]
+        std.sys.Fs.write_atomic("bad.csv", bad_utf8)?
+        match try { bstats.report.load_csv_file("bad.csv", "bad", csv_opts)? } {
+            .Err(.DataFormat { .. }) => {}
+            _ => assert false
+        }
+
+        // export_report IoError when output_dir is blocked by a regular file
+        std.sys.Fs.write_atomic("file_blocker", std.bytes.of_str("x"))?
+        match try { bstats.report.export_report(rep, "file_blocker")? } {
+            .Err(std.sys.IoError { .. }) => {}
+            _ => assert false
+        }
+    }
+}
+
+test "QA report: SQLite memory + file-backed MemFs with BEGIN/ROLLBACK & edge/error cases" {
+    let cfg = bstats.report.AutoEdaConfig {
+        target_col: 0,
+        impute: .Linear,
+        outlier_method: .Iqr { k: 1.5 },
+        alpha: 0.05,
+        seasonal_period: .Some(6),
+        forecast_horizon: 4,
+        criterion: .Aicc,
+        confidence_levels: [80.0, 95.0],
+    }
+
+    // 1. In-memory DB: transactions/ROLLBACK + type mismatches + error paths
+    provide { std.sys.MemFs() } {
+    let db_mem = bsqlite.Database.open_memory_rw()?
+    let mem_res: Result<(), bstats.report.ReportError> = try {
+        let _ = db_mem.exec("CREATE TABLE series_qa (id INTEGER, label TEXT, val REAL, raw_blob BLOB, all_null REAL, mixed TEXT);") catch {
+            err => fail bstats.report.ReportError.DataFormat { source: "sqlite", message: bsqlite.error_text(err) }
+        }
+        let _ = db_mem.exec("CREATE TABLE empty_tbl (x REAL);") catch {
+            err => fail bstats.report.ReportError.DataFormat { source: "sqlite", message: bsqlite.error_text(err) }
+        }
+        for i in 0..18 {
+            let v = 10.0 + 0.5 * i.to_f64() + 2.0 * std.f64.sin(i.to_f64())
+            let mixed_val = if i == 0 { "1.5" } else { "not_a_number" }
+            let sql = "INSERT INTO series_qa VALUES (${std.text.show(i)}, 'lbl_${std.text.show(i)}', ${std.text.show(v)}, X'DEADBEEF', NULL, '${mixed_val}');"
+            let _ = db_mem.exec(sql) catch {
+                err => fail bstats.report.ReportError.DataFormat { source: "sqlite", message: bsqlite.error_text(err) }
+            }
+        }
+
+        // Baseline load skips label (TEXT), raw_blob (BLOB), all_null (NULL), mixed (TEXT+num)
+        let ds0 = bstats.report.load_sqlite_from_db(mut db_mem, "SELECT id, label, val, raw_blob, all_null, mixed FROM series_qa;", "qa_mem")?
+        assert ds0.columns.len() == 2 && ds0.n_rows == 18
+
+        // Transaction isolation: BEGIN -> INSERT -> verify 19 rows -> ROLLBACK -> verify 18 rows
+        let _ = db_mem.exec("BEGIN TRANSACTION;") catch {
+            err => fail bstats.report.ReportError.DataFormat { source: "sqlite", message: bsqlite.error_text(err) }
+        }
+        let _ = db_mem.exec("INSERT INTO series_qa VALUES (99, 'tmp', 999.0, X'00', NULL, 'bad');") catch {
+            err => fail bstats.report.ReportError.DataFormat { source: "sqlite", message: bsqlite.error_text(err) }
+        }
+        let ds_tx = bstats.report.load_sqlite_from_db(mut db_mem, "SELECT val FROM series_qa;", "qa_tx")?
+        assert ds_tx.n_rows == 19
+        let _ = db_mem.exec("ROLLBACK;") catch {
+            err => fail bstats.report.ReportError.DataFormat { source: "sqlite", message: bsqlite.error_text(err) }
+        }
+        let ds_after = bstats.report.load_sqlite_from_db(mut db_mem, "SELECT val FROM series_qa;", "qa_after")?
+        assert ds_after.n_rows == 18
+
+        // Error cases on in-memory DB
+        match try { bstats.report.load_sqlite_from_db(mut db_mem, "SELECT label, raw_blob, all_null, mixed FROM series_qa;", "no_num")? } {
+            .Err(.DataFormat { .. }) => {}
+            _ => assert false
+        }
+        match try { bstats.report.load_sqlite_from_db(mut db_mem, "SELECT x FROM empty_tbl;", "empty")? } {
+            .Err(.DataFormat { .. }) => {}
+            _ => assert false
+        }
+        match try { bstats.report.load_sqlite_from_db(mut db_mem, "SELECT * FROM does_not_exist;", "bad_sql")? } {
+            .Err(.DataFormat { .. }) => {}
+            _ => assert false
+        }
+        match try { bstats.report.load_sqlite_from_db(mut db_mem, "INSERT INTO empty_tbl VALUES (1.0);", "dml")? } {
+            .Err(.DataFormat { .. }) => {}
+            _ => assert false
+        }
+        ()
+    }
+    db_mem.close()
+    mem_res?
+    }
+
+    // 2. File-backed SQLite DB under MemFs: load_sqlite_table, load_sqlite_query, run_auto_eda_sqlite, ROLLBACK, errors
+    provide { std.sys.MemFs() } {
+        let db_file = bsqlite.Database.open_rw("qa_backed.db")?
+        let file_res: Result<(), bstats.report.ReportError> = try {
+            let _ = db_file.exec("CREATE TABLE ts_panel (y REAL, x REAL);") catch {
+                err => fail bstats.report.ReportError.DataFormat { source: "sqlite", message: bsqlite.error_text(err) }
+            }
+            for t in 0..24 {
+                let tf = t.to_f64()
+                let yv = 40.0 + 0.6 * tf + 5.0 * std.f64.sin(2.0 * std.f64.PI * tf / 6.0)
+                let xv = 1.5 * yv + 3.0
+                let _ = db_file.exec("INSERT INTO ts_panel VALUES (${std.text.show(yv)}, ${std.text.show(xv)});") catch {
+                    err => fail bstats.report.ReportError.DataFormat { source: "sqlite", message: bsqlite.error_text(err) }
+                }
+            }
+            let _ = db_file.exec("BEGIN TRANSACTION;") catch {
+                err => fail bstats.report.ReportError.DataFormat { source: "sqlite", message: bsqlite.error_text(err) }
+            }
+            let _ = db_file.exec("DELETE FROM ts_panel;") catch {
+                err => fail bstats.report.ReportError.DataFormat { source: "sqlite", message: bsqlite.error_text(err) }
+            }
+            let _ = db_file.exec("ROLLBACK;") catch {
+                err => fail bstats.report.ReportError.DataFormat { source: "sqlite", message: bsqlite.error_text(err) }
+            }
+            ()
+        }
+        db_file.close()
+        file_res?
+
+        let ds_tbl = bstats.report.load_sqlite_table("qa_backed.db", "ts_panel")?
+        assert ds_tbl.n_rows == 24 && ds_tbl.columns.len() == 2
+        let ds_q = bstats.report.load_sqlite_query("qa_backed.db", "SELECT y, x FROM ts_panel;", "ts_q")?
+        assert ds_q.n_rows == 24
+
+        let exp = bstats.report.run_auto_eda_sqlite(
+            "qa_backed.db",
+            "SELECT y, x FROM ts_panel;",
+            "ts_panel_eda",
+            cfg,
+            "out_sqlite_qa",
+        )?
+        assert exp.markdown_path == "out_sqlite_qa/REPORT.md" && exp.svg_paths.len() == 5
+
+        // Table name validation & missing DB / invalid query errors
+        match try { bstats.report.load_sqlite_table("qa_backed.db", "")? } {
+            .Err(.DataFormat { .. }) => {}
+            _ => assert false
+        }
+        match try { bstats.report.load_sqlite_table("qa_backed.db", "bad; DROP TABLE x")? } {
+            .Err(.DataFormat { .. }) => {}
+            _ => assert false
+        }
+        match try { bstats.report.load_sqlite_query("no_such_dir/missing.db", "SELECT 1;", "m")? } {
+            .Err(.DataFormat { .. }) => {}
+            _ => assert false
+        }
+        // Stats error propagated as ReportError.Stats inside run_auto_eda_sqlite
+        let bad_cfg = bstats.report.AutoEdaConfig {
+            target_col: 99,
+            impute: .Linear,
+            outlier_method: .None,
+            alpha: 0.05,
+            seasonal_period: .None,
+            forecast_horizon: 4,
+            criterion: .Aicc,
+            confidence_levels: [95.0],
+        }
+        match try { bstats.report.run_auto_eda_sqlite("qa_backed.db", "SELECT y FROM ts_panel;", "bad_c", bad_cfg, "out_err")? } {
+            .Err(.Stats(.OutOfRange { .. })) => {}
+            _ => assert false
+        }
+    }
+}

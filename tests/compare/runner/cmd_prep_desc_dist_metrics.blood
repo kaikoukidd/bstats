@@ -1,0 +1,319 @@
+namespace blood_stats_compare
+
+priv fn handle_preprocess_impute(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let x_opt = read_opt_f64_vec(c, "x")?
+    let lin = bstats.preprocess.impute_linear_opt(x_opt)?
+    let fbf = bstats.preprocess.impute_ffill_bfill_opt(x_opt)?
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_f64_vec(mut ow, "linear", lin)
+        write_f64_vec(mut ow, "ffill_bfill", fbf)
+    })
+    w.finish()
+}
+
+priv fn handle_preprocess_outliers(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let x = read_f64_vec(c, "x")?
+    let iqr_k = c.f64_or("iqr_k", 1.5)?
+    let z_thresh = c.f64_or("z_thresh", 3.0)?
+    let mad_thresh = c.f64_or("mad_thresh", 3.5)?
+
+    let m_iqr = bstats.preprocess.outliers_iqr(x, iqr_k)?
+    let m_z = bstats.preprocess.outliers_zscore(x, z_thresh)?
+    let m_mad = bstats.preprocess.outliers_mad(x, mad_thresh)?
+    let f_iqr = bstats.preprocess.filter_outliers_iqr(x, iqr_k)?
+    let f_mad = bstats.preprocess.filter_outliers_mad(x, mad_thresh)?
+
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_bool_vec(mut ow, "iqr_mask", m_iqr)
+        write_bool_vec(mut ow, "zscore_mask", m_z)
+        write_bool_vec(mut ow, "mad_mask", m_mad)
+        write_f64_vec(mut ow, "iqr_filtered", f_iqr)
+        write_f64_vec(mut ow, "mad_filtered", f_mad)
+    })
+    w.finish()
+}
+
+priv fn handle_preprocess_scale(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let x = read_f64_vec(c, "x")?
+    let mm = bstats.preprocess.scale_minmax(x)?
+    let zs = bstats.preprocess.scale_zscore(x)?
+    let zsp = bstats.preprocess.scale_zscore_pop(x)?
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_f64_vec(mut ow, "minmax", mm)
+        write_f64_vec(mut ow, "zscore", zs)
+        write_f64_vec(mut ow, "zscore_pop", zsp)
+    })
+    w.finish()
+}
+
+priv fn handle_preprocess_boxcox(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let x = read_f64_vec(c, "x")?
+    let lam_opt = c.opt_f64("lambda")?
+    match lam_opt {
+        .Some(lam) => {
+            let tr = bstats.preprocess.boxcox(x, lam)?
+            let w = std.json.Writer.new()
+            w.object({ mut ow =>
+                ow.field_f64("lambda", lam)
+                ow.field_null("loglik")
+                write_f64_vec(mut ow, "transformed", tr)
+            })
+            w.finish()
+        }
+        .None => {
+            let res = bstats.preprocess.boxcox_auto(x)?
+            let w = std.json.Writer.new()
+            w.object({ mut ow =>
+                ow.field_f64("lambda", res.lambda)
+                ow.field_f64("loglik", res.loglik)
+                write_f64_vec(mut ow, "transformed", res.transformed)
+            })
+            w.finish()
+        }
+    }
+}
+
+priv fn handle_descriptive_summary(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let x = read_f64_vec(c, "x")?
+    let probs = match c.opt_field("probs")? {
+        .Some(pc) => pc.decode<Vec<f64>>()?,
+        .None => [0.0f64, 0.25, 0.5, 0.75, 1.0].to_vec(),
+    }
+
+    let m = bstats.descriptive.mean(x)?
+    let gm_try: Result<f64, bstats.core.StatsError> = try {
+        bstats.descriptive.geometric_mean(x)?
+    }
+    let gm: Option<f64> = move gm_try.ok()
+    let hm_try: Result<f64, bstats.core.StatsError> = try {
+        bstats.descriptive.harmonic_mean(x)?
+    }
+    let hm: Option<f64> = move hm_try.ok()
+
+    let med = bstats.descriptive.median(x)?
+    let mod_vals = bstats.descriptive.mode(x)?
+    let v = bstats.descriptive.variance(x)?
+    let vp = bstats.descriptive.variance_pop(x)?
+    let s = bstats.descriptive.sd(x)?
+    let sp = bstats.descriptive.sd_pop(x)?
+    let md = bstats.descriptive.mad(x)?
+    let mdr = bstats.descriptive.mad_raw(x)?
+    let iq = bstats.descriptive.iqr(x)?
+    let sk = bstats.descriptive.skewness(x)?
+    let sku = bstats.descriptive.skewness_unbiased(x)?
+    let ku = bstats.descriptive.kurtosis(x)?
+    let kuu = bstats.descriptive.kurtosis_unbiased(x)?
+
+    let q1: Vec<f64> = Vec.with_capacity(probs.len())
+    let q7: Vec<f64> = Vec.with_capacity(probs.len())
+    let q8: Vec<f64> = Vec.with_capacity(probs.len())
+    for p in probs {
+        q1.push(bstats.descriptive.quantile_type(x, p, 1)?)
+        q7.push(bstats.descriptive.quantile_type(x, p, 7)?)
+        q8.push(bstats.descriptive.quantile_type(x, p, 8)?)
+    }
+
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        ow.field_f64("mean", m)
+        write_opt_f64(mut ow, "geometric_mean", gm)
+        write_opt_f64(mut ow, "harmonic_mean", hm)
+        ow.field_f64("median", med)
+        write_f64_vec(mut ow, "mode", mod_vals)
+        ow.field_f64("variance", v)
+        ow.field_f64("variance_pop", vp)
+        ow.field_f64("sd", s)
+        ow.field_f64("sd_pop", sp)
+        ow.field_f64("mad", md)
+        ow.field_f64("mad_raw", mdr)
+        ow.field_f64("iqr", iq)
+        ow.field_f64("skewness", sk)
+        ow.field_f64("skewness_unbiased", sku)
+        ow.field_f64("kurtosis", ku)
+        ow.field_f64("kurtosis_unbiased", kuu)
+        write_f64_vec(mut ow, "q_type1", q1)
+        write_f64_vec(mut ow, "q_type7", q7)
+        write_f64_vec(mut ow, "q_type8", q8)
+    })
+    w.finish()
+}
+
+priv fn handle_descriptive_cor(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let m = read_matrix(c, "m")?
+    let cov_m = bstats.descriptive.cov_matrix(m)?
+    let p_m = bstats.descriptive.cor_matrix(m, .Pearson)?
+    let s_m = bstats.descriptive.cor_matrix(m, .Spearman)?
+    let k_m = bstats.descriptive.cor_matrix(m, .Kendall)?
+
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_matrix(mut ow, "cov", cov_m)
+        write_matrix(mut ow, "pearson", p_m)
+        write_matrix(mut ow, "spearman", s_m)
+        write_matrix(mut ow, "kendall", k_m)
+    })
+    w.finish()
+}
+
+priv fn handle_dist_eval(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let dist = c.field("dist")?.as_str()?
+    let params = read_f64_vec(c, "params")?
+    let xs = match c.opt_field("x")? { .Some(vc) => vc.decode<Vec<f64>>()?, .None => [] }
+    let qs = match c.opt_field("q")? { .Some(vc) => vc.decode<Vec<f64>>()?, .None => [] }
+    let ps = match c.opt_field("p")? { .Some(vc) => vc.decode<Vec<f64>>()?, .None => [] }
+    let ks = match c.opt_field("k")? { .Some(vc) => vc.decode<Vec<u64>>()?, .None => [] }
+    let n_rand = c.u64_or("n_rand", 0)?
+    let seed = c.u64_or("seed", 42)?
+    let rng = bstats.core.Rng.from_seed(seed)
+
+    let d_out: Vec<f64> = Vec.new()
+    let p_out: Vec<f64> = Vec.new()
+    let q_out: Vec<f64> = Vec.new()
+    let r_out: Vec<f64> = Vec.new()
+
+    match dist {
+        "norm" => {
+            if params.len() < 2 { fail fail_param("params", "norm needs [mean, sd]") }
+            let mu = params[0]
+            let sd = params[1]
+            for x in xs { d_out.push(bstats.distributions.dnorm(x, mu, sd)?) }
+            for q in qs { p_out.push(bstats.distributions.pnorm(q, mu, sd)?) }
+            for p in ps { q_out.push(bstats.distributions.qnorm(p, mu, sd)?) }
+            if n_rand > 0 { r_out = bstats.distributions.rnorm(n_rand, mu, sd, mut rng)? }
+        }
+        "t" => {
+            if params.len() < 1 { fail fail_param("params", "t needs [df]") }
+            let df = params[0]
+            for x in xs { d_out.push(bstats.distributions.dt(x, df)?) }
+            for q in qs { p_out.push(bstats.distributions.pt(q, df)?) }
+            for p in ps { q_out.push(bstats.distributions.qt(p, df)?) }
+            if n_rand > 0 { r_out = bstats.distributions.rt(n_rand, df, mut rng)? }
+        }
+        "chisq" => {
+            if params.len() < 1 { fail fail_param("params", "chisq needs [df]") }
+            let df = params[0]
+            for x in xs { d_out.push(bstats.distributions.dchisq(x, df)?) }
+            for q in qs { p_out.push(bstats.distributions.pchisq(q, df)?) }
+            for p in ps { q_out.push(bstats.distributions.qchisq(p, df)?) }
+            if n_rand > 0 { r_out = bstats.distributions.rchisq(n_rand, df, mut rng)? }
+        }
+        "f" => {
+            if params.len() < 2 { fail fail_param("params", "f needs [df1, df2]") }
+            let df1 = params[0]
+            let df2 = params[1]
+            for x in xs { d_out.push(bstats.distributions.df(x, df1, df2)?) }
+            for q in qs { p_out.push(bstats.distributions.pf(q, df1, df2)?) }
+            for p in ps { q_out.push(bstats.distributions.qf(p, df1, df2)?) }
+            if n_rand > 0 { r_out = bstats.distributions.rf(n_rand, df1, df2, mut rng)? }
+        }
+        "exp" => {
+            if params.len() < 1 { fail fail_param("params", "exp needs [rate]") }
+            let rate = params[0]
+            for x in xs { d_out.push(bstats.distributions.dexp(x, rate)?) }
+            for q in qs { p_out.push(bstats.distributions.pexp(q, rate)?) }
+            for p in ps { q_out.push(bstats.distributions.qexp(p, rate)?) }
+            if n_rand > 0 { r_out = bstats.distributions.rexp(n_rand, rate, mut rng)? }
+        }
+        "gamma" => {
+            if params.len() < 2 { fail fail_param("params", "gamma needs [shape, rate]") }
+            let shape = params[0]
+            let rate = params[1]
+            for x in xs { d_out.push(bstats.distributions.dgamma(x, shape, rate)?) }
+            for q in qs { p_out.push(bstats.distributions.pgamma(q, shape, rate)?) }
+            for p in ps { q_out.push(bstats.distributions.qgamma(p, shape, rate)?) }
+            if n_rand > 0 { r_out = bstats.distributions.rgamma(n_rand, shape, rate, mut rng)? }
+        }
+        "beta" => {
+            if params.len() < 2 { fail fail_param("params", "beta needs [shape1, shape2]") }
+            let s1 = params[0]
+            let s2 = params[1]
+            for x in xs { d_out.push(bstats.distributions.dbeta(x, s1, s2)?) }
+            for q in qs { p_out.push(bstats.distributions.pbeta(q, s1, s2)?) }
+            for p in ps { q_out.push(bstats.distributions.qbeta(p, s1, s2)?) }
+            if n_rand > 0 { r_out = bstats.distributions.rbeta(n_rand, s1, s2, mut rng)? }
+        }
+        "unif" => {
+            if params.len() < 2 { fail fail_param("params", "unif needs [min, max]") }
+            let lo = params[0]
+            let hi = params[1]
+            for x in xs { d_out.push(bstats.distributions.dunif(x, lo, hi)?) }
+            for q in qs { p_out.push(bstats.distributions.punif(q, lo, hi)?) }
+            for p in ps { q_out.push(bstats.distributions.qunif(p, lo, hi)?) }
+            if n_rand > 0 { r_out = bstats.distributions.runif(n_rand, lo, hi, mut rng)? }
+        }
+        "binom" => {
+            if params.len() < 2 { fail fail_param("params", "binom needs [size, prob]") }
+            let size = params[0].to_u64()
+            let prob = params[1]
+            for k in ks {
+                d_out.push(bstats.distributions.dbinom(k, size, prob)?)
+                p_out.push(bstats.distributions.pbinom(k, size, prob)?)
+            }
+            for p in ps { q_out.push(bstats.distributions.qbinom(p, size, prob)?.to_f64()) }
+            if n_rand > 0 {
+                let rv = bstats.distributions.rbinom(n_rand, size, prob, mut rng)?
+                for v in rv { r_out.push(v.to_f64()) }
+            }
+        }
+        "pois" => {
+            if params.len() < 1 { fail fail_param("params", "pois needs [lambda]") }
+            let lam = params[0]
+            for k in ks {
+                d_out.push(bstats.distributions.dpois(k, lam)?)
+                p_out.push(bstats.distributions.ppois(k, lam)?)
+            }
+            for p in ps { q_out.push(bstats.distributions.qpois(p, lam)?.to_f64()) }
+            if n_rand > 0 {
+                let rv = bstats.distributions.rpois(n_rand, lam, mut rng)?
+                for v in rv { r_out.push(v.to_f64()) }
+            }
+        }
+        _ => fail fail_param("dist", "unknown distribution: ${dist}"),
+    }
+
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_f64_vec(mut ow, "d", d_out)
+        write_f64_vec(mut ow, "p", p_out)
+        write_f64_vec(mut ow, "q", q_out)
+        write_f64_vec(mut ow, "r", r_out)
+    })
+    w.finish()
+}
+
+priv fn handle_metrics_eval(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let actual = read_f64_vec(c, "actual")?
+    let predicted = read_f64_vec(c, "predicted")?
+    let loglik = c.f64_or("loglik", -50.0)?
+    let rss = c.f64_or("rss", 10.0)?
+    let k = c.u64_or("k", 3)?
+    let n = c.u64_or("n", actual.len())?
+
+    let rmse_v = bstats.metrics.rmse(actual, predicted)?
+    let mae_v = bstats.metrics.mae(actual, predicted)?
+    let mape_try: Result<f64, bstats.core.StatsError> = try {
+        bstats.metrics.mape(actual, predicted)?
+    }
+    let mape_v: Option<f64> = move mape_try.ok()
+    let smape_v = bstats.metrics.smape(actual, predicted)?
+    let aic_v = bstats.metrics.aic(loglik, k)
+    let aicc_v = bstats.metrics.aicc(loglik, k, n)?
+    let bic_v = bstats.metrics.bic(loglik, k, n)?
+    let aic_rss_v = bstats.metrics.aic_rss(rss, n, k)?
+
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        ow.field_f64("rmse", rmse_v)
+        ow.field_f64("mae", mae_v)
+        write_opt_f64(mut ow, "mape", mape_v)
+        ow.field_f64("smape", smape_v)
+        ow.field_f64("aic", aic_v)
+        ow.field_f64("aicc", aicc_v)
+        ow.field_f64("bic", bic_v)
+        ow.field_f64("aic_rss", aic_rss_v)
+    })
+    w.finish()
+}

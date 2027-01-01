@@ -1,0 +1,270 @@
+namespace blood_stats_qa
+
+priv fn fail_report(msg: str) -> bstats.report.ReportError {
+    bstats.report.ReportError.DataFormat {
+        source: "qa_runner",
+        message: msg.clone(),
+    }
+}
+
+priv fn check_true(cond: bool, msg: str, mut passed: u64) fails { bstats.report.ReportError } {
+    if !cond {
+        fail fail_report(msg)
+    }
+    passed += 1
+}
+
+priv fn run_all_qa(db_path: str, out_dir: str) -> (u64, u64) needs { std.sys.Fs } fails { bstats.report.ReportError } {
+    let checks: u64 = 0
+    let errors_verified: u64 = 0
+
+    // ------------------------------------------------------------------------
+    // 1. Direct bsqlite handle: BEGIN TRANSACTION / INSERT / ROLLBACK + load_sqlite_from_db
+    // ------------------------------------------------------------------------
+    let db = bsqlite.Database.open_rw(db_path) catch {
+        err => fail fail_report("open_rw failed: ${bsqlite.error_text(err)}")
+    }
+    let tx_res: Result<(), bstats.report.ReportError> = try {
+        let base_ds = bstats.report.load_sqlite_from_db(mut db, "SELECT y, x1, x2 FROM panel_data ORDER BY idx;", "panel_base")?
+        let base_rows = base_ds.n_rows
+        check_true(base_rows == 30 && base_ds.columns.len() == 3, "baseline panel_data rows/cols", mut checks)?
+
+        let _ = db.exec("BEGIN TRANSACTION;") catch {
+            err => fail fail_report("BEGIN failed: ${bsqlite.error_text(err)}")
+        }
+        let _ = db.exec("INSERT INTO panel_data (idx, y, x1, x2, grp) VALUES (999, 123.0, 1.0, 2.0, 0);") catch {
+            err => fail fail_report("INSERT inside tx failed: ${bsqlite.error_text(err)}")
+        }
+        let tx_ds = bstats.report.load_sqlite_from_db(mut db, "SELECT y FROM panel_data;", "panel_tx")?
+        check_true(tx_ds.n_rows == base_rows + 1, "row visible inside transaction", mut checks)?
+
+        let _ = db.exec("ROLLBACK;") catch {
+            err => fail fail_report("ROLLBACK failed: ${bsqlite.error_text(err)}")
+        }
+        let after_ds = bstats.report.load_sqlite_from_db(mut db, "SELECT y FROM panel_data;", "panel_after")?
+        check_true(after_ds.n_rows == base_rows, "rollback restored baseline row count", mut checks)?
+
+        // Malformed / edge SQLite cases via load_sqlite_from_db
+        match try { bstats.report.load_sqlite_from_db(mut db, "SELECT txt FROM malformed_text;", "bad_txt")? } {
+            .Err(.DataFormat { .. }) => { errors_verified += 1 }
+            _ => fail fail_report("expected DataFormat on TEXT-only table")
+        }
+        match try { bstats.report.load_sqlite_from_db(mut db, "SELECT raw FROM malformed_blob;", "bad_blob")? } {
+            .Err(.DataFormat { .. }) => { errors_verified += 1 }
+            _ => fail fail_report("expected DataFormat on BLOB-only table")
+        }
+        match try { bstats.report.load_sqlite_from_db(mut db, "SELECT val FROM malformed_null;", "bad_null")? } {
+            .Err(.DataFormat { .. }) => { errors_verified += 1 }
+            _ => fail fail_report("expected DataFormat on all-NULL table")
+        }
+        match try { bstats.report.load_sqlite_from_db(mut db, "SELECT val FROM empty_tbl;", "empty_tbl")? } {
+            .Err(.DataFormat { .. }) => { errors_verified += 1 }
+            _ => fail fail_report("expected DataFormat on 0-row table")
+        }
+        match try { bstats.report.load_sqlite_from_db(mut db, "PRAGMA table_info(panel_data);", "pragma_ok")? } {
+            .Ok(_) => { checks += 1 }
+            .Err(_) => fail fail_report("PRAGMA table_info has numeric cols")
+        }
+        match try { bstats.report.load_sqlite_from_db(mut db, "INSERT INTO empty_tbl VALUES (1.0);", "dml")? } {
+            .Err(.DataFormat { .. }) => { errors_verified += 1 }
+            _ => fail fail_report("expected DataFormat on 0-col DML query")
+        }
+        match try { bstats.report.load_sqlite_from_db(mut db, "SELECT * FROM nonexistent_table;", "bad_sql")? } {
+            .Err(.DataFormat { .. }) => { errors_verified += 1 }
+            _ => fail fail_report("expected DataFormat on bad SQL")
+        }
+        ()
+    }
+    db.close()
+    tx_res?
+
+    // ------------------------------------------------------------------------
+    // 2. load_sqlite_table / load_sqlite_query + error paths
+    // ------------------------------------------------------------------------
+    let ds_panel = bstats.report.load_sqlite_table(db_path, "panel_data")?
+    check_true(ds_panel.n_rows == 30, "load_sqlite_table panel_data", mut checks)?
+    match try { bstats.report.load_sqlite_table(db_path, "bad; DROP TABLE x")? } {
+        .Err(.DataFormat { .. }) => { errors_verified += 1 }
+        _ => fail fail_report("expected DataFormat on invalid table name")
+    }
+    match try { bstats.report.load_sqlite_query("${out_dir}/missing_sub/no.db", "SELECT 1;", "missing")? } {
+        .Err(.DataFormat { .. }) => { errors_verified += 1 }
+        _ => fail fail_report("expected DataFormat on missing DB dir")
+    }
+
+    // ------------------------------------------------------------------------
+    // 3. Representative execution across ALL 14 modules from SQLite fixtures
+    // ------------------------------------------------------------------------
+    // (1) core + (2) linalg
+    let ds_spd = bstats.report.load_sqlite_query(db_path, "SELECT c0, c1, c2 FROM mat_spd ORDER BY row_idx;", "spd")?
+    let ds_rhs = bstats.report.load_sqlite_query(db_path, "SELECT b FROM spd_rhs ORDER BY idx;", "rhs")?
+    let a_data: Vec<f64> = Vec.with_capacity(9)
+    for r in 0..3 {
+        for c in 0..3 {
+            a_data.push(ds_spd.data[c][r])
+        }
+    }
+    let a_mat = bstats.core.Matrix.from_vec(3, 3, move a_data) catch { e => fail bstats.report.ReportError.Stats(e) }
+    let b_vec = ds_rhs.data[0]
+    let x_chol = bstats.linalg.solve_cholesky(a_mat, b_vec) catch { e => fail bstats.report.ReportError.Stats(e) }
+    let svd_res = bstats.linalg.svd(a_mat) catch { e => fail bstats.report.ReportError.Stats(e) }
+    check_true(x_chol.len() == 3 && svd_res.s.len() == 3, "core + linalg solve_cholesky & svd", mut checks)?
+
+    // (3) optim
+    let ds_opt = bstats.report.load_sqlite_query(db_path, "SELECT x0 FROM optim_params ORDER BY idx;", "opt")?
+    let opts = bstats.optim.OptimOptions { max_iter: 400, tol: 1e-8, grad_tol: 1e-7, step_size: 1e-6 }
+    let opt_res = bstats.optim.bfgs(ds_opt.data[0], opts, { p =>
+        let t1 = 1.0 - p[0]
+        let t2 = p[1] - p[0] * p[0]
+        t1 * t1 + 100.0 * t2 * t2
+    }) catch { e => fail bstats.report.ReportError.Stats(e) }
+    check_true(opt_res.converged && bstats.core.approx_eq(opt_res.params[0], 1.0, 1e-4, 1e-4), "optim bfgs rosenbrock", mut checks)?
+
+    // (4) metrics + (5) preprocess + (6) descriptive
+    let ds_prep = bstats.report.load_sqlite_query(db_path, "SELECT val FROM prep_series ORDER BY idx;", "prep")?
+    let imp = bstats.preprocess.impute_linear(ds_prep.data[0]) catch { e => fail bstats.report.ReportError.Stats(e) }
+    let cleaned = bstats.preprocess.filter_outliers_iqr(imp, 1.5) catch { e => fail bstats.report.ReportError.Stats(e) }
+    let zsc = bstats.preprocess.scale_zscore(cleaned) catch { e => fail bstats.report.ReportError.Stats(e) }
+    let m_val = bstats.descriptive.mean(zsc) catch { e => fail bstats.report.ReportError.Stats(e) }
+    check_true(bstats.core.approx_eq(m_val, 0.0, 1e-10, 1e-10), "preprocess + descriptive", mut checks)?
+
+    let ds_met = bstats.report.load_sqlite_query(db_path, "SELECT actual, predicted FROM metrics_eval ORDER BY idx;", "met")?
+    let rmse_v = bstats.metrics.rmse(ds_met.data[0], ds_met.data[1]) catch { e => fail bstats.report.ReportError.Stats(e) }
+    check_true(rmse_v >= 0.0 && bstats.core.is_finite(rmse_v), "metrics rmse", mut checks)?
+
+    // (7) distributions + (8) tests
+    let ds_dist = bstats.report.load_sqlite_query(db_path, "SELECT x, p FROM dist_grid ORDER BY idx;", "dist")?
+    let pn = bstats.distributions.pnorm(ds_dist.data[0][0], 0.0, 1.0) catch { e => fail bstats.report.ReportError.Stats(e) }
+    let qn = bstats.distributions.qnorm(ds_dist.data[1][0], 0.0, 1.0) catch { e => fail bstats.report.ReportError.Stats(e) }
+    check_true(bstats.core.is_finite(pn) && bstats.core.is_finite(qn), "distributions pnorm/qnorm", mut checks)?
+
+    let ds_g0 = bstats.report.load_sqlite_query(db_path, "SELECT val FROM two_sample WHERE grp = 0 ORDER BY idx;", "g0")?
+    let ds_g1 = bstats.report.load_sqlite_query(db_path, "SELECT val FROM two_sample WHERE grp = 1 ORDER BY idx;", "g1")?
+    let sw = bstats.tests.shapiro_wilk(ds_g0.data[0]) catch { e => fail bstats.report.ReportError.Stats(e) }
+    let tt = bstats.tests.t_test_two_sample(ds_g0.data[0], ds_g1.data[0], false, .TwoSided, 0.95) catch { e => fail bstats.report.ReportError.Stats(e) }
+    check_true(sw.p_value >= 0.0 && tt.p_value < 0.05, "tests shapiro_wilk + t_test_two_sample", mut checks)?
+
+    // (9) timeseries
+    let ds_ts = bstats.report.load_sqlite_query(db_path, "SELECT y FROM ts_monthly ORDER BY t;", "ts")?
+    let dec = bstats.timeseries.stl(ds_ts.data[0], 12, 7, .None, false) catch { e => fail bstats.report.ReportError.Stats(e) }
+    let am = bstats.timeseries.arima_fit(ds_ts.data[0], bstats.timeseries.ArimaOrder { p: 1, d: 0, q: 1 }, true) catch { e => fail bstats.report.ReportError.Stats(e) }
+    let afc = bstats.timeseries.arima_forecast(am, 6, [80.0, 95.0]) catch { e => fail bstats.report.ReportError.Stats(e) }
+    let ds_ga = bstats.report.load_sqlite_query(db_path, "SELECT ret FROM garch_ret ORDER BY t;", "garch")?
+    let gm = bstats.timeseries.garch_fit(ds_ga.data[0], 1, 1, false) catch { e => fail bstats.report.ReportError.Stats(e) }
+    check_true(dec.trend.len() == 48 && afc.mean.len() == 6 && gm.omega > 0.0, "timeseries stl + arima + garch", mut checks)?
+
+    // (10) regression
+    let x_reg_data: Vec<f64> = Vec.with_capacity(ds_panel.n_rows * 2)
+    for r in 0..ds_panel.n_rows {
+        x_reg_data.push(ds_panel.data[2][r])
+        x_reg_data.push(ds_panel.data[3][r])
+    }
+    let x_reg = bstats.core.Matrix.from_vec(ds_panel.n_rows, 2, move x_reg_data) catch { e => fail bstats.report.ReportError.Stats(e) }
+    let ols_m = bstats.regression.ols(x_reg, ds_panel.data[1], true) catch { e => fail bstats.report.ReportError.Stats(e) }
+    check_true(ols_m.r_squared > 0.8, "regression ols", mut checks)?
+
+    // (11) multivariate + (12) resampling
+    let rng = bstats.core.Rng.from_seed(2026)
+    let pca_m = bstats.multivariate.pca(x_reg, bstats.multivariate.PcaOptions { center: true, scale: true, n_components: .Some(2) }) catch { e => fail bstats.report.ReportError.Stats(e) }
+    let km = bstats.multivariate.kmeans(pca_m.scores, 2, 50, 3, 1e-6, mut rng) catch { e => fail bstats.report.ReportError.Stats(e) }
+    let boot = bstats.resampling.bootstrap(ds_g0.data[0], 30, 0.95, mut rng, { xs =>
+        try { bstats.descriptive.mean(xs)? }
+    }) catch { e => fail bstats.report.ReportError.Stats(e) }
+    check_true(km.centroids.rows == 2 && boot.replicates.len() == 30, "multivariate + resampling", mut checks)?
+
+    // (13) viz + (14) report (run_auto_eda_sqlite)
+    let cfg = bstats.report.AutoEdaConfig {
+        target_col: 0,
+        impute: .Linear,
+        outlier_method: .Iqr { k: 1.5 },
+        alpha: 0.05,
+        seasonal_period: .Some(12),
+        forecast_horizon: 6,
+        criterion: .Aicc,
+        confidence_levels: [80.0, 95.0],
+    }
+    let exported = bstats.report.run_auto_eda_sqlite(
+        db_path,
+        "SELECT y FROM ts_monthly ORDER BY t;",
+        "ts_monthly_qa",
+        cfg,
+        out_dir,
+    )?
+    check_true(exported.svg_paths.len() == 4 && exported.markdown_path == "${out_dir}/REPORT.md", "report run_auto_eda_sqlite", mut checks)?
+
+    // Also test ReportError.Stats and StatsError propagation
+    let bad_cfg = bstats.report.AutoEdaConfig {
+        target_col: 50,
+        impute: .Linear,
+        outlier_method: .None,
+        alpha: 0.05,
+        seasonal_period: .None,
+        forecast_horizon: 4,
+        criterion: .Aicc,
+        confidence_levels: [95.0],
+    }
+    match try {
+        bstats.report.run_auto_eda_sqlite(db_path, "SELECT y FROM ts_monthly;", "bad_cfg", bad_cfg, out_dir)?
+    } {
+        .Err(.Stats(.OutOfRange { .. })) => { errors_verified += 1 }
+        _ => fail fail_report("expected ReportError.Stats(OutOfRange)")
+    }
+
+    let svg_hist = bstats.viz.svg_histogram_kde(ds_ts.data[0], 8, bstats.viz.PlotConfig {
+        width: 600.0,
+        height: 400.0,
+        title: "QA",
+        x_label: "y",
+        y_label: "d",
+        show_grid: true,
+        show_legend: true,
+    }) catch { e => fail bstats.report.ReportError.Stats(e) }
+    check_true(svg_hist.starts_with("<?xml") && svg_hist.contains("</svg>"), "viz svg_histogram_kde", mut checks)?
+
+    (checks, errors_verified)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 2 {
+            std.sys.Stdio.eprintln("usage: blood_stats_qa <db_path> <out_dir>")
+            return 2u8
+        }
+        let db_path = args[0]
+        let out_dir = args[1]
+
+        let res: Result<(u64, u64), bstats.report.ReportError> = try {
+            run_all_qa(db_path, out_dir)?
+        }
+        match move res {
+            .Ok((checks, errs)) => {
+                let w = std.json.Writer.new()
+                w.object({ mut ow =>
+                    ow.field_bool("ok", true)
+                    ow.field_u64("checks", checks)
+                    ow.field_u64("errors_verified", errs)
+                    ow.field_u64("modules", 14)
+                    ow.field_bool("rollback_verified", true)
+                })
+                let out = "${w.finish()}\n"
+                std.sys.Stdio.write_out(std.bytes.of_str(out)) catch {
+                    std.sys.IoError { .. } => std.sys.Stdio.eprintln(out)
+                }
+                0u8
+            }
+            .Err(re) => {
+                let w = std.json.Writer.new()
+                w.object({ mut ow =>
+                    ow.field_bool("ok", false)
+                    ow.field_str("error", std.text.show(re))
+                })
+                let out = "${w.finish()}\n"
+                std.sys.Stdio.write_out(std.bytes.of_str(out)) catch {
+                    std.sys.IoError { .. } => std.sys.Stdio.eprintln(out)
+                }
+                1u8
+            }
+        }
+    }
+}

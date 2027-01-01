@@ -1,0 +1,222 @@
+namespace bstats.core
+
+pub const EPS: f64 = 2.220446049250313e-16
+
+@derive(Eq, Show)
+pub enum StatsError {
+    EmptyInput { context: str }
+    InvalidLength { expected: u64, got: u64, context: str }
+    DimensionMismatch { rows_a: u64, cols_a: u64, rows_b: u64, cols_b: u64 }
+    OutOfRange { param: str, message: str }
+    ContainsNan { context: str }
+    NonFinite { context: str }
+    SingularMatrix { context: str }
+    NotPositiveDefinite { context: str }
+    ZeroVariance { context: str }
+    ConvergenceFailed { method: str, iterations: u64 }
+    InsufficientData { min_required: u64, got: u64, context: str }
+}
+
+@derive(Show)
+pub struct Matrix {
+    pub rows: u64
+    pub cols: u64
+    pub data: Vec<f64>
+}
+
+pub fn Matrix.zeros(rows: u64, cols: u64) -> Matrix {
+    Matrix {
+        rows,
+        cols,
+        data: Vec.filled(rows * cols, 0.0),
+    }
+}
+
+pub fn Matrix.filled(rows: u64, cols: u64, val: f64) -> Matrix {
+    Matrix {
+        rows,
+        cols,
+        data: Vec.filled(rows * cols, val),
+    }
+}
+
+pub fn Matrix.identity(n: u64) -> Matrix {
+    let data: Vec<f64> = Vec.filled(n * n, 0.0)
+    for i in 0..n {
+        data[i * n + i] = 1.0
+    }
+    Matrix {
+        rows: n,
+        cols: n,
+        data,
+    }
+}
+
+pub fn Matrix.from_vec(rows: u64, cols: u64, move data: Vec<f64>) -> Matrix fails { StatsError } {
+    let expected = std.u64.checked_mul(rows, cols) catch {
+        std.Overflow => fail StatsError.OutOfRange { param: "dimensions", message: "matrix size overflow" }
+    }
+    if data.len() != expected {
+        fail StatsError.InvalidLength {
+            expected,
+            got: data.len(),
+            context: "Matrix.from_vec",
+        }
+    }
+    Matrix { rows, cols, data }
+}
+
+pub fn Matrix.from_rows(rows_data: [Vec<f64>]) -> Matrix fails { StatsError } {
+    let nrows = rows_data.len()
+    if nrows == 0 {
+        fail StatsError.EmptyInput { context: "Matrix.from_rows" }
+    }
+    let ncols = rows_data[0].len()
+    let total = std.u64.checked_mul(nrows, ncols) catch {
+        std.Overflow => fail StatsError.OutOfRange { param: "dimensions", message: "matrix size overflow" }
+    }
+    let data: Vec<f64> = Vec.with_capacity(total)
+    for r in 0..nrows {
+        if rows_data[r].len() != ncols {
+            fail StatsError.InvalidLength {
+                expected: ncols,
+                got: rows_data[r].len(),
+                context: "Matrix.from_rows",
+            }
+        }
+        for c in 0..ncols {
+            data.push(rows_data[r][c])
+        }
+    }
+    Matrix { rows: nrows, cols: ncols, data }
+}
+
+pub fn Matrix.from_diag(diag: [f64]) -> Matrix {
+    let n = diag.len()
+    let data: Vec<f64> = Vec.filled(n * n, 0.0)
+    for i in 0..n {
+        data[i * n + i] = diag[i]
+    }
+    Matrix { rows: n, cols: n, data }
+}
+
+pub fn Matrix.get(m: Matrix, r: u64, c: u64) -> f64 {
+    assert r < m.rows && c < m.cols
+    m.data[r * m.cols + c]
+}
+
+pub fn Matrix.get_checked(m: Matrix, r: u64, c: u64) -> f64 fails { StatsError } {
+    if r >= m.rows {
+        fail StatsError.OutOfRange { param: "r", message: "row index out of bounds" }
+    }
+    if c >= m.cols {
+        fail StatsError.OutOfRange { param: "c", message: "col index out of bounds" }
+    }
+    m.data[r * m.cols + c]
+}
+
+pub fn Matrix.set(mut m: Matrix, r: u64, c: u64, val: f64) {
+    assert r < m.rows && c < m.cols
+    m.data[r * m.cols + c] = val
+}
+
+pub fn Matrix.row(m: Matrix, r: u64) -> Vec<f64> fails { StatsError } {
+    if r >= m.rows {
+        fail StatsError.OutOfRange { param: "r", message: "row index out of bounds" }
+    }
+    let out: Vec<f64> = Vec.with_capacity(m.cols)
+    let base = r * m.cols
+    for c in 0..m.cols {
+        out.push(m.data[base + c])
+    }
+    out
+}
+
+pub fn Matrix.col(m: Matrix, c: u64) -> Vec<f64> fails { StatsError } {
+    if c >= m.cols {
+        fail StatsError.OutOfRange { param: "c", message: "col index out of bounds" }
+    }
+    let out: Vec<f64> = Vec.with_capacity(m.rows)
+    for r in 0..m.rows {
+        out.push(m.data[r * m.cols + c])
+    }
+    out
+}
+
+pub fn Matrix.diag(m: Matrix) -> Vec<f64> {
+    let n = if m.rows < m.cols { m.rows } else { m.cols }
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        out.push(m.data[i * m.cols + i])
+    }
+    out
+}
+
+pub fn Matrix.is_square(m: Matrix) -> bool {
+    m.rows == m.cols
+}
+
+pub fn is_nan(x: f64) -> bool {
+    std.f64.is_nan(x)
+}
+
+pub fn is_finite(x: f64) -> bool {
+    std.f64.is_finite(x)
+}
+
+pub fn approx_eq(a: f64, b: f64, abs_tol: f64, rel_tol: f64) -> bool {
+    if std.f64.is_nan(a) || std.f64.is_nan(b) {
+        return false
+    }
+    if a == b {
+        return true
+    }
+    if !std.f64.is_finite(a) || !std.f64.is_finite(b) {
+        return false
+    }
+    let diff = std.f64.abs(a - b)
+    let scale = std.f64.max(std.f64.abs(a), std.f64.abs(b))
+    diff <= abs_tol || diff <= rel_tol * scale
+}
+
+pub fn check_non_empty(xs: [f64], context: str) fails { StatsError } {
+    if xs.len() == 0 {
+        fail StatsError.EmptyInput { context: context.clone() }
+    }
+}
+
+pub fn check_finite(xs: [f64], context: str) fails { StatsError } {
+    for x in xs {
+        if std.f64.is_nan(x) {
+            fail StatsError.ContainsNan { context: context.clone() }
+        }
+        if !std.f64.is_finite(x) {
+            fail StatsError.NonFinite { context: context.clone() }
+        }
+    }
+}
+
+pub fn check_min_len(xs: [f64], min_len: u64, context: str) fails { StatsError } {
+    if xs.len() < min_len {
+        fail StatsError.InsufficientData {
+            min_required: min_len,
+            got: xs.len(),
+            context: context.clone(),
+        }
+    }
+}
+
+pub fn check_matrix_finite(m: Matrix, context: str) fails { StatsError } {
+    check_finite(m.data, context)?
+}
+
+pub fn sort_f64(xs: [f64]) -> Vec<f64> fails { StatsError } {
+    for x in xs {
+        if std.f64.is_nan(x) {
+            fail StatsError.ContainsNan { context: "sort_f64" }
+        }
+    }
+    let out: Vec<f64> = xs.to_vec()
+    std.slice.sort_f64(mut out.view_of_mut())
+    out
+}

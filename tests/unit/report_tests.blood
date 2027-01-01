@@ -1,0 +1,377 @@
+namespace bstats.report_tests
+
+priv fn assert_valid_svg(svg: str) {
+    assert svg.starts_with("<?xml")
+    assert svg.contains("<svg xmlns=\"http://www.w3.org/2000/svg\"")
+    assert svg.contains("</svg>")
+    assert !svg.contains("NaN")
+    assert !svg.contains("Infinity")
+
+    let bytes = std.bytes.of_str(svg)
+    let n = bytes.len()
+    let stack: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < n {
+        if bytes[i] == '<' {
+            let in_quote: u8 = 0
+            let close_pos: u64 = i + 1
+            while close_pos < n {
+                let c = bytes[close_pos]
+                if in_quote != 0 {
+                    if c == in_quote {
+                        in_quote = 0
+                    }
+                } else {
+                    if c == '"' || c == '\'' {
+                        in_quote = c
+                    } else if c == '>' {
+                        break
+                    }
+                }
+                close_pos += 1
+            }
+            assert close_pos < n
+            assert in_quote == 0
+            if i + 1 < close_pos {
+                let first = bytes[i + 1]
+                if first != '?' && first != '!' {
+                    if first == '/' {
+                        let tb = std.text.Builder.new()
+                        let p = i + 2
+                        while p < close_pos && bytes[p] != ' ' && bytes[p] != '\t' && bytes[p] != '\n' {
+                            tb.push_byte(bytes[p])
+                            p += 1
+                        }
+                        let name = tb.finish()
+                        assert stack.len() > 0
+                        let top = stack[stack.len() - 1]
+                        assert top == name
+                        let _ = stack.pop() catch {
+                            std.NotFound => {
+                                assert false
+                                ""
+                            }
+                        }
+                    } else {
+                        let self_closing = bytes[close_pos - 1] == '/'
+                        if !self_closing {
+                            let tb = std.text.Builder.new()
+                            let p = i + 1
+                            while p < close_pos && bytes[p] != ' ' && bytes[p] != '\t' && bytes[p] != '\n' && bytes[p] != '/' {
+                                tb.push_byte(bytes[p])
+                                p += 1
+                            }
+                            let name = tb.finish()
+                            assert name.len() > 0
+                            stack.push(name)
+                        }
+                    }
+                }
+            }
+            i = close_pos + 1
+        } else {
+            i += 1
+        }
+    }
+    assert stack.len() == 0
+}
+
+priv fn build_seasonal_dataset() -> bstats.report.TabularDataset fails { bstats.core.StatsError } {
+    let n: u64 = 36
+    let rng = bstats.core.Rng.from_seed(1234)
+    let noise_y = bstats.distributions.rnorm(n, 0.0, 0.9, mut rng)?
+    let noise_x = bstats.distributions.rnorm(n, 0.0, 0.5, mut rng)?
+    let y: Vec<f64> = Vec.with_capacity(n)
+    let x: Vec<f64> = Vec.with_capacity(n)
+    for t in 0..n {
+        let tf = t.to_f64()
+        let base = 100.0 + 1.2 * tf + 12.0 * std.f64.sin(2.0 * std.f64.PI * tf / 12.0)
+        y.push(base + noise_y[t])
+        x.push(0.5 * base + 20.0 + noise_x[t])
+    }
+    // Inject 2 missing values and 1 extreme outlier
+    y[5] = std.f64.NAN
+    y[19] = std.f64.NAN
+    y[28] = 320.0
+    bstats.report.TabularDataset.from_columns("ventas_test", ["ventas", "precio"], [y, x])?
+}
+
+test "auto_eda end-to-end pure pipeline on seasonal 2-column dataset" {
+    let ds = build_seasonal_dataset()?
+    let cfg = bstats.report.AutoEdaConfig {
+        target_col: 0,
+        impute: .Linear,
+        outlier_method: .Iqr { k: 1.5 },
+        alpha: 0.05,
+        seasonal_period: .Some(12),
+        forecast_horizon: 6,
+        criterion: .Aicc,
+        confidence_levels: [80.0, 95.0],
+    }
+    let rep = bstats.report.auto_eda(ds, cfg)?
+
+    // Stage 1: Audit
+    assert rep.n_rows_raw == 36
+    assert rep.n_cols == 2
+    assert rep.audits[0].n_missing == 2
+    assert rep.audits[0].n_outliers >= 1
+    assert rep.audits[0].n_clean < rep.audits[0].n_total
+    assert rep.audits[0].aligned_values.len() == 36
+
+    // Stage 2: Distributional & normality
+    assert rep.summaries.len() == 2
+    assert std.f64.is_finite(rep.summaries[0].mean)
+    assert std.f64.is_finite(rep.summaries[0].sd)
+    assert std.f64.is_finite(rep.summaries[0].normality.shapiro_w)
+    assert std.f64.is_finite(rep.summaries[0].normality.jarque_bera_stat)
+    assert !rep.summaries[0].normality.interpretation.is_empty()
+
+    // Stage 3: Correlations
+    match rep.correlations {
+        .None => assert false
+        .Some(corr) => {
+            assert corr.pearson.rows == 2 && corr.pearson.cols == 2
+            assert corr.significant_pairs.len() >= 1
+            assert std.f64.abs(corr.significant_pairs[0].pearson_r) > 0.7
+            assert corr.significant_pairs[0].pearson_p < 0.05
+        }
+    }
+
+    // Stage 4: Time series decomposition & stationarity
+    assert rep.timeseries.decomposition is .Some(_)
+    assert rep.timeseries.deseasonalized.len() == 36
+    assert std.f64.is_finite(rep.timeseries.adf.statistic)
+    assert std.f64.is_finite(rep.timeseries.kpss.statistic)
+    assert !rep.timeseries.stationarity_summary.is_empty()
+
+    // Stage 5: Auto-selection forecast & ordered confidence bands
+    assert rep.forecast.candidates.len() >= 4
+    assert rep.forecast.mean.len() == 6
+    assert rep.forecast.lower.len() == 2
+    assert rep.forecast.upper.len() == 2
+    for k in 0..6 {
+        let lo80 = rep.forecast.lower[0][k]
+        let hi80 = rep.forecast.upper[0][k]
+        let lo95 = rep.forecast.lower[1][k]
+        let hi95 = rep.forecast.upper[1][k]
+        let m = rep.forecast.mean[k]
+        assert lo95 <= lo80 + 1e-9
+        assert lo80 <= m + 1e-9
+        assert m <= hi80 + 1e-9
+        assert hi80 <= hi95 + 1e-9
+    }
+
+    // Pure artifacts valid
+    assert !rep.executive_summary.is_empty()
+    assert_valid_svg(rep.artifacts.histogram_svg)
+    assert_valid_svg(rep.artifacts.qq_svg)
+    assert_valid_svg(rep.artifacts.forecast_svg)
+    if rep.artifacts.correlation_svg is .Some(cs) {
+        assert_valid_svg(cs)
+    } else {
+        assert false
+    }
+    if rep.artifacts.decomposition_svg is .Some(ds_svg) {
+        assert_valid_svg(ds_svg)
+    } else {
+        assert false
+    }
+    assert rep.artifacts.markdown.contains("# Informe Automático")
+    assert rep.artifacts.markdown.contains("charts/histograma_kde.svg")
+    assert rep.artifacts.markdown.contains("charts/qq_plot.svg")
+    assert rep.artifacts.markdown.contains("charts/correlacion.svg")
+    assert rep.artifacts.markdown.contains("charts/descomposicion.svg")
+    assert rep.artifacts.markdown.contains("charts/pronostico.svg")
+}
+
+test "CSV ingestion and run_auto_eda_csv export REPORT.md and all 5 SVGs" {
+    let sb = std.text.Builder.new()
+    sb.push_str("fecha,ventas,precio\n")
+    for t in 0..24 {
+        let tf = t.to_f64()
+        let v = 50.0 + 0.8 * tf + 8.0 * std.f64.sin(2.0 * std.f64.PI * tf / 12.0)
+        let p = 10.0 + 0.15 * v
+        sb.push_str("2025-01-")
+        sb.push_u64(t + 1)
+        sb.push_str(",")
+        if t == 4 {
+            sb.push_str("NA")
+        } else if t == 11 {
+            sb.push_str("")
+        } else {
+            sb.push_str(std.text.show(v))
+        }
+        sb.push_str(",")
+        sb.push_str(std.text.show(p))
+        sb.push_str("\n")
+    }
+    let csv_text = sb.finish()
+
+    // Pure parse_csv check: skips non-numeric 'fecha' column
+    let parsed = bstats.report.parse_csv(
+        "csv_mem",
+        csv_text,
+        bstats.report.CsvLoadOptions { delimiter: ',', header: .FirstRow },
+    )?
+    assert parsed.columns.len() == 2
+    assert parsed.columns[0] == "ventas"
+    assert parsed.columns[1] == "precio"
+    assert parsed.n_rows == 24
+    assert std.f64.is_nan(parsed.data[0][4])
+    assert std.f64.is_nan(parsed.data[0][11])
+
+    let cfg = bstats.report.AutoEdaConfig {
+        target_col: 0,
+        impute: .Linear,
+        outlier_method: .Mad { threshold: 3.5 },
+        alpha: 0.05,
+        seasonal_period: .Some(12),
+        forecast_horizon: 4,
+        criterion: .Rmse,
+        confidence_levels: [80.0, 95.0],
+    }
+
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.write_atomic("input.csv", std.bytes.of_str(csv_text))?
+        let exported = bstats.report.run_auto_eda_csv(
+            "input.csv",
+            "ventas_csv",
+            bstats.report.CsvLoadOptions { delimiter: ',', header: .FirstRow },
+            cfg,
+            "out_csv",
+        )?
+        assert exported.markdown_path == "out_csv/REPORT.md"
+        assert exported.svg_paths.len() == 5
+
+        let md = std.sys.Fs.read_regular_bounded(exported.markdown_path, 4194304)?.to_str()?
+        assert md.contains("## 1. Resumen Ejecutivo")
+        assert md.contains("## 2. Auditoría y Limpieza de Datos")
+        assert md.contains("## 3. Diagnóstico Distribucional y Normalidad")
+        assert md.contains("## 4. Análisis de Relaciones y Correlaciones")
+        assert md.contains("## 5. Series Temporales y Desestacionalización")
+        assert md.contains("## 6. Auto-Selección de Modelo y Pronóstico")
+        assert md.contains("charts/histograma_kde.svg")
+        assert md.contains("charts/qq_plot.svg")
+        assert md.contains("charts/correlacion.svg")
+        assert md.contains("charts/descomposicion.svg")
+        assert md.contains("charts/pronostico.svg")
+
+        for sp in exported.svg_paths {
+            let svg = std.sys.Fs.read_regular_bounded(sp, 4194304)?.to_str()?
+            assert_valid_svg(svg)
+        }
+    }
+}
+
+test "SQLite in-memory ingestion via bsqlite and export_report" {
+    let cfg = bstats.report.AutoEdaConfig {
+        target_col: 0,
+        impute: .ForwardFillBackwardFill,
+        outlier_method: .Iqr { k: 1.5 },
+        alpha: 0.05,
+        seasonal_period: .Some(12),
+        forecast_horizon: 4,
+        criterion: .Aicc,
+        confidence_levels: [80.0, 95.0],
+    }
+
+    provide { std.sys.MemFs() } {
+        let db = bsqlite.Database.open_memory_rw()?
+        let load_res: Result<bstats.report.TabularDataset, bstats.report.ReportError> = try {
+            let _ = db.exec("CREATE TABLE metrics (label TEXT, y REAL, x REAL);") catch {
+                err => fail bstats.report.ReportError.DataFormat {
+                    source: "sqlite",
+                    message: bsqlite.error_text(err),
+                }
+            }
+            for t in 0..24 {
+                let tf = t.to_f64()
+                let yv = 30.0 + 0.5 * tf + 6.0 * std.f64.cos(2.0 * std.f64.PI * tf / 12.0)
+                let xv = 2.0 * yv + 5.0
+                let sql = if t == 7 {
+                    "INSERT INTO metrics (label, y, x) VALUES ('r_${std.text.show(t)}', NULL, ${std.text.show(xv)});"
+                } else {
+                    "INSERT INTO metrics (label, y, x) VALUES ('r_${std.text.show(t)}', ${std.text.show(yv)}, ${std.text.show(xv)});"
+                }
+                let _ = db.exec(sql) catch {
+                    err => fail bstats.report.ReportError.DataFormat {
+                        source: "sqlite",
+                        message: bsqlite.error_text(err),
+                    }
+                }
+            }
+            bstats.report.load_sqlite_from_db(mut db, "SELECT label, y, x FROM metrics ORDER BY rowid;", "metrics_sql")?
+        }
+        db.close()
+        let ds = load_res?
+
+        assert ds.columns.len() == 2
+        assert ds.columns[0] == "y"
+        assert ds.columns[1] == "x"
+        assert ds.n_rows == 24
+        assert std.f64.is_nan(ds.data[0][7])
+
+        let rep = bstats.report.auto_eda(ds, cfg)?
+        let exported = bstats.report.export_report(rep, "out_sql")?
+        assert exported.svg_paths.len() == 5
+
+        let md = std.sys.Fs.read_regular_bounded(exported.markdown_path, 4194304)?.to_str()?
+        assert md.contains("metrics_sql")
+        assert md.contains("charts/pronostico.svg")
+        for sp in exported.svg_paths {
+            let svg = std.sys.Fs.read_regular_bounded(sp, 4194304)?.to_str()?
+            assert_valid_svg(svg)
+        }
+    }
+}
+
+test "auto_eda and arima_fit_no_se_with_profile support Strict (default) and Fast tolerance profiles" {
+    let ds = build_seasonal_dataset()?
+
+    let cfg_default = bstats.report.AutoEdaConfig {
+        target_col: 0,
+        impute: .Linear,
+        outlier_method: .Iqr { k: 1.5 },
+        alpha: 0.05,
+        seasonal_period: .Some(12),
+        forecast_horizon: 6,
+        criterion: .Aicc,
+        confidence_levels: [80.0, 95.0],
+    }
+    assert cfg_default.tol_profile == .Strict
+
+    let cfg_fast = bstats.report.AutoEdaConfig {
+        target_col: 0,
+        impute: .Linear,
+        outlier_method: .Iqr { k: 1.5 },
+        alpha: 0.05,
+        seasonal_period: .Some(12),
+        forecast_horizon: 6,
+        criterion: .Aicc,
+        confidence_levels: [80.0, 95.0],
+        tol_profile: .Fast,
+    }
+
+    let rep_strict = bstats.report.auto_eda(ds, cfg_default)?
+    let rep_fast = bstats.report.auto_eda(ds, cfg_fast)?
+
+    assert rep_strict.forecast.mean.len() == 6
+    assert rep_fast.forecast.mean.len() == 6
+    assert rep_strict.forecast.candidates.len() == rep_fast.forecast.candidates.len()
+    for k in 0..6 {
+        assert std.f64.is_finite(rep_strict.forecast.mean[k])
+        assert std.f64.is_finite(rep_fast.forecast.mean[k])
+        assert std.f64.abs(rep_strict.forecast.mean[k] - rep_fast.forecast.mean[k]) < 1e-2
+    }
+
+    // Direct ARIMA tolerance profile check
+    let series = rep_strict.audits[0].aligned_values
+    let ord = bstats.timeseries.ArimaOrder { p: 1, d: 1, q: 1 }
+    let m_default = bstats.timeseries.arima_fit_no_se(series, ord, false)?
+    let m_strict = bstats.timeseries.arima_fit_no_se_with_profile(series, ord, false, .Strict)?
+    let m_fast = bstats.timeseries.arima_fit_no_se_with_profile(series, ord, false, .Fast)?
+
+    assert std.f64.abs(m_default.loglik - m_strict.loglik) <= 1e-12
+    assert std.f64.abs(m_strict.loglik - m_fast.loglik) < 1e-2
+    assert std.f64.is_finite(m_fast.aicc)
+}

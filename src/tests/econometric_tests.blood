@@ -1,0 +1,593 @@
+namespace bstats.tests
+
+@derive(Show)
+pub struct CusumResult {
+    pub recursive_residuals: Vec<f64>
+    pub cusum: Vec<f64>
+    pub upper_bound_5pct: Vec<f64>
+    pub lower_bound_5pct: Vec<f64>
+    pub statistic: f64
+    pub p_value: f64
+}
+
+priv fn tests_design_matrix(x: bstats.core.Matrix, add_intercept: bool) -> bstats.core.Matrix {
+    if !add_intercept {
+        return bstats.core.Matrix {
+            rows: x.rows,
+            cols: x.cols,
+            data: x.data.clone(),
+        }
+    }
+    prepend_ones_col(x)
+}
+
+priv fn qr_ols_fit(
+    xd: bstats.core.Matrix,
+    y: [f64],
+    context: str,
+) -> (Vec<f64>, Vec<f64>, Vec<f64>, f64) fails { bstats.core.StatsError } {
+    let n = xd.rows
+    let p = xd.cols
+    if n < p {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: p,
+            got: n,
+            context: context.clone(),
+        }
+    }
+    let qr_res = bstats.linalg.qr(xd)?
+    let max_d: f64 = 0.0
+    let min_d: f64 = std.f64.INFINITY
+    for i in 0..p {
+        let d = std.f64.abs(qr_res.r.data[i * p + i])
+        if d > max_d { max_d = d }
+        if d < min_d { min_d = d }
+    }
+    if max_d == 0.0 || min_d <= 1e-12 * max_d {
+        fail bstats.core.StatsError.SingularMatrix { context: context.clone() }
+    }
+
+    let qty: Vec<f64> = Vec.with_capacity(p)
+    for j in 0..p {
+        let acc: f64 = 0.0
+        for i in 0..n {
+            acc += qr_res.q.data[i * p + j] * y[i]
+        }
+        qty.push(acc)
+    }
+
+    let beta: Vec<f64> = Vec.filled(p, 0.0)
+    loop (step: u64 = p) {
+        if step == 0 { break }
+        let i = step - 1
+        let acc = qty[i]
+        for j in (i + 1)..p {
+            acc -= qr_res.r.data[i * p + j] * beta[j]
+        }
+        beta[i] = acc / qr_res.r.data[i * p + i]
+        continue(i)
+    }
+
+    let fitted = bstats.linalg.matvec(xd, beta)?
+    let resid: Vec<f64> = Vec.with_capacity(n)
+    let rss: f64 = 0.0
+    for i in 0..n {
+        let e = y[i] - fitted[i]
+        resid.push(e)
+        rss += e * e
+    }
+    (beta, fitted, resid, rss)
+}
+
+/// Breusch-Godfrey LM test for higher-order serial correlation matching
+/// lmtest::bgtest(..., type = "Chisq", fill = 0).
+pub fn breusch_godfrey(
+    x: bstats.core.Matrix,
+    residuals: [f64],
+    order: u64,
+    add_intercept: bool,
+) -> TestResult fails { bstats.core.StatsError } {
+    if x.rows == 0 || x.cols == 0 || residuals.len() == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "breusch_godfrey" }
+    }
+    if x.rows != residuals.len() {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: x.rows,
+            cols_a: x.cols,
+            rows_b: residuals.len(),
+            cols_b: 1,
+        }
+    }
+    bstats.core.check_matrix_finite(x, "breusch_godfrey: x")?
+    bstats.core.check_finite(residuals, "breusch_godfrey: residuals")?
+    if order == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "order",
+            message: "order must be >= 1",
+        }
+    }
+
+    let n = x.rows
+    let xd = tests_design_matrix(x, add_intercept)
+    let k = xd.cols
+    if order >= n || n <= k + order {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: k + order + 1,
+            got: n,
+            context: "breusch_godfrey",
+        }
+    }
+
+    let ss_res: f64 = 0.0
+    for e in residuals {
+        ss_res += e * e
+    }
+    if ss_res <= 0.0 {
+        fail bstats.core.StatsError.ZeroVariance { context: "breusch_godfrey: zero residual variance" }
+    }
+
+    let p_aug = k + order
+    let z_data: Vec<f64> = Vec.with_capacity(n * p_aug)
+    for t in 0..n {
+        let off = t * k
+        for c in 0..k {
+            z_data.push(xd.data[off + c])
+        }
+        for lg in 1..=order {
+            if t >= lg {
+                z_data.push(residuals[t - lg])
+            } else {
+                z_data.push(0.0)
+            }
+        }
+    }
+    let z_mat = bstats.core.Matrix { rows: n, cols: p_aug, data: z_data }
+    let (_, fitted_aux, _, _) = qr_ols_fit(z_mat, residuals, "breusch_godfrey")?
+
+    let ess_aux: f64 = 0.0
+    for fh in fitted_aux {
+        ess_aux += fh * fh
+    }
+    let lm = n.to_f64() * (ess_aux / ss_res)
+    if lm < 0.0 { lm = 0.0 }
+    let df = order.to_f64()
+    let p_val = clamp_pval(bstats.distributions.gammainc_upper(0.5 * df, 0.5 * lm)?)
+
+    TestResult {
+        statistic: lm,
+        p_value: p_val,
+        df1: .Some(df),
+        df2: .None,
+        estimate: .None,
+        ci_lower: .None,
+        ci_upper: .None,
+        method: "Breusch-Godfrey test for serial correlation",
+    }
+}
+
+/// Ramsey RESET test for functional form specification error matching
+/// lmtest::resettest(..., power = 2:max_power, type = "fitted").
+pub fn reset_test(
+    x: bstats.core.Matrix,
+    y: [f64],
+    max_power: u64,
+    add_intercept: bool,
+) -> TestResult fails { bstats.core.StatsError } {
+    if x.rows == 0 || x.cols == 0 || y.len() == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "reset_test" }
+    }
+    if x.rows != y.len() {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: x.rows,
+            cols_a: x.cols,
+            rows_b: y.len(),
+            cols_b: 1,
+        }
+    }
+    bstats.core.check_matrix_finite(x, "reset_test: x")?
+    bstats.core.check_finite(y, "reset_test: y")?
+    if max_power < 2 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "max_power",
+            message: "max_power must be >= 2",
+        }
+    }
+
+    let n = x.rows
+    let xd = tests_design_matrix(x, add_intercept)
+    let k = xd.cols
+    let q = max_power - 1
+    if n <= k + q {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: k + q + 1,
+            got: n,
+            context: "reset_test",
+        }
+    }
+
+    let (_, fitted, _, rss0) = qr_ols_fit(xd, y, "reset_test: base model")?
+    let p_aug = k + q
+    let z_data: Vec<f64> = Vec.with_capacity(n * p_aug)
+    for t in 0..n {
+        let off = t * k
+        for c in 0..k {
+            z_data.push(xd.data[off + c])
+        }
+        let f_t = fitted[t]
+        let pwr = f_t * f_t
+        for m in 0..q {
+            z_data.push(pwr)
+            if m + 1 < q {
+                pwr *= f_t
+            }
+        }
+    }
+    let z_mat = bstats.core.Matrix { rows: n, cols: p_aug, data: z_data }
+    let (_, _, _, rss1) = qr_ols_fit(z_mat, y, "reset_test: augmented model")?
+
+    let df1 = q.to_f64()
+    let df2 = (n - p_aug).to_f64()
+    let diff_rss = rss0 - rss1
+    if diff_rss < 0.0 { diff_rss = 0.0 }
+    let f_stat: f64 = 0.0
+    let p_val: f64 = 1.0
+    if rss1 <= 0.0 {
+        if diff_rss > 0.0 {
+            f_stat = std.f64.INFINITY
+            p_val = 0.0
+        }
+    } else {
+        f_stat = (diff_rss / df1) / (rss1 / df2)
+        if f_stat > 0.0 {
+            p_val = clamp_pval(bstats.distributions.pf(1.0 / f_stat, df2, df1)?)
+        }
+    }
+
+    TestResult {
+        statistic: f_stat,
+        p_value: p_val,
+        df1: .Some(df1),
+        df2: .Some(df2),
+        estimate: .None,
+        ci_lower: .None,
+        ci_upper: .None,
+        method: "Ramsey RESET test",
+    }
+}
+
+/// Engle's ARCH-LM test for conditional heteroscedasticity matching FinTS::ArchTest.
+pub fn arch_lm_test(residuals: [f64], lags: u64) -> TestResult fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(residuals, "arch_lm_test")?
+    bstats.core.check_finite(residuals, "arch_lm_test")?
+    if lags == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "lags",
+            message: "lags must be >= 1",
+        }
+    }
+    let n = residuals.len()
+    if n <= 2 * lags + 2 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 2 * lags + 3,
+            got: n,
+            context: "arch_lm_test",
+        }
+    }
+
+    let e2: Vec<f64> = Vec.with_capacity(n)
+    for e in residuals {
+        e2.push(e * e)
+    }
+
+    let m = n - lags
+    let p = lags + 1
+    let y_dep: Vec<f64> = Vec.with_capacity(m)
+    let x_data: Vec<f64> = Vec.with_capacity(m * p)
+    for t in lags..n {
+        y_dep.push(e2[t])
+        x_data.push(1.0)
+        for lg in 1..=lags {
+            x_data.push(e2[t - lg])
+        }
+    }
+    let x_mat = bstats.core.Matrix { rows: m, cols: p, data: x_data }
+    let (_, _, _, rss) = qr_ols_fit(x_mat, y_dep, "arch_lm_test")?
+
+    let y_bar = mean_raw(y_dep)
+    let tss = sum_sq_dev_raw(y_dep, y_bar)
+    if tss <= 0.0 {
+        fail bstats.core.StatsError.ZeroVariance { context: "arch_lm_test: squared residuals are constant" }
+    }
+    let r2 = std.f64.clamp(1.0 - rss / tss, 0.0, 1.0)
+    let lm = m.to_f64() * r2
+    let df = lags.to_f64()
+    let p_val = clamp_pval(bstats.distributions.gammainc_upper(0.5 * df, 0.5 * lm)?)
+
+    TestResult {
+        statistic: lm,
+        p_value: p_val,
+        df1: .Some(df),
+        df2: .None,
+        estimate: .Some(r2),
+        ci_lower: .None,
+        ci_upper: .None,
+        method: "ARCH LM-test",
+    }
+}
+
+/// Goldfeld-Quandt test for heteroscedasticity matching lmtest::gqtest(point = 0.5).
+pub fn goldfeld_quandt(
+    x: bstats.core.Matrix,
+    y: [f64],
+    fraction: f64,
+    add_intercept: bool,
+    alt: Alternative,
+) -> TestResult fails { bstats.core.StatsError } {
+    if x.rows == 0 || x.cols == 0 || y.len() == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "goldfeld_quandt" }
+    }
+    if x.rows != y.len() {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: x.rows,
+            cols_a: x.cols,
+            rows_b: y.len(),
+            cols_b: 1,
+        }
+    }
+    bstats.core.check_matrix_finite(x, "goldfeld_quandt: x")?
+    bstats.core.check_finite(y, "goldfeld_quandt: y")?
+    if !std.f64.is_finite(fraction) || fraction < 0.0 || fraction >= 1.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "fraction",
+            message: "fraction must be in [0, 1)",
+        }
+    }
+
+    let n = x.rows
+    let xd = tests_design_matrix(x, add_intercept)
+    let k = xd.cols
+    let nf = n.to_f64()
+    // Exact lmtest::gqtest split rules (point = 0.5, 1-based -> 0-based)
+    let point1 = std.f64.floor((0.5 - 0.5 * fraction) * nf).to_u64()
+    let point2 = std.f64.ceil((0.5 + 0.5 * fraction) * nf + 0.01).to_u64()
+    if point1 <= k || point2 > n || (n - point2 + 1) <= k {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 2 * k + 2,
+            got: n,
+            context: "goldfeld_quandt: inadmissible breakpoint or too many omitted observations",
+        }
+    }
+
+    let n1 = point1
+    let start2 = point2 - 1
+    let n2 = n - start2
+
+    let x1_data: Vec<f64> = Vec.with_capacity(n1 * k)
+    let y1: Vec<f64> = Vec.with_capacity(n1)
+    for r in 0..n1 {
+        y1.push(y[r])
+        let off = r * k
+        for c in 0..k { x1_data.push(xd.data[off + c]) }
+    }
+    let x2_data: Vec<f64> = Vec.with_capacity(n2 * k)
+    let y2: Vec<f64> = Vec.with_capacity(n2)
+    for r in start2..n {
+        y2.push(y[r])
+        let off = r * k
+        for c in 0..k { x2_data.push(xd.data[off + c]) }
+    }
+
+    let (_, _, _, rss1) = qr_ols_fit(bstats.core.Matrix { rows: n1, cols: k, data: x1_data }, y1, "goldfeld_quandt: seg1")?
+    let (_, _, _, rss2) = qr_ols_fit(bstats.core.Matrix { rows: n2, cols: k, data: x2_data }, y2, "goldfeld_quandt: seg2")?
+
+    let df1 = (n2 - k).to_f64()
+    let df2 = (n1 - k).to_f64()
+    if rss1 <= 0.0 {
+        fail bstats.core.StatsError.ZeroVariance { context: "goldfeld_quandt: segment 1 RSS is zero" }
+    }
+    let gq = (rss2 / df1) / (rss1 / df2)
+    let p_le = bstats.distributions.pf(gq, df1, df2)?
+    let p_ge = if gq <= 0.0 { 1.0 } else { bstats.distributions.pf(1.0 / gq, df2, df1)? }
+    let p_val = match alt {
+        .Greater => clamp_pval(p_ge),
+        .Less => clamp_pval(p_le),
+        .TwoSided => clamp_pval(2.0 * (if p_le < p_ge { p_le } else { p_ge })),
+    }
+
+    TestResult {
+        statistic: gq,
+        p_value: p_val,
+        df1: .Some(df1),
+        df2: .Some(df2),
+        estimate: .None,
+        ci_lower: .None,
+        ci_upper: .None,
+        method: "Goldfeld-Quandt test",
+    }
+}
+
+/// Chow F-test for structural break at 0-based split_index (segments [0..split) and [split..n)).
+pub fn chow_test(
+    x: bstats.core.Matrix,
+    y: [f64],
+    split_index: u64,
+    add_intercept: bool,
+) -> TestResult fails { bstats.core.StatsError } {
+    if x.rows == 0 || x.cols == 0 || y.len() == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "chow_test" }
+    }
+    if x.rows != y.len() {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: x.rows,
+            cols_a: x.cols,
+            rows_b: y.len(),
+            cols_b: 1,
+        }
+    }
+    bstats.core.check_matrix_finite(x, "chow_test: x")?
+    bstats.core.check_finite(y, "chow_test: y")?
+
+    let n = x.rows
+    let xd = tests_design_matrix(x, add_intercept)
+    let k = xd.cols
+    if split_index <= k || split_index >= n || (n - split_index) <= k {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "split_index",
+            message: "both segments must have strictly more than k observations",
+        }
+    }
+
+    let (_, _, _, rss_p) = qr_ols_fit(xd, y, "chow_test: pooled")?
+    let n1 = split_index
+    let n2 = n - split_index
+    let x1_data: Vec<f64> = Vec.with_capacity(n1 * k)
+    let y1: Vec<f64> = Vec.with_capacity(n1)
+    for r in 0..n1 {
+        y1.push(y[r])
+        let off = r * k
+        for c in 0..k { x1_data.push(xd.data[off + c]) }
+    }
+    let x2_data: Vec<f64> = Vec.with_capacity(n2 * k)
+    let y2: Vec<f64> = Vec.with_capacity(n2)
+    for r in split_index..n {
+        y2.push(y[r])
+        let off = r * k
+        for c in 0..k { x2_data.push(xd.data[off + c]) }
+    }
+
+    let (_, _, _, rss1) = qr_ols_fit(bstats.core.Matrix { rows: n1, cols: k, data: x1_data }, y1, "chow_test: seg1")?
+    let (_, _, _, rss2) = qr_ols_fit(bstats.core.Matrix { rows: n2, cols: k, data: x2_data }, y2, "chow_test: seg2")?
+
+    let rss_u = rss1 + rss2
+    let df1 = k.to_f64()
+    let df2 = (n - 2 * k).to_f64()
+    let diff = rss_p - rss_u
+    if diff < 0.0 { diff = 0.0 }
+    let f_stat: f64 = 0.0
+    let p_val: f64 = 1.0
+    if rss_u <= 0.0 {
+        if diff > 0.0 {
+            f_stat = std.f64.INFINITY
+            p_val = 0.0
+        }
+    } else {
+        f_stat = (diff / df1) / (rss_u / df2)
+        if f_stat > 0.0 {
+            p_val = clamp_pval(bstats.distributions.pf(1.0 / f_stat, df2, df1)?)
+        }
+    }
+
+    TestResult {
+        statistic: f_stat,
+        p_value: p_val,
+        df1: .Some(df1),
+        df2: .Some(df2),
+        estimate: .None,
+        ci_lower: .None,
+        ci_upper: .None,
+        method: "Chow test for structural break",
+    }
+}
+
+/// Brown-Durbin-Evans (1975) CUSUM test using recursive residuals.
+pub fn cusum_test(
+    x: bstats.core.Matrix,
+    y: [f64],
+    add_intercept: bool,
+) -> CusumResult fails { bstats.core.StatsError } {
+    if x.rows == 0 || x.cols == 0 || y.len() == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "cusum_test" }
+    }
+    if x.rows != y.len() {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: x.rows,
+            cols_a: x.cols,
+            rows_b: y.len(),
+            cols_b: 1,
+        }
+    }
+    bstats.core.check_matrix_finite(x, "cusum_test: x")?
+    bstats.core.check_finite(y, "cusum_test: y")?
+
+    let n = x.rows
+    let xd = tests_design_matrix(x, add_intercept)
+    let k = xd.cols
+    if n <= k + 2 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: k + 3,
+            got: n,
+            context: "cusum_test",
+        }
+    }
+
+    let m = n - k
+    let rec_resid: Vec<f64> = Vec.with_capacity(m)
+    for t in k..n {
+        let sub_data: Vec<f64> = Vec.with_capacity(t * k)
+        let sub_y: Vec<f64> = Vec.with_capacity(t)
+        for r in 0..t {
+            sub_y.push(y[r])
+            let off = r * k
+            for c in 0..k { sub_data.push(xd.data[off + c]) }
+        }
+        let x_sub = bstats.core.Matrix { rows: t, cols: k, data: sub_data }
+        let (beta, _, _, _) = qr_ols_fit(x_sub, sub_y, "cusum_test: recursive fit")?
+        let xtx = bstats.linalg.xtx(x_sub)
+        let xt_row: Vec<f64> = Vec.with_capacity(k)
+        let off_t = t * k
+        for c in 0..k { xt_row.push(xd.data[off_t + c]) }
+        let sol = bstats.linalg.solve(xtx, xt_row)?
+        let pred: f64 = 0.0
+        let lev: f64 = 0.0
+        for c in 0..k {
+            pred += xt_row[c] * beta[c]
+            lev += xt_row[c] * sol[c]
+        }
+        if lev < 0.0 { lev = 0.0 }
+        rec_resid.push((y[t] - pred) / std.f64.sqrt(1.0 + lev))
+    }
+
+    let s_sq: f64 = 0.0
+    for w in rec_resid { s_sq += w * w }
+    let w_bar = mean_raw(rec_resid)
+    let sd_w = std.f64.sqrt(sum_sq_dev_raw(rec_resid, w_bar) / (m - 1).to_f64())
+    if sd_w <= 0.0 {
+        fail bstats.core.StatsError.ZeroVariance { context: "cusum_test: zero recursive residual variance" }
+    }
+
+    let denom = sd_w * std.f64.sqrt(m.to_f64())
+    let cusum: Vec<f64> = Vec.with_capacity(m)
+    let upper: Vec<f64> = Vec.with_capacity(m)
+    let lower: Vec<f64> = Vec.with_capacity(m)
+    let cum: f64 = 0.0
+    let max_s: f64 = 0.0
+    let mf = m.to_f64()
+
+    for r in 0..m {
+        cum += rec_resid[r]
+        let wr = cum / denom
+        cusum.push(wr)
+        let factor = 1.0 + 2.0 * (r + 1).to_f64() / mf
+        let bnd = 0.948 * factor
+        upper.push(bnd)
+        lower.push(-bnd)
+        let s_r = std.f64.abs(wr) / factor
+        if s_r > max_s { max_s = s_r }
+    }
+
+    // Harvey-Collier / Brown-Durbin-Evans asymptotic p-value approximation for Rec-CUSUM
+    let p_tail = bstats.distributions.pnorm_upper(3.0 * max_s, 0.0, 1.0)?
+    let p_phi = bstats.distributions.pnorm(max_s, 0.0, 1.0)?
+    let arg = -4.0 * max_s * max_s
+    let exp_term = if arg < -745.0 { 0.0 } else { std.f64.exp(arg) }
+    let p_val = clamp_pval(2.0 * (p_tail + exp_term * p_phi))
+
+    CusumResult {
+        recursive_residuals: rec_resid,
+        cusum,
+        upper_bound_5pct: upper,
+        lower_bound_5pct: lower,
+        statistic: max_s,
+        p_value: p_val,
+    }
+}

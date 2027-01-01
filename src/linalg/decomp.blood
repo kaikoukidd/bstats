@@ -1,0 +1,496 @@
+namespace bstats.linalg
+
+pub struct LuResult {
+    pub l: bstats.core.Matrix
+    pub u: bstats.core.Matrix
+    pub perm: Vec<u64>
+    pub sign: i64
+}
+
+pub struct CholeskyResult {
+    pub l: bstats.core.Matrix
+}
+
+pub struct QrResult {
+    pub q: bstats.core.Matrix
+    pub r: bstats.core.Matrix
+}
+
+pub fn lu(a: bstats.core.Matrix) -> LuResult fails { bstats.core.StatsError } {
+    if a.rows == 0 || a.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "lu" }
+    }
+    if a.rows != a.cols {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: a.rows,
+            cols_a: a.cols,
+            rows_b: a.cols,
+            cols_b: a.rows,
+        }
+    }
+    bstats.core.check_matrix_finite(a, "lu")?
+    let n = a.rows
+    let mat_norm = frobenius_norm(a)
+    if mat_norm == 0.0 {
+        fail bstats.core.StatsError.SingularMatrix { context: "lu: zero matrix" }
+    }
+    let work: Vec<f64> = a.data.clone()
+    let perm: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n {
+        perm.push(i)
+    }
+    let sign: i64 = 1
+    let tol = 1e-14 * mat_norm
+
+    for k in 0..n {
+        let piv = k
+        let max_val = std.f64.abs(work[k * n + k])
+        for i in (k + 1)..n {
+            let v = std.f64.abs(work[i * n + k])
+            if v > max_val {
+                max_val = v
+                piv = i
+            }
+        }
+        if max_val <= tol {
+            fail bstats.core.StatsError.SingularMatrix { context: "lu: zero or near-zero pivot" }
+        }
+        if piv != k {
+            for j in 0..n {
+                let tmp = work[k * n + j]
+                work[k * n + j] = work[piv * n + j]
+                work[piv * n + j] = tmp
+            }
+            let tmp_p = perm[k]
+            perm[k] = perm[piv]
+            perm[piv] = tmp_p
+            sign = -sign
+        }
+        let diag = work[k * n + k]
+        for i in (k + 1)..n {
+            let factor = work[i * n + k] / diag
+            work[i * n + k] = factor
+            for j in (k + 1)..n {
+                work[i * n + j] -= factor * work[k * n + j]
+            }
+        }
+    }
+
+    let l_data: Vec<f64> = Vec.filled(n * n, 0.0)
+    let u_data: Vec<f64> = Vec.filled(n * n, 0.0)
+    for i in 0..n {
+        l_data[i * n + i] = 1.0
+        for j in 0..n {
+            if j < i {
+                l_data[i * n + j] = work[i * n + j]
+            } else {
+                u_data[i * n + j] = work[i * n + j]
+            }
+        }
+    }
+    LuResult {
+        l: bstats.core.Matrix { rows: n, cols: n, data: l_data },
+        u: bstats.core.Matrix { rows: n, cols: n, data: u_data },
+        perm,
+        sign,
+    }
+}
+
+pub fn cholesky(a: bstats.core.Matrix) -> CholeskyResult fails { bstats.core.StatsError } {
+    if a.rows == 0 || a.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "cholesky" }
+    }
+    if a.rows != a.cols {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: a.rows,
+            cols_a: a.cols,
+            rows_b: a.cols,
+            cols_b: a.rows,
+        }
+    }
+    bstats.core.check_matrix_finite(a, "cholesky")?
+    let n = a.rows
+    let scale = frobenius_norm(a)
+    let sym_tol = 1e-12 * scale
+    for i in 0..n {
+        for j in (i + 1)..n {
+            if std.f64.abs(a.data[i * n + j] - a.data[j * n + i]) > sym_tol {
+                fail bstats.core.StatsError.NotPositiveDefinite { context: "cholesky: matrix is not symmetric" }
+            }
+        }
+    }
+
+    let l_data: Vec<f64> = Vec.filled(n * n, 0.0)
+    for i in 0..n {
+        for j in 0..i {
+            let acc = 0.5 * (a.data[i * n + j] + a.data[j * n + i])
+            for k in 0..j {
+                acc -= l_data[i * n + k] * l_data[j * n + k]
+            }
+            l_data[i * n + j] = acc / l_data[j * n + j]
+        }
+        let diag = a.data[i * n + i]
+        for k in 0..i {
+            let lik = l_data[i * n + k]
+            diag -= lik * lik
+        }
+        if diag <= 0.0 || !std.f64.is_finite(diag) {
+            fail bstats.core.StatsError.NotPositiveDefinite { context: "cholesky: matrix is not positive definite" }
+        }
+        l_data[i * n + i] = std.f64.sqrt(diag)
+    }
+
+    CholeskyResult {
+        l: bstats.core.Matrix { rows: n, cols: n, data: l_data },
+    }
+}
+
+pub fn qr(a: bstats.core.Matrix) -> QrResult fails { bstats.core.StatsError } {
+    if a.rows == 0 || a.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "qr" }
+    }
+    bstats.core.check_matrix_finite(a, "qr")?
+    let m = a.rows
+    let n = a.cols
+    let k_max = if m < n { m } else { n }
+
+    let r_work: Vec<f64> = a.data.clone()
+    let betas: Vec<f64> = Vec.filled(k_max, 0.0)
+    let vs: Vec<Vec<f64>> = Vec.with_capacity(k_max)
+
+    for k in 0..k_max {
+        let len_v = m - k
+        let max_col: f64 = 0.0
+        for i in k..m {
+            let av = std.f64.abs(r_work[i * n + k])
+            if av > max_col {
+                max_col = av
+            }
+        }
+        let v: Vec<f64> = Vec.filled(len_v, 0.0)
+        if max_col > 0.0 {
+            let ssq: f64 = 0.0
+            for i in k..m {
+                let scaled = r_work[i * n + k] / max_col
+                ssq += scaled * scaled
+            }
+            let norm_x = max_col * std.f64.sqrt(ssq)
+            let x0 = r_work[k * n + k]
+            let alpha = -std.f64.copysign(norm_x, x0)
+            let v0 = x0 - alpha
+            v[0] = 1.0
+            let v_ssq: f64 = 1.0
+            for j in 1..len_v {
+                let vj = r_work[(k + j) * n + k] / v0
+                v[j] = vj
+                v_ssq += vj * vj
+            }
+            let beta = 2.0 / v_ssq
+            betas[k] = beta
+            r_work[k * n + k] = alpha
+            for i in (k + 1)..m {
+                r_work[i * n + k] = 0.0
+            }
+            for col in (k + 1)..n {
+                let d: f64 = 0.0
+                for j in 0..len_v {
+                    d += v[j] * r_work[(k + j) * n + col]
+                }
+                let bd = beta * d
+                for j in 0..len_v {
+                    r_work[(k + j) * n + col] -= bd * v[j]
+                }
+            }
+        }
+        vs.push(move v)
+    }
+
+    let q_data: Vec<f64> = Vec.filled(m * k_max, 0.0)
+    for i in 0..k_max {
+        q_data[i * k_max + i] = 1.0
+    }
+    loop (step: u64 = k_max) {
+        if step == 0 {
+            break
+        }
+        let k = step - 1
+        let beta = betas[k]
+        if beta != 0.0 {
+            let len_v = m - k
+            for col in k..k_max {
+                let d: f64 = 0.0
+                for j in 0..len_v {
+                    d += vs[k][j] * q_data[(k + j) * k_max + col]
+                }
+                let bd = beta * d
+                for j in 0..len_v {
+                    q_data[(k + j) * k_max + col] -= bd * vs[k][j]
+                }
+            }
+        }
+        continue(k)
+    }
+
+    let r_data: Vec<f64> = Vec.filled(k_max * n, 0.0)
+    for i in 0..k_max {
+        for j in i..n {
+            r_data[i * n + j] = r_work[i * n + j]
+        }
+    }
+
+    QrResult {
+        q: bstats.core.Matrix { rows: m, cols: k_max, data: q_data },
+        r: bstats.core.Matrix { rows: k_max, cols: n, data: r_data },
+    }
+}
+
+priv fn lu_solve_rhs(res: LuResult, b: [f64]) -> Vec<f64> {
+    let n = res.l.rows
+    let y: Vec<f64> = Vec.filled(n, 0.0)
+    for i in 0..n {
+        let acc = b[res.perm[i]]
+        for j in 0..i {
+            acc -= res.l.data[i * n + j] * y[j]
+        }
+        y[i] = acc
+    }
+    let x: Vec<f64> = Vec.filled(n, 0.0)
+    loop (step: u64 = n) {
+        if step == 0 {
+            break
+        }
+        let i = step - 1
+        let acc = y[i]
+        for j in (i + 1)..n {
+            acc -= res.u.data[i * n + j] * x[j]
+        }
+        x[i] = acc / res.u.data[i * n + i]
+        continue(i)
+    }
+    x
+}
+
+pub fn solve(a: bstats.core.Matrix, b: [f64]) -> Vec<f64> fails { bstats.core.StatsError } {
+    if a.rows == 0 || a.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "solve" }
+    }
+    if a.rows != a.cols {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: a.rows,
+            cols_a: a.cols,
+            rows_b: a.cols,
+            cols_b: a.rows,
+        }
+    }
+    if a.rows != b.len() {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: a.rows,
+            cols_a: a.cols,
+            rows_b: b.len(),
+            cols_b: 1,
+        }
+    }
+    bstats.core.check_finite(b, "solve")?
+    let res = lu(a)?
+    lu_solve_rhs(res, b)
+}
+
+pub fn solve_mat(a: bstats.core.Matrix, b: bstats.core.Matrix) -> bstats.core.Matrix fails { bstats.core.StatsError } {
+    if a.rows == 0 || a.cols == 0 || b.rows == 0 || b.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "solve_mat" }
+    }
+    if a.rows != a.cols {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: a.rows,
+            cols_a: a.cols,
+            rows_b: a.cols,
+            cols_b: a.rows,
+        }
+    }
+    if a.rows != b.rows {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: a.rows,
+            cols_a: a.cols,
+            rows_b: b.rows,
+            cols_b: b.cols,
+        }
+    }
+    bstats.core.check_matrix_finite(b, "solve_mat")?
+    let res = lu(a)?
+    let n = a.rows
+    let k_cols = b.cols
+    let out_data: Vec<f64> = Vec.filled(n * k_cols, 0.0)
+    let rhs: Vec<f64> = Vec.filled(n, 0.0)
+    for col in 0..k_cols {
+        for r in 0..n {
+            rhs[r] = b.data[r * k_cols + col]
+        }
+        let sol = lu_solve_rhs(res, rhs)
+        for r in 0..n {
+            out_data[r * k_cols + col] = sol[r]
+        }
+    }
+    bstats.core.Matrix { rows: n, cols: k_cols, data: out_data }
+}
+
+pub fn solve_cholesky_factor(chol: CholeskyResult, b: [f64]) -> Vec<f64> fails { bstats.core.StatsError } {
+    let n = chol.l.rows
+    if n == 0 || chol.l.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "solve_cholesky_factor" }
+    }
+    if chol.l.rows != chol.l.cols || n != b.len() {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: chol.l.rows,
+            cols_a: chol.l.cols,
+            rows_b: b.len(),
+            cols_b: 1,
+        }
+    }
+    bstats.core.check_finite(b, "solve_cholesky_factor")?
+    let y: Vec<f64> = Vec.filled(n, 0.0)
+    for i in 0..n {
+        let acc = b[i]
+        let row_off = i * n
+        for j in 0..i {
+            acc -= chol.l.data[row_off + j] * y[j]
+        }
+        y[i] = acc / chol.l.data[row_off + i]
+    }
+    let x: Vec<f64> = Vec.filled(n, 0.0)
+    loop (step: u64 = n) {
+        if step == 0 {
+            break
+        }
+        let i = step - 1
+        let acc = y[i]
+        for j in (i + 1)..n {
+            acc -= chol.l.data[j * n + i] * x[j]
+        }
+        x[i] = acc / chol.l.data[i * n + i]
+        continue(i)
+    }
+    x
+}
+
+pub fn solve_cholesky(a: bstats.core.Matrix, b: [f64]) -> Vec<f64> fails { bstats.core.StatsError } {
+    if a.rows == 0 || a.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "solve_cholesky" }
+    }
+    if a.rows != b.len() {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: a.rows,
+            cols_a: a.cols,
+            rows_b: b.len(),
+            cols_b: 1,
+        }
+    }
+    bstats.core.check_finite(b, "solve_cholesky")?
+    let chol = cholesky(a)?
+    solve_cholesky_factor(chol, b)?
+}
+
+pub fn lstsq(a: bstats.core.Matrix, b: [f64]) -> Vec<f64> fails { bstats.core.StatsError } {
+    if a.rows == 0 || a.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "lstsq" }
+    }
+    if a.rows != b.len() {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: a.rows,
+            cols_a: a.cols,
+            rows_b: b.len(),
+            cols_b: 1,
+        }
+    }
+    bstats.core.check_finite(b, "lstsq")?
+    let m = a.rows
+    let n = a.cols
+    if m >= n {
+        let qr_res = qr(a)?
+        let max_diag: f64 = 0.0
+        let min_diag: f64 = std.f64.INFINITY
+        for i in 0..n {
+            let d = std.f64.abs(qr_res.r.data[i * n + i])
+            if d > max_diag {
+                max_diag = d
+            }
+            if d < min_diag {
+                min_diag = d
+            }
+        }
+        if max_diag > 0.0 && min_diag > 1e-12 * max_diag {
+            let qty: Vec<f64> = Vec.filled(n, 0.0)
+            for j in 0..n {
+                let acc: f64 = 0.0
+                for i in 0..m {
+                    acc += qr_res.q.data[i * n + j] * b[i]
+                }
+                qty[j] = acc
+            }
+            let x: Vec<f64> = Vec.filled(n, 0.0)
+            loop (step: u64 = n) {
+                if step == 0 {
+                    break
+                }
+                let i = step - 1
+                let acc = qty[i]
+                for j in (i + 1)..n {
+                    acc -= qr_res.r.data[i * n + j] * x[j]
+                }
+                x[i] = acc / qr_res.r.data[i * n + i]
+                continue(i)
+            }
+            return x
+        }
+    }
+    let p = pinv(a, 1e-12)?
+    matvec(p, b)?
+}
+
+pub fn inv(a: bstats.core.Matrix) -> bstats.core.Matrix fails { bstats.core.StatsError } {
+    if a.rows == 0 || a.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "inv" }
+    }
+    if a.rows != a.cols {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: a.rows,
+            cols_a: a.cols,
+            rows_b: a.cols,
+            cols_b: a.rows,
+        }
+    }
+    solve_mat(a, bstats.core.Matrix.identity(a.rows))?
+}
+
+pub fn det(a: bstats.core.Matrix) -> f64 fails { bstats.core.StatsError } {
+    if a.rows == 0 || a.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "det" }
+    }
+    if a.rows != a.cols {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: a.rows,
+            cols_a: a.cols,
+            rows_b: a.cols,
+            cols_b: a.rows,
+        }
+    }
+    let res = lu(a) catch {
+        bstats.core.StatsError.SingularMatrix { .. } => return 0.0,
+        e => fail e,
+    }
+    let prod = res.sign.to_f64()
+    let n = a.rows
+    for i in 0..n {
+        prod *= res.u.data[i * n + i]
+    }
+    prod
+}
+
+pub fn log_det_spd(a: bstats.core.Matrix) -> f64 fails { bstats.core.StatsError } {
+    let chol = cholesky(a)?
+    let n = chol.l.rows
+    let sum_ln: f64 = 0.0
+    for i in 0..n {
+        sum_ln += std.f64.ln(chol.l.data[i * n + i])
+    }
+    2.0 * sum_ln
+}

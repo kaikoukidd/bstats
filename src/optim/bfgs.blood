@@ -1,0 +1,420 @@
+namespace bstats.optim
+
+pub fn grad_fd(x: [f64], eps: f64, f: [f64] -> f64) -> Vec<f64> {
+    let n = x.len()
+    let work: Vec<f64> = x.to_vec()
+    let g: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let xi = work[i]
+        let h = eps * std.f64.max(1.0, std.f64.abs(xi))
+        work[i] = xi + h
+        let fp = f(work)
+        work[i] = xi - h
+        let fm = f(work)
+        work[i] = xi
+        g.push((fp - fm) / (2.0 * h))
+    }
+    g
+}
+
+pub fn hessian_fd(x: [f64], eps: f64, f: [f64] -> f64) -> bstats.core.Matrix {
+    let n = x.len()
+    let work: Vec<f64> = x.to_vec()
+    let f0 = f(work)
+    let h_vec: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        h_vec.push(eps * std.f64.max(1.0, std.f64.abs(work[i])))
+    }
+    let data: Vec<f64> = Vec.filled(n * n, 0.0)
+    for i in 0..n {
+        let xi = work[i]
+        let hi = h_vec[i]
+        work[i] = xi + hi
+        let f_p = f(work)
+        work[i] = xi - hi
+        let f_m = f(work)
+        work[i] = xi
+        data[i * n + i] = (f_p - 2.0 * f0 + f_m) / (hi * hi)
+
+        for j in (i + 1)..n {
+            let xj = work[j]
+            let hj = h_vec[j]
+            work[i] = xi + hi
+            work[j] = xj + hj
+            let f_pp = f(work)
+            work[j] = xj - hj
+            let f_pm = f(work)
+            work[i] = xi - hi
+            work[j] = xj + hj
+            let f_mp = f(work)
+            work[j] = xj - hj
+            let f_mm = f(work)
+            work[i] = xi
+            work[j] = xj
+            let hij = (f_pp - f_pm - f_mp + f_mm) / (4.0 * hi * hj)
+            data[i * n + j] = hij
+            data[j * n + i] = hij
+        }
+    }
+    bstats.core.Matrix { rows: n, cols: n, data }
+}
+
+priv fn eval_finite_opt(x: [f64], f: [f64] -> Result<f64, bstats.core.StatsError>) -> Option<f64> {
+    match f(x) {
+        .Ok(val) => if std.f64.is_finite(val) { .Some(val) } else { .None },
+        .Err(_) => .None,
+    }
+}
+
+priv fn grad_fd_fallible(
+    x: [f64],
+    f0: f64,
+    eps: f64,
+    f: [f64] -> Result<f64, bstats.core.StatsError>,
+) -> Vec<f64> fails { bstats.core.StatsError } {
+    let n = x.len()
+    let work: Vec<f64> = x.to_vec()
+    let g: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let xi = work[i]
+        let h = eps * std.f64.max(1.0, std.f64.abs(xi))
+        work[i] = xi + h
+        let opt_p = eval_finite_opt(work, f)
+        work[i] = xi - h
+        let opt_m = eval_finite_opt(work, f)
+        work[i] = xi
+        if opt_p is .Some(fp) && opt_m is .Some(fm) {
+            g.push((fp - fm) / (2.0 * h))
+        } else if opt_p is .Some(fp) {
+            g.push((fp - f0) / h)
+        } else if opt_m is .Some(fm) {
+            g.push((f0 - fm) / h)
+        } else {
+            let h2 = h * 0.1
+            work[i] = xi + h2
+            let opt_p2 = eval_finite_opt(work, f)
+            work[i] = xi - h2
+            let opt_m2 = eval_finite_opt(work, f)
+            work[i] = xi
+            if opt_p2 is .Some(fp2) && opt_m2 is .Some(fm2) {
+                g.push((fp2 - fm2) / (2.0 * h2))
+            } else if opt_p2 is .Some(fp2) {
+                g.push((fp2 - f0) / h2)
+            } else if opt_m2 is .Some(fm2) {
+                g.push((f0 - fm2) / h2)
+            } else {
+                fail bstats.core.StatsError.NonFinite {
+                    context: "bfgs_fallible: finite-difference gradient evaluation failed",
+                }
+            }
+        }
+    }
+    g
+}
+
+priv fn max_abs_vec(xs: [f64]) -> f64 {
+    let m: f64 = 0.0
+    for x in xs {
+        let ax = std.f64.abs(x)
+        if ax > m {
+            m = ax
+        }
+    }
+    m
+}
+
+priv fn bfgs_core(
+    x0: [f64],
+    opts: OptimOptions,
+    use_fd: bool,
+    f: [f64] -> Result<f64, bstats.core.StatsError>,
+    grad: [f64] -> Vec<f64>,
+) -> OptimResult fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x0, "bfgs")?
+    bstats.core.check_finite(x0, "bfgs")?
+    if !std.f64.is_finite(opts.tol) || opts.tol <= 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "tol",
+            message: "tol must be finite and > 0",
+        }
+    }
+    if !std.f64.is_finite(opts.grad_tol) || opts.grad_tol <= 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "grad_tol",
+            message: "grad_tol must be finite and > 0",
+        }
+    }
+    if !std.f64.is_finite(opts.step_size) || opts.step_size <= 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "step_size",
+            message: "step_size must be finite and > 0",
+        }
+    }
+
+    let n = x0.len()
+    let x: Vec<f64> = x0.to_vec()
+    let f_cur = match f(x) {
+        .Ok(v) => v,
+        .Err(e) => fail e,
+    }
+    if !std.f64.is_finite(f_cur) {
+        fail bstats.core.StatsError.NonFinite {
+            context: "bfgs: initial objective value is non-finite",
+        }
+    }
+
+    let g = if use_fd {
+        grad_fd_fallible(x, f_cur, opts.step_size, f)?
+    } else {
+        grad(x)
+    }
+    bstats.core.check_finite(g, "bfgs: initial gradient")?
+    if g.len() != n {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: n,
+            got: g.len(),
+            context: "bfgs: gradient length mismatch",
+        }
+    }
+
+    let h_inv: Vec<f64> = Vec.filled(n * n, 0.0)
+    for i in 0..n {
+        h_inv[i * n + i] = 1.0
+    }
+
+    let iters: u64 = 0
+    let converged = false
+    let c1: f64 = 1e-4
+
+    // Preallocated scratch buffers reused across iterations
+    let p: Vec<f64> = Vec.filled(n, 0.0)
+    let x_next: Vec<f64> = Vec.filled(n, 0.0)
+    let s: Vec<f64> = Vec.filled(n, 0.0)
+    let y: Vec<f64> = Vec.filled(n, 0.0)
+    let hy: Vec<f64> = Vec.filled(n, 0.0)
+
+    loop (iter: u64 = 0) {
+        if max_abs_vec(g) <= opts.grad_tol {
+            iters = iter
+            converged = true
+            break
+        }
+        if iter >= opts.max_iter {
+            iters = iter
+            converged = false
+            break
+        }
+
+        // Direction p = -H * g
+        for i in 0..n {
+            let acc: f64 = 0.0
+            let row_off = i * n
+            for j in 0..n {
+                acc += h_inv[row_off + j] * g[j]
+            }
+            p[i] = -acc
+        }
+
+        let dg: f64 = 0.0
+        for i in 0..n {
+            dg += g[i] * p[i]
+        }
+        let is_sd = false
+        if dg >= 0.0 || !std.f64.is_finite(dg) {
+            for i in 0..n {
+                for j in 0..n {
+                    h_inv[i * n + j] = if i == j { 1.0 } else { 0.0 }
+                }
+                p[i] = -g[i]
+            }
+            dg = 0.0
+            for i in 0..n {
+                dg -= g[i] * g[i]
+            }
+            is_sd = true
+        }
+
+        // Armijo backtracking line search
+        let found_step = false
+        let f_next = f_cur
+        let alpha: f64 = 1.0
+        let p_inf = max_abs_vec(p)
+        for _ in 0..55 {
+            for i in 0..n {
+                x_next[i] = x[i] + alpha * p[i]
+            }
+            let cand_opt = eval_finite_opt(x_next, f)
+            if cand_opt is .Some(fc) {
+                if fc <= f_cur + c1 * alpha * dg {
+                    f_next = fc
+                    found_step = true
+                    break
+                }
+            }
+            alpha *= 0.5
+            if alpha * p_inf < 1e-16 {
+                break
+            }
+        }
+
+        if !found_step && !is_sd {
+            for i in 0..n {
+                for j in 0..n {
+                    h_inv[i * n + j] = if i == j { 1.0 } else { 0.0 }
+                }
+                p[i] = -g[i]
+            }
+            dg = 0.0
+            for i in 0..n {
+                dg -= g[i] * g[i]
+            }
+            alpha = 1.0
+            p_inf = max_abs_vec(p)
+            for _ in 0..55 {
+                for i in 0..n {
+                    x_next[i] = x[i] + alpha * p[i]
+                }
+                let cand_opt = eval_finite_opt(x_next, f)
+                if cand_opt is .Some(fc) {
+                    if fc <= f_cur + c1 * alpha * dg {
+                        f_next = fc
+                        found_step = true
+                        break
+                    }
+                }
+                alpha *= 0.5
+                if alpha * p_inf < 1e-16 {
+                    break
+                }
+            }
+        }
+
+        if !found_step {
+            iters = iter
+            converged = max_abs_vec(g) <= opts.grad_tol
+            break
+        }
+
+        for i in 0..n {
+            s[i] = x_next[i] - x[i]
+        }
+        let g_next = if use_fd {
+            grad_fd_fallible(x_next, f_next, opts.step_size, f)?
+        } else {
+            grad(x_next)
+        }
+        bstats.core.check_finite(g_next, "bfgs: gradient")?
+        if g_next.len() != n {
+            fail bstats.core.StatsError.InvalidLength {
+                expected: n,
+                got: g_next.len(),
+                context: "bfgs: gradient length mismatch",
+            }
+        }
+
+        for i in 0..n {
+            y[i] = g_next[i] - g[i]
+        }
+
+        let sy: f64 = 0.0
+        let sn2: f64 = 0.0
+        let yn2: f64 = 0.0
+        for i in 0..n {
+            sy += s[i] * y[i]
+            sn2 += s[i] * s[i]
+            yn2 += y[i] * y[i]
+        }
+        let sn = std.f64.sqrt(sn2)
+        let yn = std.f64.sqrt(yn2)
+
+        if sy > 1e-12 * sn * yn {
+            let rho = 1.0 / sy
+            for i in 0..n {
+                let acc: f64 = 0.0
+                let row_off = i * n
+                for j in 0..n {
+                    acc += h_inv[row_off + j] * y[j]
+                }
+                hy[i] = acc
+            }
+            let yhy: f64 = 0.0
+            for i in 0..n {
+                yhy += y[i] * hy[i]
+            }
+            let coeff = (1.0 + rho * yhy) * rho
+            for i in 0..n {
+                let row_off = i * n
+                let si = s[i]
+                let hyi = hy[i]
+                for j in 0..n {
+                    h_inv[row_off + j] += coeff * si * s[j] - rho * (hyi * s[j] + si * hy[j])
+                }
+            }
+        } else {
+            for i in 0..n {
+                for j in 0..n {
+                    h_inv[i * n + j] = if i == j { 1.0 } else { 0.0 }
+                }
+            }
+        }
+
+        let f_diff = std.f64.abs(f_next - f_cur)
+        let s_inf = max_abs_vec(s)
+        let g_inf = max_abs_vec(g_next)
+
+        for i in 0..n {
+            x[i] = x_next[i]
+            g[i] = g_next[i]
+        }
+        f_cur = f_next
+
+        if g_inf <= opts.grad_tol {
+            iters = iter + 1
+            converged = true
+            break
+        }
+        if s_inf <= opts.tol * 1e-4 && f_diff <= opts.tol * (1.0 + std.f64.abs(f_cur)) {
+            iters = iter + 1
+            converged = true
+            break
+        }
+        continue(iter + 1)
+    }
+
+    OptimResult {
+        params: x,
+        value: f_cur,
+        iterations: iters,
+        converged,
+    }
+}
+
+pub fn bfgs(x0: [f64], opts: OptimOptions, f: [f64] -> f64) -> OptimResult fails { bstats.core.StatsError } {
+    bfgs_core(
+        x0,
+        opts,
+        true,
+        { p => .Ok(f(p)) },
+        { _ => [] },
+    )?
+}
+
+pub fn bfgs_grad(x0: [f64], opts: OptimOptions, f: [f64] -> f64, grad: [f64] -> Vec<f64>) -> OptimResult fails { bstats.core.StatsError } {
+    bfgs_core(
+        x0,
+        opts,
+        false,
+        { p => .Ok(f(p)) },
+        grad,
+    )?
+}
+
+pub fn bfgs_fallible(x0: [f64], opts: OptimOptions, f: [f64] -> Result<f64, bstats.core.StatsError>) -> OptimResult fails { bstats.core.StatsError } {
+    bfgs_core(
+        x0,
+        opts,
+        true,
+        f,
+        { _ => [] },
+    )?
+}

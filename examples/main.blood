@@ -1,0 +1,306 @@
+namespace blood_stats_examples
+
+priv fn print_line(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let line = "${s}\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(line))?
+}
+
+priv fn make_monthly_series(n: u64, mut rng: bstats.core.Rng) -> Vec<f64> fails { bstats.core.StatsError } {
+    let noise = bstats.distributions.rnorm(n, 0.0, 1.8, mut rng)?
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for t in 0..n {
+        let tf = t.to_f64()
+        let trend = 50.0 + 0.65 * tf
+        let seasonal = 8.0 * std.f64.sin(2.0 * std.f64.PI * tf / 12.0) + 2.5 * std.f64.cos(4.0 * std.f64.PI * tf / 12.0)
+        out.push(trend + seasonal + noise[t])
+    }
+    out
+}
+
+priv fn make_garch_returns(n: u64, mut rng: bstats.core.Rng) -> Vec<f64> fails { bstats.core.StatsError } {
+    let z = bstats.distributions.rnorm(n, 0.0, 1.0, mut rng)?
+    let out: Vec<f64> = Vec.with_capacity(n)
+    let h: f64 = 1.0
+    let eps_prev: f64 = 0.0
+    for t in 0..n {
+        h = 0.12 + 0.18 * eps_prev * eps_prev + 0.72 * h
+        let eps = std.f64.sqrt(h) * z[t]
+        out.push(eps)
+        eps_prev = eps
+    }
+    out
+}
+
+priv fn run_examples() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let res: Result<(), bstats.core.StatsError> = try {
+        run_examples_inner() catch {
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("I/O error on path: ${path}")
+                return 1u8
+            }
+            _ => ?
+        }
+    }
+    match move res {
+        .Ok(_) => 0u8
+        .Err(e) => {
+            std.sys.Stdio.eprintln("StatsError: ${std.text.show(e)}")
+            1u8
+        }
+    }
+}
+
+priv fn ensure_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.create_dir(path) catch {
+        std.sys.IoError { kind, path: ep } => {
+            if !(kind is .Exists) {
+                fail std.sys.IoError { kind, path: ep }
+            }
+        }
+    }
+}
+
+priv fn run_examples_inner() needs { std.sys.Fs, std.sys.Stdio } fails { bstats.core.StatsError, std.sys.IoError } {
+    ensure_dir("examples/output")?
+
+    let rng = bstats.core.Rng.from_seed(42)
+    print_line("=== Blood_Stats End-to-End Showcase ===")?
+    // 1. Time Series Analysis
+    let ts = make_monthly_series(60, mut rng)?
+    let m_ts = bstats.descriptive.mean(ts)?
+    let sd_ts = bstats.descriptive.sd(ts)?
+    print_line("Time Series (n=60): mean=${std.text.show(m_ts)}, sd=${std.text.show(sd_ts)}")?
+
+    let ascii_ts = bstats.viz.ascii_series(ts, 64, 12, "Monthly Seasonal Series (n=60)")?
+    print_line(ascii_ts)?
+
+    let stl_res = bstats.timeseries.stl(ts, 12, 7, .None, true)?
+    let cfg_stl = bstats.viz.PlotConfig {
+        width: 820.0,
+        height: 640.0,
+        title: "STL Decomposition (Period=12, Robust)",
+        x_label: "Month",
+        y_label: "Value",
+        show_grid: true,
+        show_legend: false,
+    }
+    let svg_stl = bstats.viz.svg_decomposition(stl_res, cfg_stl)?
+    bstats.viz.write_svg("examples/output/ts_stl_decomposition.svg", svg_stl)?
+
+    let adf = bstats.timeseries.adf_test(ts, .None)?
+    let kpss = bstats.timeseries.kpss_test(ts, .Level, true)?
+    let lb = bstats.timeseries.ljung_box(stl_res.remainder, 12, 0)?
+    print_line("ADF stat=${std.text.show(adf.statistic)}, p=${std.text.show(adf.p_value)}")?
+    print_line("KPSS stat=${std.text.show(kpss.statistic)}, p=${std.text.show(kpss.p_value)}")?
+    print_line("Ljung-Box(remainder, lag=12) stat=${std.text.show(lb.statistic)}, p=${std.text.show(lb.p_value)}")?
+
+    let acf_vals = bstats.timeseries.acf(stl_res.remainder, 18)?
+    let cfg_acf = bstats.viz.PlotConfig {
+        width: 760.0,
+        height: 440.0,
+        title: "STL Remainder ACF",
+        x_label: "Lag",
+        y_label: "ACF",
+        show_grid: true,
+        show_legend: true,
+    }
+    let svg_acf = bstats.viz.svg_correlogram(acf_vals, stl_res.remainder.len(), false, cfg_acf)?
+    bstats.viz.write_svg("examples/output/ts_acf.svg", svg_acf)?
+
+    let sarima_m = bstats.timeseries.sarima_fit(
+        ts,
+        bstats.timeseries.ArimaOrder { p: 1, d: 1, q: 1 },
+        bstats.timeseries.SeasonalOrder { p: 1, d: 1, q: 0, period: 12 },
+        false,
+    )?
+    let sarima_fc = bstats.timeseries.arima_forecast(sarima_m, 12, [80.0, 95.0])?
+    print_line("SARIMA(1,1,1)(1,1,0)[12] loglik=${std.text.show(sarima_m.loglik)}, AIC=${std.text.show(sarima_m.aic)}")?
+    let cfg_sarima = bstats.viz.PlotConfig {
+        width: 820.0,
+        height: 480.0,
+        title: "SARIMA(1,1,1)(1,1,0)[12] 12-Step Forecast",
+        x_label: "Time",
+        y_label: "Value",
+        show_grid: true,
+        show_legend: true,
+    }
+    let svg_sarima = bstats.viz.svg_arima_forecast(ts, sarima_fc, cfg_sarima)?
+    bstats.viz.write_svg("examples/output/ts_sarima_forecast.svg", svg_sarima)?
+
+    // 2. GARCH Volatility Modeling
+    let returns = make_garch_returns(150, mut rng)?
+    let ascii_hist = bstats.viz.ascii_histogram(returns, 10, 36, "Simulated GARCH(1,1) Returns")?
+    print_line(ascii_hist)?
+
+    let garch_m = bstats.timeseries.garch_fit(returns, 1, 1, true)?
+    let garch_fc = bstats.timeseries.garch_forecast(garch_m, 12)?
+    print_line("GARCH(1,1) omega=${std.text.show(garch_m.omega)}, alpha0=${std.text.show(garch_m.alpha[0])}, beta0=${std.text.show(garch_m.beta[0])}")?
+    let cfg_garch_vol = bstats.viz.PlotConfig {
+        width: 820.0,
+        height: 460.0,
+        title: "GARCH(1,1) Conditional Volatility & Forecast",
+        x_label: "Step",
+        y_label: "Sigma",
+        show_grid: true,
+        show_legend: true,
+    }
+    let svg_garch_vol = bstats.viz.svg_garch_volatility(garch_m.sigma_t, garch_fc, cfg_garch_vol)?
+    bstats.viz.write_svg("examples/output/ts_garch_volatility.svg", svg_garch_vol)?
+
+    // 3. Regression (OLS + Ridge)
+    let n_reg: u64 = 40
+    let x_reg = bstats.distributions.runif(n_reg, 0.0, 10.0, mut rng)?
+    let eps_reg = bstats.distributions.rnorm(n_reg, 0.0, 1.4, mut rng)?
+    let y_reg: Vec<f64> = Vec.with_capacity(n_reg)
+    let x_mat_data: Vec<f64> = Vec.with_capacity(n_reg * 2)
+    for i in 0..n_reg {
+        let xi = x_reg[i]
+        y_reg.push(3.0 + 2.2 * xi + eps_reg[i])
+        x_mat_data.push(xi)
+        x_mat_data.push(xi * 0.5 + 0.1 * eps_reg[i])
+    }
+    let x_mat = bstats.core.Matrix.from_vec(n_reg, 2, move x_mat_data)?
+    let ols_simple_res = bstats.regression.ols_simple(x_reg, y_reg)?
+    let ridge_res = bstats.regression.ridge_fit(x_mat, y_reg, 1.0, bstats.regression.RegularizedOptions { standardize: true, add_intercept: true })?
+    print_line("OLS simple: intercept=${std.text.show(ols_simple_res.coefficients[0])}, slope=${std.text.show(ols_simple_res.coefficients[1])}, R2=${std.text.show(ols_simple_res.r_squared)}")?
+    print_line("Ridge(lambda=1.0): intercept=${std.text.show(ridge_res.intercept)}, b0=${std.text.show(ridge_res.coefficients[0])}, b1=${std.text.show(ridge_res.coefficients[1])}")?
+
+    let cfg_scatter = bstats.viz.PlotConfig {
+        width: 760.0,
+        height: 480.0,
+        title: "OLS Simple Regression",
+        x_label: "X",
+        y_label: "Y",
+        show_grid: true,
+        show_legend: true,
+    }
+    let svg_reg = bstats.viz.svg_scatter_regression(
+        x_reg,
+        y_reg,
+        ols_simple_res.coefficients[1],
+        ols_simple_res.coefficients[0],
+        cfg_scatter,
+    )?
+    bstats.viz.write_svg("examples/output/reg_scatter.svg", svg_reg)?
+
+    let cfg_resid = bstats.viz.PlotConfig {
+        width: 760.0,
+        height: 460.0,
+        title: "OLS Residuals vs Fitted",
+        x_label: "Fitted",
+        y_label: "Residuals",
+        show_grid: true,
+        show_legend: true,
+    }
+    let svg_resid = bstats.viz.svg_residuals_fitted(ols_simple_res.fitted, ols_simple_res.residuals, cfg_resid)?
+    bstats.viz.write_svg("examples/output/reg_residuals.svg", svg_resid)?
+
+    let sw = bstats.tests.shapiro_wilk(ols_simple_res.residuals)?
+    print_line("Shapiro-Wilk(OLS residuals): W=${std.text.show(sw.statistic)}, p=${std.text.show(sw.p_value)}")?
+
+    let svg_qq = bstats.viz.svg_qq_plot(
+        ols_simple_res.residuals,
+        bstats.viz.PlotConfig {
+            width: 720.0,
+            height: 480.0,
+            title: "Normal Q-Q Plot of OLS Residuals",
+            x_label: "Theoretical Quantiles",
+            y_label: "Sample Quantiles",
+            show_grid: true,
+            show_legend: true,
+        },
+    )?
+    bstats.viz.write_svg("examples/output/diag_qq.svg", svg_qq)?
+
+    let svg_hist_kde = bstats.viz.svg_histogram_kde(
+        returns,
+        14,
+        bstats.viz.PlotConfig {
+            width: 760.0,
+            height: 460.0,
+            title: "Returns Distribution & Gaussian KDE",
+            x_label: "Return",
+            y_label: "Density",
+            show_grid: true,
+            show_legend: true,
+        },
+    )?
+    bstats.viz.write_svg("examples/output/diag_hist_kde.svg", svg_hist_kde)?
+
+    // 4. Multivariate: PCA + K-Means
+    let n_pts: u64 = 45
+    let m_data: Vec<f64> = Vec.with_capacity(n_pts * 4)
+    let jitter = bstats.distributions.rnorm(n_pts * 4, 0.0, 0.45, mut rng)?
+    for i in 0..n_pts {
+        let cluster = i / 15
+        let c0 = if cluster == 0 { -3.0 } else if cluster == 1 { 0.0 } else { 3.0 }
+        let c1 = if cluster == 0 { 2.0 } else if cluster == 1 { -2.5 } else { 2.5 }
+        m_data.push(c0 + jitter[i * 4])
+        m_data.push(c1 + jitter[i * 4 + 1])
+        m_data.push(0.5 * c0 - 0.5 * c1 + jitter[i * 4 + 2])
+        m_data.push(-0.3 * c0 + 0.8 * c1 + jitter[i * 4 + 3])
+    }
+    let multi_x = bstats.core.Matrix.from_vec(n_pts, 4, move m_data)?
+    let pca_res = bstats.multivariate.pca(multi_x, bstats.multivariate.PcaOptions { center: true, scale: true, n_components: .Some(2) })?
+    let km_res = bstats.multivariate.kmeans(pca_res.scores, 3, 100, 5, 1e-6, mut rng)?
+    print_line("PCA explained variance ratio: PC1=${std.text.show(pca_res.explained_variance_ratio[0])}, PC2=${std.text.show(pca_res.explained_variance_ratio[1])}")?
+    print_line("K-Means(k=3) inertia=${std.text.show(km_res.inertia)}, iterations=${std.text.show(km_res.iterations)}")?
+
+    let pc1 = pca_res.scores.col(0)?
+    let pc2 = pca_res.scores.col(1)?
+    let cx = km_res.centroids.col(0)?
+    let cy = km_res.centroids.col(1)?
+    let svg_pca = bstats.viz.svg_cluster_2d(
+        pc1,
+        pc2,
+        km_res.labels,
+        cx,
+        cy,
+        bstats.viz.PlotConfig {
+            width: 780.0,
+            height: 500.0,
+            title: "PCA 2D Projection with K-Means (k=3)",
+            x_label: "PC1",
+            y_label: "PC2",
+            show_grid: true,
+            show_legend: true,
+        },
+    )?
+    bstats.viz.write_svg("examples/output/multi_pca_kmeans.svg", svg_pca)?
+
+    let g0: Vec<f64> = Vec.new()
+    let g1: Vec<f64> = Vec.new()
+    let g2: Vec<f64> = Vec.new()
+    for i in 0..n_pts {
+        let lbl = km_res.labels[i]
+        if lbl == 0 {
+            g0.push(pc1[i])
+        } else if lbl == 1 {
+            g1.push(pc1[i])
+        } else {
+            g2.push(pc1[i])
+        }
+    }
+    let svg_box = bstats.viz.svg_boxplot(
+        [g0, g1, g2],
+        ["Cluster 0", "Cluster 1", "Cluster 2"],
+        bstats.viz.PlotConfig {
+            width: 740.0,
+            height: 460.0,
+            title: "PC1 Distribution by Cluster",
+            x_label: "Cluster",
+            y_label: "PC1 Score",
+            show_grid: true,
+            show_legend: false,
+        },
+    )?
+    bstats.viz.write_svg("examples/output/diag_boxplot.svg", svg_box)?
+
+    print_line("Generated 10 SVG charts under examples/output/")?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        run_examples()
+    }
+}

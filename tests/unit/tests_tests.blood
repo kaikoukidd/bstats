@@ -1,0 +1,342 @@
+namespace bstats.tests_tests
+
+// Tolerance policy for hypothesis & diagnostic tests (validated against R 4.4.1 stats, tseries, lmtest, car & scipy.stats):
+// - Shapiro-Wilk (AS R94): abs_tol = 1e-6, rel_tol = 1e-5
+// - Parametric / Contingency / JB / KS / MW-U / Wilcoxon / KW / Levene / Bartlett / BP: statistic abs_tol = 1e-7, p_value abs_tol = 1e-6
+// - Durbin-Watson exact Imhof/Pan p-value: statistic abs_tol = 1e-9, p_value abs_tol = 1e-5
+
+priv fn make_mat(rows: u64, cols: u64, data: [f64]) -> bstats.core.Matrix {
+    let v: Vec<f64> = data.to_vec()
+    let res = try { bstats.core.Matrix.from_vec(rows, cols, move v)? }
+    match move res {
+        .Ok(m) => m
+        .Err(_) => {
+            assert false
+            bstats.core.Matrix.zeros(0, 0)
+        }
+    }
+}
+
+priv fn assert_close(actual: f64, expected: f64, abs_tol: f64, rel_tol: f64) {
+    assert bstats.core.approx_eq(actual, expected, abs_tol, rel_tol)
+}
+
+priv fn unwrap_opt(opt: Option<f64>) -> f64 {
+    match opt {
+        .Some(v) => v
+        .None => {
+            assert false
+            0.0
+        }
+    }
+}
+
+priv fn unwrap_test(move res: Result<bstats.tests.TestResult, bstats.core.StatsError>) -> bstats.tests.TestResult {
+    match move res {
+        .Ok(r) => r
+        .Err(_) => {
+            assert false
+            bstats.tests.TestResult {
+                statistic: 0.0,
+                p_value: 0.0,
+                df1: Option.None,
+                df2: Option.None,
+                estimate: Option.None,
+                ci_lower: Option.None,
+                ci_upper: Option.None,
+                method: "",
+            }
+        }
+    }
+}
+
+test "normality: shapiro_wilk vs R shapiro.test" {
+    let x_norm: [f64; 12] = [2.1, 2.5, 1.9, 2.8, 2.3, 2.0, 2.6, 2.4, 2.2, 2.7, 2.35, 2.45]
+    let x_skew: [f64; 10] = [1.0, 1.1, 1.2, 1.3, 1.5, 2.0, 3.5, 7.0, 15.0, 30.0]
+
+    let sw1 = unwrap_test(try { bstats.tests.shapiro_wilk(x_norm)? })
+    assert_close(sw1.statistic, 0.9835930073790926, 1e-6, 1e-6)
+    assert_close(sw1.p_value, 0.9941587493603361, 1e-5, 1e-5)
+
+    let sw2 = unwrap_test(try { bstats.tests.shapiro_wilk(x_skew)? })
+    assert_close(sw2.statistic, 6.5202644146662281e-01, 1e-6, 1e-6)
+    assert_close(sw2.p_value, 2.3213259247820649e-04, 1e-6, 1e-4)
+
+    // Constant vector -> ZeroVariance
+    let flat: [f64; 5] = [4.0, 4.0, 4.0, 4.0, 4.0]
+    let bad_sw = try { bstats.tests.shapiro_wilk(flat)? }
+    match move bad_sw {
+        .Ok(_) => assert false
+        .Err(e) => match e { .ZeroVariance { context: _ } => {}, _ => assert false }
+    }
+}
+
+test "normality: jarque_bera vs R tseries" {
+    let x_skew: [f64; 10] = [1.0, 1.1, 1.2, 1.3, 1.5, 2.0, 3.5, 7.0, 15.0, 30.0]
+    let jb = unwrap_test(try { bstats.tests.jarque_bera(x_skew)? })
+    assert_close(jb.statistic, 7.5617037298995857, 1e-8, 1e-8)
+    assert_close(jb.p_value, 2.2803257852772707e-02, 1e-7, 1e-6)
+    assert_close(unwrap_opt(jb.df1), 2.0, 1e-12, 1e-12)
+}
+
+test "normality: ks_test_normal and ks_test_two_sample vs R ks.test" {
+    let x_norm: [f64; 12] = [2.1, 2.5, 1.9, 2.8, 2.3, 2.0, 2.6, 2.4, 2.2, 2.7, 2.35, 2.45]
+    let ks1 = unwrap_test(try { bstats.tests.ks_test_normal(x_norm, 2.3, 0.3)? })
+    assert_close(ks1.statistic, 0.1666666666666667, 1e-8, 1e-8)
+    assert_close(ks1.p_value, 0.8398634843241052, 1e-5, 1e-5)
+
+    // Tied sample -> asymptotic Kolmogorov p-value matching stats::ks.test(..., exact=FALSE)
+    let y_ks: [f64; 10] = [1.2, 1.5, 1.7, 1.8, 2.0, 2.1, 2.4, 2.5, 2.9, 3.1]
+    let ks2 = unwrap_test(try { bstats.tests.ks_test_two_sample(x_norm, y_ks)? })
+    assert_close(ks2.statistic, 0.4, 1e-8, 1e-8)
+    assert_close(ks2.p_value, 0.34727432034313654, 1e-8, 1e-8)
+
+    // Untied small sample -> exact Kim-Jennrich DP matching stats::ks.test(..., exact=TRUE)
+    let x_u: [f64; 6] = [2.1, 2.5, 1.9, 2.8, 2.3, 2.6]
+    let y_u: [f64; 6] = [1.2, 1.5, 1.7, 1.8, 2.0, 2.4]
+    let ks2_ex = unwrap_test(try { bstats.tests.ks_test_two_sample(x_u, y_u)? })
+    assert_close(ks2_ex.statistic, 2.0 / 3.0, 1e-8, 1e-8)
+    assert_close(ks2_ex.p_value, 0.1428571428571428, 1e-8, 1e-8)
+}
+
+test "normality: anderson_darling vs SciPy and Stephens" {
+    let x_norm: [f64; 12] = [2.1, 2.5, 1.9, 2.8, 2.3, 2.0, 2.6, 2.4, 2.2, 2.7, 2.35, 2.45]
+    let x_skew: [f64; 10] = [1.0, 1.1, 1.2, 1.3, 1.5, 2.0, 3.5, 7.0, 15.0, 30.0]
+
+    let ad1 = unwrap_test(try { bstats.tests.anderson_darling(x_norm)? })
+    assert_close(ad1.statistic, 0.10531419702109446, 1e-8, 1e-8)
+    assert ad1.p_value > 0.90 && ad1.p_value <= 1.0
+
+    let ad2 = unwrap_test(try { bstats.tests.anderson_darling(x_skew)? })
+    assert_close(ad2.statistic, 1.5262294355129455, 1e-8, 1e-8)
+    assert ad2.p_value < 0.005
+}
+
+test "parametric and non-parametric comparison tests vs R stats" {
+    let g1: [f64; 8] = [5.1, 5.5, 4.9, 5.8, 5.3, 5.0, 5.6, 5.4]
+    let g2: [f64; 7] = [6.2, 6.5, 5.9, 6.8, 6.1, 6.4, 6.7]
+    let g3: [f64; 6] = [7.0, 7.2, 6.8, 7.5, 7.1, 7.3]
+
+    // One-sample t-test
+    let t1 = unwrap_test(try { bstats.tests.t_test_one_sample(g1, 5.0, bstats.tests.Alternative.TwoSided, 0.95)? })
+    assert_close(t1.statistic, 2.9602302212772202, 1e-9, 1e-9)
+    assert_close(unwrap_opt(t1.df1), 7.0, 1e-12, 1e-12)
+    assert_close(t1.p_value, 0.0210981633706164, 1e-8, 1e-8)
+    assert_close(unwrap_opt(t1.ci_lower), 5.0653908397921574, 1e-8, 1e-8)
+    assert_close(unwrap_opt(t1.ci_upper), 5.5846091602078429, 1e-8, 1e-8)
+
+    // Two-sample Welch t-test (Less)
+    let tw = unwrap_test(try { bstats.tests.t_test_two_sample(g1, g2, false, bstats.tests.Alternative.Less, 0.95)? })
+    assert_close(tw.statistic, -6.3500886698964489, 1e-9, 1e-9)
+    assert_close(unwrap_opt(tw.df1), 12.5482262310905721, 1e-8, 1e-8)
+    assert_close(tw.p_value, 0.0000149223214018, 1e-8, 1e-6)
+
+    // Two-sample Student pooled t-test (TwoSided)
+    let tp = unwrap_test(try { bstats.tests.t_test_two_sample(g1, g2, true, bstats.tests.Alternative.TwoSided, 0.95)? })
+    assert_close(tp.statistic, -6.3710708468219561, 1e-9, 1e-9)
+    assert_close(unwrap_opt(tp.df1), 13.0, 1e-12, 1e-12)
+    assert_close(tp.p_value, 0.0000245265393545, 1e-8, 1e-6)
+    assert_close(unwrap_opt(tp.ci_lower), -1.4012624041223487, 1e-8, 1e-8)
+    assert_close(unwrap_opt(tp.ci_upper), -0.6915947387347947, 1e-8, 1e-8)
+
+    // Paired t-test (Greater)
+    let px: [f64; 8] = [12.0, 14.5, 13.2, 15.8, 11.9, 14.0, 13.5, 16.1]
+    let py: [f64; 8] = [10.8, 13.1, 12.9, 14.2, 11.5, 12.8, 13.0, 14.5]
+    let tpair = unwrap_test(try { bstats.tests.t_test_paired(px, py, bstats.tests.Alternative.Greater, 0.95)? })
+    assert_close(tpair.statistic, 5.3507168039713759, 1e-9, 1e-9)
+    assert_close(unwrap_opt(tpair.df1), 7.0, 1e-12, 1e-12)
+    assert_close(tpair.p_value, 0.0005316891790142, 1e-8, 1e-6)
+
+    // One-way ANOVA
+    let groups: [Vec<f64>; 3] = [g1.to_vec(), g2.to_vec(), g3.to_vec()]
+    let av = unwrap_test(try { bstats.tests.anova_one_way(groups)? })
+    assert_close(av.statistic, 65.8904719501335876, 1e-8, 1e-8)
+    assert_close(unwrap_opt(av.df1), 2.0, 1e-12, 1e-12)
+    assert_close(unwrap_opt(av.df2), 18.0, 1e-12, 1e-12)
+    assert_close(av.p_value, 0.0000000052280951, 1e-11, 1e-6)
+
+    // Mann-Whitney U (exact no-ties and tie-corrected asymptotic)
+    let mx_ex: [f64; 5] = [1.1, 2.3, 3.5, 4.7, 5.9]
+    let my_ex: [f64; 6] = [2.8, 4.1, 5.2, 6.4, 7.6, 8.8]
+    let mw_ex = unwrap_test(try { bstats.tests.mann_whitney_u(mx_ex, my_ex, bstats.tests.Alternative.TwoSided, true)? })
+    assert_close(mw_ex.statistic, 6.0, 1e-12, 1e-12)
+    assert_close(mw_ex.p_value, 0.1255411255411255, 1e-8, 1e-8)
+
+    let mx_tie: [f64; 8] = [1.0, 2.0, 2.0, 3.0, 5.0, 5.0, 7.0, 8.0]
+    let my_tie: [f64; 8] = [2.0, 4.0, 4.0, 5.0, 6.0, 8.0, 9.0, 10.0]
+    let mw_tie = unwrap_test(try { bstats.tests.mann_whitney_u(mx_tie, my_tie, bstats.tests.Alternative.TwoSided, false)? })
+    assert_close(mw_tie.statistic, 19.5, 1e-12, 1e-12)
+    assert_close(mw_tie.p_value, 0.2042192702898492, 1e-7, 1e-6)
+
+    // Wilcoxon signed-rank (exact no-ties and tie-corrected asymptotic)
+    let wx_ex: [f64; 7] = [10.0, 12.5, 14.0, 11.2, 16.5, 13.8, 15.1]
+    let wy_ex: [f64; 7] = [9.1, 11.0, 14.6, 10.1, 14.2, 12.0, 13.9]
+    let wsr_ex = unwrap_test(try { bstats.tests.wilcoxon_signed_rank(wx_ex, wy_ex, bstats.tests.Alternative.TwoSided, true)? })
+    assert_close(wsr_ex.statistic, 27.0, 1e-12, 1e-12)
+    assert_close(wsr_ex.p_value, 0.03125, 1e-8, 1e-8)
+
+    let wx_tie: [f64; 10] = [10.0, 12.0, 12.0, 14.0, 15.0, 15.0, 16.0, 18.0, 20.0, 22.0]
+    let wy_tie: [f64; 10] = [9.0, 10.0, 12.0, 11.0, 13.0, 13.0, 12.0, 14.0, 15.0, 16.0]
+    let wsr_tie = unwrap_test(try { bstats.tests.wilcoxon_signed_rank(wx_tie, wy_tie, bstats.tests.Alternative.TwoSided, false)? })
+    assert_close(wsr_tie.statistic, 45.0, 1e-12, 1e-12)
+    assert_close(wsr_tie.p_value, 0.0088487736539946, 1e-7, 1e-6)
+
+    // Kruskal-Wallis
+    let kw = unwrap_test(try { bstats.tests.kruskal_wallis(groups)? })
+    assert_close(kw.statistic, 1.7571861753148308e+01, 1e-8, 1e-8)
+    assert_close(unwrap_opt(kw.df1), 2.0, 1e-12, 1e-12)
+    assert_close(kw.p_value, 1.5286874561158559e-04, 1e-8, 1e-6)
+}
+
+test "contingency tests: chisq_gof, chisq_independence, and fisher_exact (including n > 170)" {
+    let obs: [f64; 4] = [25.0, 32.0, 18.0, 25.0]
+    let probs: [f64; 4] = [0.25, 0.25, 0.25, 0.25]
+    let cg = unwrap_test(try { bstats.tests.chisq_gof(obs, probs)? })
+    assert_close(cg.statistic, 3.92, 1e-9, 1e-9)
+    assert_close(unwrap_opt(cg.df1), 3.0, 1e-12, 1e-12)
+    assert_close(cg.p_value, 0.2702332709855403, 1e-8, 1e-8)
+
+    let tab2 = make_mat(2, 2, [12.0, 5.0, 4.0, 15.0])
+    let ciy = unwrap_test(try { bstats.tests.chisq_independence(tab2, true)? })
+    assert_close(ciy.statistic, 7.0230650154798777, 1e-8, 1e-8)
+    assert_close(ciy.p_value, 0.0080466376454967, 1e-8, 1e-7)
+
+    let cin = unwrap_test(try { bstats.tests.chisq_independence(tab2, false)? })
+    assert_close(cin.statistic, 8.9164086687306519, 1e-8, 1e-8)
+    assert_close(cin.p_value, 0.0028261972989773, 1e-8, 1e-7)
+
+    let fe2s = unwrap_test(try { bstats.tests.fisher_exact(12, 5, 4, 15, bstats.tests.Alternative.TwoSided)? })
+    assert_close(fe2s.p_value, 0.0063640711413599, 1e-8, 1e-7)
+    let fegr = unwrap_test(try { bstats.tests.fisher_exact(12, 5, 4, 15, bstats.tests.Alternative.Greater)? })
+    assert_close(fegr.p_value, 0.0036138822084559, 1e-8, 1e-7)
+    let fels = unwrap_test(try { bstats.tests.fisher_exact(12, 5, 4, 15, bstats.tests.Alternative.Less)? })
+    assert_close(fels.p_value, 0.9996681522386412, 1e-8, 1e-7)
+
+    // Large table (n = 300 > 170) proves log-space lgamma avoids f64 factorial overflow
+    let fe_big = unwrap_test(try { bstats.tests.fisher_exact(80, 40, 60, 120, bstats.tests.Alternative.TwoSided)? })
+    assert_close(fe_big.p_value, 2.0465764222741035e-08, 1e-12, 1e-6)
+}
+
+test "diagnostic tests: levene, bartlett, breusch_pagan, and durbin_watson (Imhof/Pan) vs R" {
+    let g1: [f64; 8] = [5.1, 5.5, 4.9, 5.8, 5.3, 5.0, 5.6, 5.4]
+    let g2: [f64; 7] = [6.2, 6.5, 5.9, 6.8, 6.1, 6.4, 6.7]
+    let g3: [f64; 6] = [7.0, 7.2, 6.8, 7.5, 7.1, 7.3]
+    let groups: [Vec<f64>; 3] = [g1.to_vec(), g2.to_vec(), g3.to_vec()]
+
+    // Brown-Forsythe Levene (use_median=true) and mean Levene
+    let lm = unwrap_test(try { bstats.tests.levene_test(groups, true)? })
+    assert_close(lm.statistic, 0.4233615221987310, 1e-8, 1e-8)
+    assert_close(unwrap_opt(lm.df1), 2.0, 1e-12, 1e-12)
+    assert_close(unwrap_opt(lm.df2), 18.0, 1e-12, 1e-12)
+    assert_close(lm.p_value, 0.6611955298103330, 1e-7, 1e-7)
+
+    let lmean = unwrap_test(try { bstats.tests.levene_test(groups, false)? })
+    assert_close(lmean.statistic, 0.4792521868389449, 1e-8, 1e-8)
+    assert_close(lmean.p_value, 0.6269254323019013, 1e-7, 1e-7)
+
+    let bt = unwrap_test(try { bstats.tests.bartlett_test(groups)? })
+    assert_close(bt.statistic, 0.4530917535753322, 1e-8, 1e-8)
+    assert_close(unwrap_opt(bt.df1), 2.0, 1e-12, 1e-12)
+    assert_close(bt.p_value, 0.7972827647018558, 1e-7, 1e-7)
+
+    // Breusch-Pagan & Durbin-Watson on X = [1, rx1, rx2] and residuals from R lm(ry ~ rx1 + rx2)
+    let x_mat = make_mat(12, 3, [
+        1.0,  1.0,  2.0,
+        1.0,  2.0,  1.0,
+        1.0,  3.0,  4.0,
+        1.0,  4.0,  3.0,
+        1.0,  5.0,  6.0,
+        1.0,  6.0,  5.0,
+        1.0,  7.0,  8.0,
+        1.0,  8.0,  7.0,
+        1.0,  9.0, 10.0,
+        1.0, 10.0,  9.0,
+        1.0, 11.0, 12.0,
+        1.0, 12.0, 11.0
+    ])
+    let resid: [f64; 12] = [
+        -0.9619047619047582, 1.6047619047619037, -0.9904761904761912, 0.7761904761904751,
+        -0.8190476190476198, 0.4476190476190473, -0.2476190476190488, -0.5809523809523812,
+         0.9238095238095242, -0.5095238095238109, 2.0952380952380958, -1.7380952380952359
+    ]
+
+    let bps = unwrap_test(try { bstats.tests.breusch_pagan(x_mat, resid, true)? })
+    assert_close(bps.statistic, 1.3655806652059588, 1e-7, 1e-7)
+    assert_close(unwrap_opt(bps.df1), 2.0, 1e-12, 1e-12)
+    assert_close(bps.p_value, 0.5052053328702522, 1e-6, 1e-6)
+
+    let bpu = unwrap_test(try { bstats.tests.breusch_pagan(x_mat, resid, false)? })
+    assert_close(bpu.statistic, 0.7465555760062232, 1e-7, 1e-7)
+    assert_close(bpu.p_value, 0.6884739564724823, 1e-6, 1e-6)
+
+    let dwg = unwrap_test(try { bstats.tests.durbin_watson(x_mat, resid, bstats.tests.Alternative.Greater)? })
+    assert_close(dwg.statistic, 3.1580539654089788, 1e-9, 1e-9)
+    assert_close(dwg.p_value, 0.9915641359415492, 1e-5, 1e-5)
+
+    let dwl = unwrap_test(try { bstats.tests.durbin_watson(x_mat, resid, bstats.tests.Alternative.Less)? })
+    assert_close(dwl.p_value, 0.0084358640584508, 1e-5, 1e-5)
+
+    let dw2 = unwrap_test(try { bstats.tests.durbin_watson(x_mat, resid, bstats.tests.Alternative.TwoSided)? })
+    assert_close(dw2.p_value, 0.0168717281169015, 1e-5, 1e-5)
+}
+
+
+test "white_test vs R lmtest::bptest and durbin_watson_bounds Savin-White" {
+    let x3 = make_mat(12, 3, [
+         1.0,  2.0,  1.5,
+         2.0,  1.0,  4.2,
+         3.0,  4.0,  2.1,
+         4.0,  3.0,  6.3,
+         5.0,  6.0,  3.8,
+         6.0,  5.0,  8.0,
+         7.0,  8.0,  5.2,
+         8.0,  7.0,  9.1,
+         9.0, 10.0,  7.4,
+        10.0,  9.0,  6.0,
+        11.0, 12.0, 10.2,
+        12.0, 11.0,  8.8
+    ])
+    let y: [f64; 12] = [3.1, 4.8, 7.2, 8.1, 11.5, 11.9, 16.2, 15.0, 21.5, 19.2, 26.8, 22.1]
+    let m3 = bstats.regression.ols(x3, y, true)?
+
+    let wf = bstats.tests.white_test(x3, m3.residuals, true)?
+    assert_close(wf.statistic, 11.32923035400283, 1e-7, 1e-7)
+    assert_close(unwrap_opt(wf.df1), 8.0, 1e-12, 1e-12)
+    assert_close(wf.p_value, 0.1837331643153827, 1e-6, 1e-6)
+
+    let wn = bstats.tests.white_test(x3, m3.residuals, false)?
+    assert_close(wn.statistic, 6.744466573054267, 1e-7, 1e-7)
+    assert_close(unwrap_opt(wn.df1), 6.0, 1e-12, 1e-12)
+    assert_close(wn.p_value, 0.3451266335142068, 1e-6, 1e-6)
+
+    // Constant column inside x must be ignored cleanly (same statistic/df as x3)
+    let x3_c = make_mat(12, 4, [
+        1.0,  1.0,  2.0,  1.5,
+        1.0,  2.0,  1.0,  4.2,
+        1.0,  3.0,  4.0,  2.1,
+        1.0,  4.0,  3.0,  6.3,
+        1.0,  5.0,  6.0,  3.8,
+        1.0,  6.0,  5.0,  8.0,
+        1.0,  7.0,  8.0,  5.2,
+        1.0,  8.0,  7.0,  9.1,
+        1.0,  9.0, 10.0,  7.4,
+        1.0, 10.0,  9.0,  6.0,
+        1.0, 11.0, 12.0, 10.2,
+        1.0, 12.0, 11.0,  8.8
+    ])
+    let wfc = bstats.tests.white_test(x3_c, m3.residuals, true)?
+    assert_close(wfc.statistic, wf.statistic, 1e-10, 1e-10)
+    assert_close(unwrap_opt(wfc.df1), 8.0, 1e-12, 1e-12)
+
+    // Savin-White bounds for n = 49, k' = 3, alpha = 0.05 (matches Lab 2 & Savin-White tables)
+    let b49 = bstats.tests.durbin_watson_bounds(49, 3, 0.05)?
+    assert_close(b49.dl, 1.413612, 1e-4, 1e-4)
+    assert_close(b49.du, 1.672305, 1e-4, 1e-4)
+    assert b49.dl > 0.0 && b49.dl < b49.du && b49.du < 2.0
+
+    // Error cases
+    let bad_dw = try { bstats.tests.durbin_watson_bounds(10, 0, 0.05)? }
+    match move bad_dw { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
+    let bad_a = try { bstats.tests.durbin_watson_bounds(20, 2, 1.0)? }
+    match move bad_a { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
+}

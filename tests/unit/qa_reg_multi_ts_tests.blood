@@ -1,0 +1,178 @@
+namespace bstats.qa_reg_multi_ts_tests
+
+priv fn close(a: f64, b: f64, tol: f64) -> bool {
+    bstats.core.approx_eq(a, b, tol, tol)
+}
+
+test "QA regression: all 10 functions, normal, edge, and error cases" {
+    let x = bstats.core.Matrix.from_vec(5, 1, [1.0, 2.0, 3.0, 4.0, 5.0])?
+    let y: [f64; 5] = [3.0, 5.0, 7.0, 9.0, 11.0]
+
+    let mod_no_int = bstats.regression.ols(x, [2.0, 4.0, 6.0, 8.0, 10.0], false)?
+    assert close(mod_no_int.coefficients[0], 2.0, 1e-10)
+    assert close(mod_no_int.r_squared, 1.0, 1e-10)
+
+    let mod_s = bstats.regression.ols_simple([1.0, 2.0, 3.0, 4.0], [3.0, 5.0, 7.0, 9.0])?
+    assert close(mod_s.coefficients[0], 1.0, 1e-10) && close(mod_s.coefficients[1], 2.0, 1e-10)
+    let p_ols = bstats.regression.ols_predict(mod_s, bstats.core.Matrix.from_vec(2, 1, [5.0, 6.0])?)?
+    assert close(p_ols[0], 11.0, 1e-10) && close(p_ols[1], 13.0, 1e-10)
+
+    let p_fit = bstats.regression.poly_fit([0.0, 1.0, 2.0, 3.0, 4.0], [1.0, 2.0, 5.0, 10.0, 17.0], 2)?
+    let p_pred = bstats.regression.poly_predict(p_fit, [5.0], 2)?
+    assert close(p_pred[0], 26.0, 1e-8)
+
+    let xl = bstats.core.Matrix.from_vec(6, 1, [-3.0, -2.0, -1.0, 1.0, 2.0, 3.0])?
+    let yl: [f64; 6] = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
+    let log_m = bstats.regression.logistic_fit(xl, yl, true, 100, 1e-8)?
+    let probs = bstats.regression.logistic_predict_prob(log_m, xl)?
+    let cls = bstats.regression.logistic_predict_class(log_m, xl, 0.5)?
+    assert probs.len() == 6 && cls[0] == 0 && cls[5] == 1
+
+    let xr = bstats.core.Matrix.from_vec(5, 2, [1.0, 2.0, 2.0, 1.0, 3.0, 4.0, 4.0, 3.0, 5.0, 6.0])?
+    let rf = bstats.regression.ridge_fit(xr, y, 0.0, bstats.regression.RegularizedOptions { standardize: false, add_intercept: true })?
+    assert rf.coefficients.len() == 2
+    let lf = bstats.regression.lasso_fit(xr, y, 0.1, bstats.regression.RegularizedOptions { standardize: true, add_intercept: true }, 500, 1e-7)?
+    assert lf.coefficients.len() == 2
+
+    // Errors across regression
+    let empty_m = bstats.core.Matrix.zeros(0, 0)
+    match try { bstats.regression.ols(empty_m, [], true)? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.regression.ols(x, [1.0], true)? } { .Err(.DimensionMismatch { .. }) => {}, _ => assert false }
+    match try { bstats.regression.ols(bstats.core.Matrix.from_vec(2, 1, [1.0, 2.0])?, [1.0, 2.0], true)? } { .Err(.InsufficientData { .. }) => {}, _ => assert false }
+    match try { bstats.regression.ols(bstats.core.Matrix.filled(4, 1, 1.0), [1.0, 2.0, 3.0, 4.0], true)? } { .Err(.SingularMatrix { .. }) => {}, _ => assert false }
+    match try { bstats.regression.ols_simple([1.0], [1.0, 2.0])? } { .Err(.InvalidLength { .. }) => {}, _ => assert false }
+    match try { bstats.regression.ols_predict(mod_s, xr)? } { .Err(.DimensionMismatch { .. }) => {}, _ => assert false }
+    match try { bstats.regression.poly_fit([1.0, 2.0], [1.0, 2.0], 0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.regression.poly_predict(p_fit, [], 2)? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.regression.logistic_fit(xl, [0.0, 0.5, 0.0, 1.0, 1.0, 1.0], true, 50, 1e-6)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.regression.logistic_fit(xl, yl, true, 0, 1e-6)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.regression.logistic_predict_class(log_m, xl, 1.5)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.regression.ridge_fit(xr, y, -1.0, bstats.regression.RegularizedOptions { standardize: true, add_intercept: true })? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.regression.lasso_fit(xr, y, -0.1, bstats.regression.RegularizedOptions { standardize: true, add_intercept: true }, 100, 1e-6)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.regression.lasso_fit(xr, y, 0.1, bstats.regression.RegularizedOptions { standardize: true, add_intercept: true }, 0, 1e-6)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+}
+
+test "QA multivariate: all 3 functions (pca, pca_transform, kmeans) + errors" {
+    let x = bstats.core.Matrix.from_vec(6, 2, [
+        1.0, 2.0,
+        2.0, 4.0,
+        3.0, 6.0,
+        10.0, 20.0,
+        11.0, 22.0,
+        12.0, 24.0
+    ])?
+    let p_res = bstats.multivariate.pca(x, bstats.multivariate.PcaOptions { center: true, scale: true, n_components: .Some(1) })?
+    assert p_res.components.rows == 1 && p_res.sdev.len() == 1
+    let tr = bstats.multivariate.pca_transform(p_res, x)?
+    assert tr.rows == 6 && tr.cols == 1
+
+    let rng = bstats.core.Rng.from_seed(42)
+    let km = bstats.multivariate.kmeans(x, 2, 50, 3, 1e-6, mut rng)?
+    assert km.centroids.rows == 2 && km.labels.len() == 6 && km.inertia >= 0.0
+    // k = 1 edge case
+    let km1 = bstats.multivariate.kmeans(x, 1, 10, 1, 0.0, mut rng)?
+    assert km1.centroids.rows == 1
+
+    // Errors
+    match try { bstats.multivariate.pca(bstats.core.Matrix.zeros(0, 0), bstats.multivariate.PcaOptions { center: true, scale: true, n_components: .None })? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.multivariate.pca(bstats.core.Matrix.zeros(1, 2), bstats.multivariate.PcaOptions { center: true, scale: true, n_components: .None })? } { .Err(.InsufficientData { .. }) => {}, _ => assert false }
+    match try { bstats.multivariate.pca(x, bstats.multivariate.PcaOptions { center: true, scale: true, n_components: .Some(0) })? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.multivariate.pca(bstats.core.Matrix.filled(3, 2, 5.0), bstats.multivariate.PcaOptions { center: true, scale: true, n_components: .None })? } { .Err(.ZeroVariance { .. }) => {}, _ => assert false }
+    match try { bstats.multivariate.pca_transform(p_res, bstats.core.Matrix.zeros(2, 3))? } { .Err(.DimensionMismatch { .. }) => {}, _ => assert false }
+    match try { bstats.multivariate.kmeans(x, 0, 10, 1, 1e-6, mut rng)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.multivariate.kmeans(x, 7, 10, 1, 1e-6, mut rng)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.multivariate.kmeans(x, 2, 0, 1, 1e-6, mut rng)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.multivariate.kmeans(x, 2, 10, 0, 1e-6, mut rng)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.multivariate.kmeans(x, 2, 10, 1, -1.0, mut rng)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+}
+
+test "QA timeseries: ops (8), decompose (2), stationarity (3), smoothing (3), arima (3), garch (2)" {
+    let s: Vec<f64> = Vec.with_capacity(30)
+    for t in 0..30 {
+        let tf = t.to_f64()
+        s.push(20.0 + 0.4 * tf + 3.0 * std.f64.sin(2.0 * std.f64.PI * tf / 6.0))
+    }
+
+    // ops (8)
+    assert bstats.timeseries.diff(s, 1, 0)?.len() == 30
+    assert bstats.timeseries.diff([1.0, 2.0], 2, 1)?.len() == 0
+    assert bstats.timeseries.diff([1.0, 3.0, 6.0], 1, 2)?[0] == 1.0
+    assert std.f64.is_nan(bstats.timeseries.sma(s, 3)?[0])
+    assert bstats.timeseries.sma_valid(s, 3)?.len() == 28
+    assert bstats.timeseries.ema(s, 3)?.len() == 30
+    assert bstats.timeseries.ema_alpha(s, 0.5)?.len() == 30
+    assert bstats.timeseries.wma(s, [1.0, 2.0])?.len() == 30
+    let ac = bstats.timeseries.acf(s, 6)?
+    assert close(ac[0], 1.0, 1e-12) && ac.len() == 7
+    let pc = bstats.timeseries.pacf(s, 4)?
+    assert pc.len() == 4
+
+    // decompose (2)
+    let dc = bstats.timeseries.decompose_classical(s, 6, .Multiplicative)?
+    assert dc.seasonal.len() == 30
+    let st = bstats.timeseries.stl(s, 6, 7, .Some(9), true)?
+    assert st.trend.len() == 30
+
+    // stationarity (3)
+    let adf = bstats.timeseries.adf_test(s, .Some(1))?
+    let kpss_l = bstats.timeseries.kpss_test(s, .Level, true)?
+    let kpss_t = bstats.timeseries.kpss_test(s, .Trend, false)?
+    let lb = bstats.timeseries.ljung_box(s, 4, 1)?
+    assert bstats.core.is_finite(adf.statistic) && bstats.core.is_finite(kpss_l.statistic)
+    assert bstats.core.is_finite(kpss_t.statistic) && lb.statistic >= 0.0
+
+    // smoothing (3)
+    let sf_ses = bstats.timeseries.ses(s, 4, .Some(0.3))?
+    let sf_holt = bstats.timeseries.holt(s, 4, true, .None, .Some(0.1))?
+    let sf_hw = bstats.timeseries.holt_winters(s, 6, 4, .Additive)?
+    assert sf_ses.mean.len() == 4 && sf_holt.mean.len() == 4 && sf_hw.mean.len() == 4
+
+    // arima (3)
+    let am = bstats.timeseries.arima_fit(s, bstats.timeseries.ArimaOrder { p: 1, d: 1, q: 0 }, false)?
+    let sam = bstats.timeseries.sarima_fit(
+        s,
+        bstats.timeseries.ArimaOrder { p: 1, d: 0, q: 0 },
+        bstats.timeseries.SeasonalOrder { p: 1, d: 1, q: 0, period: 6 },
+        false,
+    )?
+    let afc = bstats.timeseries.arima_forecast(am, 4, [80.0, 95.0])?
+    let safc = bstats.timeseries.arima_forecast(sam, 3, [90.0])?
+    assert afc.mean.len() == 4 && safc.mean.len() == 3
+
+    // garch (2)
+    let rng = bstats.core.Rng.from_seed(99)
+    let rets = bstats.distributions.rnorm(40, 0.0, 1.0, mut rng)?
+    let gm = bstats.timeseries.garch_fit(rets, 1, 1, true)?
+    let gfc = bstats.timeseries.garch_forecast(gm, 5)?
+    assert gfc.volatility.len() == 5 && gfc.lower_95[0] < gfc.upper_95[0]
+
+    // Errors across timeseries
+    let c5: [f64; 5] = [2.0, 2.0, 2.0, 2.0, 2.0]
+    match try { bstats.timeseries.diff(s, 0, 1)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.timeseries.sma(s, 0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.timeseries.sma([1.0], 2)? } { .Err(.InsufficientData { .. }) => {}, _ => assert false }
+    match try { bstats.timeseries.sma_valid([1.0], 2)? } { .Err(.InsufficientData { .. }) => {}, _ => assert false }
+    match try { bstats.timeseries.ema([1.0], 2)? } { .Err(.InsufficientData { .. }) => {}, _ => assert false }
+    match try { bstats.timeseries.ema_alpha(s, 0.0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.timeseries.wma(s, [-1.0, 1.0])? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.timeseries.acf(c5, 2)? } { .Err(.ZeroVariance { .. }) => {}, _ => assert false }
+    match try { bstats.timeseries.pacf(s, 0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.timeseries.decompose_classical(s, 1, .Additive)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.timeseries.decompose_classical([-1.0, 2.0, 3.0, 4.0], 2, .Multiplicative)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.timeseries.stl(s, 6, 2, .None, false)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.timeseries.adf_test([1.0, 2.0, 3.0], .None)? } { .Err(.InsufficientData { .. }) => {}, _ => assert false }
+    match try { bstats.timeseries.kpss_test(c5, .Level, true)? } { .Err(.ZeroVariance { .. }) => {}, _ => assert false }
+    match try { bstats.timeseries.ljung_box(s, 3, 3)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.timeseries.ses(s, 0, .None)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.timeseries.holt(s, 1, false, .Some(0.0), .None)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.timeseries.holt_winters(s, 6, 0, .Additive)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.timeseries.arima_fit(c5, bstats.timeseries.ArimaOrder { p: 1, d: 0, q: 0 }, true)? } { .Err(.ZeroVariance { .. }) => {}, _ => assert false }
+    match try { bstats.timeseries.sarima_fit(s, bstats.timeseries.ArimaOrder { p: 1, d: 0, q: 0 }, bstats.timeseries.SeasonalOrder { p: 1, d: 0, q: 0, period: 1 }, false)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.timeseries.arima_forecast(am, 0, [95.0])? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.timeseries.arima_forecast(am, 2, [])? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.timeseries.garch_fit(rets, 1, 0, true)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    let c8: Vec<f64> = Vec.filled(8, 2.0)
+    match try { bstats.timeseries.garch_fit(c5, 1, 1, true)? } { .Err(.InsufficientData { .. }) => {}, _ => assert false }
+    match try { bstats.timeseries.garch_fit(c8, 1, 1, true)? } { .Err(.ZeroVariance { .. }) => {}, _ => assert false }
+    match try { bstats.timeseries.garch_forecast(gm, 0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+}

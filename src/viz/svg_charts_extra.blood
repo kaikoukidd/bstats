@@ -1,0 +1,668 @@
+namespace bstats.viz
+
+// ============================================================================
+// Extra SVG Charts (Bar, Multi-Line, Coefficient Forest, Scree)
+// ============================================================================
+
+priv fn push_zero_h_line(mut sb: std.text.Builder, pb: PlotBounds, y_scale: NiceScale) {
+    if y_scale.min <= 0.0 && y_scale.max >= 0.0 {
+        let py0 = fmt_coord(map_y(0.0, y_scale.min, y_scale.max, pb))
+        sb.push_str("<line class=\"zero-line\" x1=\"")
+        sb.push_str(fmt_coord(pb.x))
+        sb.push_str("\" y1=\"")
+        sb.push_str(py0)
+        sb.push_str("\" x2=\"")
+        sb.push_str(fmt_coord(pb.x + pb.w))
+        sb.push_str("\" y2=\"")
+        sb.push_str(py0)
+        sb.push_str("\" stroke=\"#94a3b8\" stroke-width=\"1.2\" stroke-dasharray=\"5,4\"/>\n")
+    }
+}
+
+// ============================================================================
+// 1. Vertical Bar Chart
+// ============================================================================
+
+pub fn svg_bar_chart(
+    labels: [str],
+    values: [f64],
+    ref_line: Option<f64>,
+    cfg: PlotConfig,
+) -> str fails { bstats.core.StatsError } {
+    validate_plot_config(cfg)?
+    bstats.core.check_non_empty(values, "svg_bar_chart")?
+    let n = values.len()
+    if labels.len() != n {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: n,
+            got: labels.len(),
+            context: "svg_bar_chart: labels length must match values",
+        }
+    }
+    bstats.core.check_finite(values, "svg_bar_chart: values")?
+
+    let has_ref = false
+    let ref_val: f64 = 0.0
+    match ref_line {
+        .Some(v) => {
+            if std.f64.is_nan(v) {
+                fail bstats.core.StatsError.ContainsNan { context: "svg_bar_chart: ref_line" }
+            }
+            if !std.f64.is_finite(v) {
+                fail bstats.core.StatsError.NonFinite { context: "svg_bar_chart: ref_line" }
+            }
+            has_ref = true
+            ref_val = v
+        }
+        .None => {}
+    }
+
+    let y_min: f64 = 0.0
+    let y_max: f64 = 0.0
+    for v in values {
+        if v < y_min { y_min = v }
+        if v > y_max { y_max = v }
+    }
+    if has_ref {
+        if ref_val < y_min { y_min = ref_val }
+        if ref_val > y_max { y_max = ref_val }
+    }
+    let span = y_max - y_min
+    if span <= 1e-12 {
+        y_min = if y_min < 0.0 { y_min - 1.0 } else { 0.0 }
+        y_max = if y_max > 0.0 { y_max + 1.0 } else { 1.0 }
+    } else {
+        if y_min < 0.0 { y_min -= 0.08 * span }
+        if y_max > 0.0 { y_max += 0.10 * span }
+    }
+
+    let b = compute_plot_bounds(cfg)
+    let x_dummy = nice_range(0.0, n.to_f64(), 2)
+    let y_scale = build_axis_scale(y_min, y_max, 6, cfg.y_min, cfg.y_max, cfg.y_step)
+
+    let sb = std.text.Builder.new()
+    push_svg_header(mut sb, cfg)
+    push_xy_grid_and_axes(mut sb, b, x_dummy, y_scale, cfg.show_grid, false)
+
+    let baseline_val = std.f64.clamp(0.0, y_scale.min, y_scale.max)
+    let py_zero = map_y(baseline_val, y_scale.min, y_scale.max, b)
+    if y_scale.min <= 0.0 && y_scale.max >= 0.0 {
+        let py_zero_s = fmt_coord(py_zero)
+        sb.push_str("<line class=\"baseline\" x1=\"")
+        sb.push_str(fmt_coord(b.x))
+        sb.push_str("\" y1=\"")
+        sb.push_str(py_zero_s)
+        sb.push_str("\" x2=\"")
+        sb.push_str(fmt_coord(b.x + b.w))
+        sb.push_str("\" y2=\"")
+        sb.push_str(py_zero_s)
+        sb.push_str("\" stroke=\"#334155\" stroke-width=\"1.2\"/>\n")
+    }
+
+    let slot_w = b.w / n.to_f64()
+    let bar_w = std.f64.clamp(slot_w * 0.62, 4.0, 68.0)
+    let label_y = fmt_coord(b.y + b.h + 16.0)
+    let axis_y = fmt_coord(b.y + b.h)
+    let tick_bot = fmt_coord(b.y + b.h + 4.0)
+
+    sb.push_str("<g class=\"bars\">\n")
+    for i in 0..n {
+        let v = values[i]
+        let cx = b.x + (i.to_f64() + 0.5) * slot_w
+        let py_val = map_y(v, y_scale.min, y_scale.max, b)
+        let rect_y = std.f64.min(py_zero, py_val)
+        let rect_h = std.f64.abs(py_val - py_zero)
+        let fill = if v >= 0.0 { "#2563eb" } else { "#dc2626" }
+        let stroke = if v >= 0.0 { "#1d4ed8" } else { "#b91c1c" }
+
+        sb.push_str("<rect x=\"")
+        sb.push_str(fmt_coord(cx - 0.5 * bar_w))
+        sb.push_str("\" y=\"")
+        sb.push_str(fmt_coord(rect_y))
+        sb.push_str("\" width=\"")
+        sb.push_str(fmt_coord(bar_w))
+        sb.push_str("\" height=\"")
+        sb.push_str(fmt_coord(rect_h))
+        sb.push_str("\" fill=\"")
+        sb.push_str(fill)
+        sb.push_str("\" fill-opacity=\"0.82\" stroke=\"")
+        sb.push_str(stroke)
+        sb.push_str("\" stroke-width=\"1\"/>\n")
+
+        let ann_y = if v >= 0.0 { py_val - 4.0 } else { py_val + 11.0 }
+        sb.push_str("<text x=\"")
+        sb.push_str(fmt_coord(cx))
+        sb.push_str("\" y=\"")
+        sb.push_str(fmt_coord(ann_y))
+        sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"9.5\" fill=\"#334155\">")
+        sb.push_str(fmt_tick(v))
+        sb.push_str("</text>\n")
+    }
+    sb.push_str("</g>\n")
+
+    sb.push_str("<g class=\"bar-labels\">\n")
+    for i in 0..n {
+        let cx = b.x + (i.to_f64() + 0.5) * slot_w
+        let cxs = fmt_coord(cx)
+        sb.push_str("<line x1=\"")
+        sb.push_str(cxs)
+        sb.push_str("\" y1=\"")
+        sb.push_str(axis_y)
+        sb.push_str("\" x2=\"")
+        sb.push_str(cxs)
+        sb.push_str("\" y2=\"")
+        sb.push_str(tick_bot)
+        sb.push_str("\" stroke=\"#475569\" stroke-width=\"1\"/>\n")
+        sb.push_str("<text x=\"")
+        sb.push_str(cxs)
+        sb.push_str("\" y=\"")
+        sb.push_str(label_y)
+        sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"10.5\" fill=\"#334155\">")
+        sb.push_str(escape_xml(labels[i]))
+        sb.push_str("</text>\n")
+    }
+    sb.push_str("</g>\n")
+
+    if has_ref {
+        let py_ref = fmt_coord(map_y(ref_val, y_scale.min, y_scale.max, b))
+        sb.push_str("<line class=\"ref-line\" x1=\"")
+        sb.push_str(fmt_coord(b.x))
+        sb.push_str("\" y1=\"")
+        sb.push_str(py_ref)
+        sb.push_str("\" x2=\"")
+        sb.push_str(fmt_coord(b.x + b.w))
+        sb.push_str("\" y2=\"")
+        sb.push_str(py_ref)
+        sb.push_str("\" stroke=\"#ea580c\" stroke-width=\"1.8\" stroke-dasharray=\"6,4\"/>\n")
+    }
+
+    push_svg_title_and_labels(mut sb, cfg, b)
+    if cfg.show_legend && has_ref {
+        let entries: Vec<LegendEntry> = [
+            LegendEntry { label: "Reference", color: "#ea580c", kind: 2 },
+        ]
+        push_legend(mut sb, b, entries)
+    }
+    sb.push_str("</svg>\n")
+    sb.finish()
+}
+
+// ============================================================================
+// 2. Multi-Line Series Plot
+// ============================================================================
+
+pub fn svg_multi_line(
+    x: [f64],
+    series: [Vec<f64>],
+    labels: [str],
+    cfg: PlotConfig,
+) -> str fails { bstats.core.StatsError } {
+    validate_plot_config(cfg)?
+    bstats.core.check_non_empty(x, "svg_multi_line: x")?
+    bstats.core.check_finite(x, "svg_multi_line: x")?
+
+    let k = series.len()
+    if k == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "svg_multi_line: series" }
+    }
+    if labels.len() != k {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: k,
+            got: labels.len(),
+            context: "svg_multi_line: labels length must match series",
+        }
+    }
+
+    let n = x.len()
+    for si in 0..k {
+        if series[si].len() != n {
+            fail bstats.core.StatsError.InvalidLength {
+                expected: n,
+                got: series[si].len(),
+                context: "svg_multi_line: each series must match x length",
+            }
+        }
+        bstats.core.check_finite(series[si], "svg_multi_line: series")?
+    }
+
+    let x_min = x[0]
+    let x_max = x[0]
+    for i in 1..n {
+        if x[i] < x_min { x_min = x[i] }
+        if x[i] > x_max { x_max = x[i] }
+    }
+    let y_min = series[0][0]
+    let y_max = series[0][0]
+    for si in 0..k {
+        for v in series[si] {
+            if v < y_min { y_min = v }
+            if v > y_max { y_max = v }
+        }
+    }
+
+    let b = compute_plot_bounds(cfg)
+    let x_scale = build_axis_scale(x_min, x_max, 7, cfg.x_min, cfg.x_max, cfg.x_step)
+    let y_scale = build_axis_scale(y_min, y_max, 6, cfg.y_min, cfg.y_max, cfg.y_step)
+
+    let sb = std.text.Builder.new()
+    push_svg_header(mut sb, cfg)
+    push_xy_grid_and_axes(mut sb, b, x_scale, y_scale, cfg.show_grid, true)
+
+    let has_zero = y_scale.min < 0.0 && y_scale.max > 0.0
+    if has_zero {
+        push_zero_h_line(mut sb, b, y_scale)
+    }
+
+    sb.push_str("<g class=\"series\">\n")
+    for si in 0..k {
+        let color = palette_color(si)
+        if n >= 2 {
+            sb.push_str("<polyline class=\"series-line\" fill=\"none\" stroke=\"")
+            sb.push_str(color)
+            sb.push_str("\" stroke-width=\"2\" points=\"")
+            for i in 0..n {
+                if i > 0 { sb.push_str(" ") }
+                sb.push_str(fmt_coord(map_x(x[i], x_scale.min, x_scale.max, b)))
+                sb.push_str(",")
+                sb.push_str(fmt_coord(map_y(series[si][i], y_scale.min, y_scale.max, b)))
+            }
+            sb.push_str("\"/>\n")
+        } else {
+            sb.push_str("<circle cx=\"")
+            sb.push_str(fmt_coord(map_x(x[0], x_scale.min, x_scale.max, b)))
+            sb.push_str("\" cy=\"")
+            sb.push_str(fmt_coord(map_y(series[si][0], y_scale.min, y_scale.max, b)))
+            sb.push_str("\" r=\"3.5\" fill=\"")
+            sb.push_str(color)
+            sb.push_str("\"/>\n")
+        }
+    }
+    sb.push_str("</g>\n")
+
+    push_svg_title_and_labels(mut sb, cfg, b)
+    if cfg.show_legend {
+        let entries: Vec<LegendEntry> = Vec.with_capacity(k)
+        for si in 0..k {
+            entries.push(LegendEntry {
+                label: labels[si].clone(),
+                color: palette_color(si),
+                kind: 1,
+            })
+        }
+        push_legend(mut sb, b, entries)
+    }
+    sb.push_str("</svg>\n")
+    sb.finish()
+}
+
+// ============================================================================
+// 3. Coefficient / Forest Plot
+// ============================================================================
+
+pub fn svg_coef_plot(
+    labels: [str],
+    estimates: [f64],
+    ci_lower: [f64],
+    ci_upper: [f64],
+    cfg: PlotConfig,
+) -> str fails { bstats.core.StatsError } {
+    validate_plot_config(cfg)?
+    bstats.core.check_non_empty(estimates, "svg_coef_plot: estimates")?
+    let n = estimates.len()
+    if labels.len() != n {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: n,
+            got: labels.len(),
+            context: "svg_coef_plot: labels length must match estimates",
+        }
+    }
+    if ci_lower.len() != n {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: n,
+            got: ci_lower.len(),
+            context: "svg_coef_plot: ci_lower length must match estimates",
+        }
+    }
+    if ci_upper.len() != n {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: n,
+            got: ci_upper.len(),
+            context: "svg_coef_plot: ci_upper length must match estimates",
+        }
+    }
+    bstats.core.check_finite(estimates, "svg_coef_plot: estimates")?
+    bstats.core.check_finite(ci_lower, "svg_coef_plot: ci_lower")?
+    bstats.core.check_finite(ci_upper, "svg_coef_plot: ci_upper")?
+
+    for i in 0..n {
+        if ci_lower[i] > ci_upper[i] {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "ci_lower/ci_upper",
+                message: "ci_lower[i] must be <= ci_upper[i]",
+            }
+        }
+    }
+
+    let x_min: f64 = 0.0
+    let x_max: f64 = 0.0
+    let max_lbl_chars: u64 = 0
+    for i in 0..n {
+        if ci_lower[i] < x_min { x_min = ci_lower[i] }
+        if ci_upper[i] > x_max { x_max = ci_upper[i] }
+        if estimates[i] < x_min { x_min = estimates[i] }
+        if estimates[i] > x_max { x_max = estimates[i] }
+        if labels[i].len() > max_lbl_chars { max_lbl_chars = labels[i].len() }
+    }
+    let x_scale = nice_range(x_min, x_max, 7)
+
+    let m_left = std.f64.clamp(24.0 + max_lbl_chars.to_f64() * 6.8, 72.0, std.f64.max(72.0, cfg.width * 0.35))
+    let m_right = std.f64.min(28.0, cfg.width * 0.08)
+    let m_top = if cfg.title.is_empty() {
+        std.f64.min(24.0, cfg.height * 0.08)
+    } else {
+        std.f64.min(46.0, cfg.height * 0.14)
+    }
+    let m_bottom = if cfg.x_label.is_empty() {
+        std.f64.min(42.0, cfg.height * 0.14)
+    } else {
+        std.f64.min(58.0, cfg.height * 0.18)
+    }
+    let b = PlotBounds {
+        x: m_left,
+        y: m_top,
+        w: std.f64.max(1.0, cfg.width - m_left - m_right),
+        h: std.f64.max(1.0, cfg.height - m_top - m_bottom),
+    }
+
+    let sb = std.text.Builder.new()
+    push_svg_header(mut sb, cfg)
+
+    let x0_s = fmt_coord(b.x)
+    let x1_s = fmt_coord(b.x + b.w)
+    let y0_s = fmt_coord(b.y)
+    let y1_s = fmt_coord(b.y + b.h)
+
+    if cfg.show_grid {
+        sb.push_str("<g class=\"grid\" stroke=\"#e2e8f0\" stroke-width=\"1\">\n")
+        for tv in x_scale.ticks {
+            let px = fmt_coord(map_x(tv, x_scale.min, x_scale.max, b))
+            sb.push_str("<line x1=\"")
+            sb.push_str(px)
+            sb.push_str("\" y1=\"")
+            sb.push_str(y0_s)
+            sb.push_str("\" x2=\"")
+            sb.push_str(px)
+            sb.push_str("\" y2=\"")
+            sb.push_str(y1_s)
+            sb.push_str("\"/>\n")
+        }
+        sb.push_str("</g>\n")
+    }
+
+    // Axes
+    sb.push_str("<g class=\"axes\">\n")
+    sb.push_str("<line x1=\"")
+    sb.push_str(x0_s)
+    sb.push_str("\" y1=\"")
+    sb.push_str(y1_s)
+    sb.push_str("\" x2=\"")
+    sb.push_str(x1_s)
+    sb.push_str("\" y2=\"")
+    sb.push_str(y1_s)
+    sb.push_str("\" stroke=\"#475569\" stroke-width=\"1.2\"/>\n")
+    sb.push_str("<line x1=\"")
+    sb.push_str(x0_s)
+    sb.push_str("\" y1=\"")
+    sb.push_str(y0_s)
+    sb.push_str("\" x2=\"")
+    sb.push_str(x0_s)
+    sb.push_str("\" y2=\"")
+    sb.push_str(y1_s)
+    sb.push_str("\" stroke=\"#475569\" stroke-width=\"1.2\"/>\n")
+
+    let tick_y_bot = fmt_coord(b.y + b.h + 4.0)
+    let tick_label_y = fmt_coord(b.y + b.h + 15.0)
+    for tv in x_scale.ticks {
+        let px = fmt_coord(map_x(tv, x_scale.min, x_scale.max, b))
+        sb.push_str("<line x1=\"")
+        sb.push_str(px)
+        sb.push_str("\" y1=\"")
+        sb.push_str(y1_s)
+        sb.push_str("\" x2=\"")
+        sb.push_str(px)
+        sb.push_str("\" y2=\"")
+        sb.push_str(tick_y_bot)
+        sb.push_str("\" stroke=\"#475569\" stroke-width=\"1\"/>\n")
+        sb.push_str("<text x=\"")
+        sb.push_str(px)
+        sb.push_str("\" y=\"")
+        sb.push_str(tick_label_y)
+        sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"10\" fill=\"#475569\">")
+        sb.push_str(fmt_tick(tv))
+        sb.push_str("</text>\n")
+    }
+    sb.push_str("</g>\n")
+
+    // Vertical zero line
+    let px_zero = fmt_coord(map_x(0.0, x_scale.min, x_scale.max, b))
+    sb.push_str("<line class=\"zero-line\" x1=\"")
+    sb.push_str(px_zero)
+    sb.push_str("\" y1=\"")
+    sb.push_str(y0_s)
+    sb.push_str("\" x2=\"")
+    sb.push_str(px_zero)
+    sb.push_str("\" y2=\"")
+    sb.push_str(y1_s)
+    sb.push_str("\" stroke=\"#dc2626\" stroke-width=\"1.5\" stroke-dasharray=\"6,4\"/>\n")
+
+    let row_h = b.h / n.to_f64()
+    let cap_h = std.f64.clamp(row_h * 0.22, 3.0, 8.0)
+
+    sb.push_str("<g class=\"coef-intervals\">\n")
+    for i in 0..n {
+        let cy = b.y + (i.to_f64() + 0.5) * row_h
+        let cys = fmt_coord(cy)
+        let px_lo = fmt_coord(map_x(ci_lower[i], x_scale.min, x_scale.max, b))
+        let px_hi = fmt_coord(map_x(ci_upper[i], x_scale.min, x_scale.max, b))
+        let cap_y0 = fmt_coord(cy - cap_h)
+        let cap_y1 = fmt_coord(cy + cap_h)
+
+        sb.push_str("<line x1=\"")
+        sb.push_str(px_lo)
+        sb.push_str("\" y1=\"")
+        sb.push_str(cys)
+        sb.push_str("\" x2=\"")
+        sb.push_str(px_hi)
+        sb.push_str("\" y2=\"")
+        sb.push_str(cys)
+        sb.push_str("\" stroke=\"#2563eb\" stroke-width=\"2\"/>\n")
+
+        sb.push_str("<line x1=\"")
+        sb.push_str(px_lo)
+        sb.push_str("\" y1=\"")
+        sb.push_str(cap_y0)
+        sb.push_str("\" x2=\"")
+        sb.push_str(px_lo)
+        sb.push_str("\" y2=\"")
+        sb.push_str(cap_y1)
+        sb.push_str("\" stroke=\"#2563eb\" stroke-width=\"1.6\"/>\n")
+
+        sb.push_str("<line x1=\"")
+        sb.push_str(px_hi)
+        sb.push_str("\" y1=\"")
+        sb.push_str(cap_y0)
+        sb.push_str("\" x2=\"")
+        sb.push_str(px_hi)
+        sb.push_str("\" y2=\"")
+        sb.push_str(cap_y1)
+        sb.push_str("\" stroke=\"#2563eb\" stroke-width=\"1.6\"/>\n")
+    }
+    sb.push_str("</g>\n")
+
+    sb.push_str("<g class=\"coef-points\">\n")
+    for i in 0..n {
+        let cy = b.y + (i.to_f64() + 0.5) * row_h
+        let px_est = fmt_coord(map_x(estimates[i], x_scale.min, x_scale.max, b))
+        sb.push_str("<circle cx=\"")
+        sb.push_str(px_est)
+        sb.push_str("\" cy=\"")
+        sb.push_str(fmt_coord(cy))
+        sb.push_str("\" r=\"4.2\" fill=\"#0f172a\" stroke=\"#ffffff\" stroke-width=\"1\"/>\n")
+    }
+    sb.push_str("</g>\n")
+
+    sb.push_str("<g class=\"coef-labels\">\n")
+    let lbl_x = fmt_coord(b.x - 10.0)
+    let tick_x_left = fmt_coord(b.x - 4.0)
+    for i in 0..n {
+        let cy = b.y + (i.to_f64() + 0.5) * row_h
+        let cys = fmt_coord(cy)
+        sb.push_str("<line x1=\"")
+        sb.push_str(tick_x_left)
+        sb.push_str("\" y1=\"")
+        sb.push_str(cys)
+        sb.push_str("\" x2=\"")
+        sb.push_str(x0_s)
+        sb.push_str("\" y2=\"")
+        sb.push_str(cys)
+        sb.push_str("\" stroke=\"#475569\" stroke-width=\"1\"/>\n")
+        sb.push_str("<text x=\"")
+        sb.push_str(lbl_x)
+        sb.push_str("\" y=\"")
+        sb.push_str(fmt_coord(cy + 3.5))
+        sb.push_str("\" text-anchor=\"end\" font-family=\"sans-serif\" font-size=\"11\" fill=\"#1e293b\">")
+        sb.push_str(escape_xml(labels[i]))
+        sb.push_str("</text>\n")
+    }
+    sb.push_str("</g>\n")
+
+    push_svg_title_and_labels(mut sb, cfg, b)
+    if cfg.show_legend {
+        let entries: Vec<LegendEntry> = [
+            LegendEntry { label: "Estimate", color: "#0f172a", kind: 3 },
+            LegendEntry { label: "CI", color: "#2563eb", kind: 1 },
+            LegendEntry { label: "x = 0", color: "#dc2626", kind: 2 },
+        ]
+        push_legend(mut sb, b, entries)
+    }
+    sb.push_str("</svg>\n")
+    sb.finish()
+}
+
+// ============================================================================
+// 4. PCA Scree Plot
+// ============================================================================
+
+pub fn svg_scree_plot(
+    explained_ratio: [f64],
+    cfg: PlotConfig,
+) -> str fails { bstats.core.StatsError } {
+    validate_plot_config(cfg)?
+    bstats.core.check_non_empty(explained_ratio, "svg_scree_plot")?
+    bstats.core.check_finite(explained_ratio, "svg_scree_plot")?
+    let n = explained_ratio.len()
+    for r in explained_ratio {
+        if r < 0.0 || r > 1.0 {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "explained_ratio",
+                message: "each explained variance ratio must be in [0.0, 1.0]",
+            }
+        }
+    }
+
+    let pct: Vec<f64> = Vec.with_capacity(n)
+    let cum_pct: Vec<f64> = Vec.with_capacity(n)
+    let acc: f64 = 0.0
+    for r in explained_ratio {
+        let p = r * 100.0
+        pct.push(p)
+        acc += p
+        cum_pct.push(std.f64.min(100.0, acc))
+    }
+
+    let b = compute_plot_bounds(cfg)
+    let x_dummy = nice_range(0.0, n.to_f64(), 2)
+    let y_ticks: Vec<f64> = [0.0, 20.0, 40.0, 60.0, 80.0, 100.0]
+    let y_scale = NiceScale { min: 0.0, max: 100.0, step: 20.0, ticks: y_ticks }
+
+    let sb = std.text.Builder.new()
+    push_svg_header(mut sb, cfg)
+    push_xy_grid_and_axes(mut sb, b, x_dummy, y_scale, cfg.show_grid, false)
+
+    let slot_w = b.w / n.to_f64()
+    let bar_w = std.f64.clamp(slot_w * 0.56, 6.0, 60.0)
+    let py_base = map_y(0.0, y_scale.min, y_scale.max, b)
+    let axis_y = fmt_coord(b.y + b.h)
+    let tick_bot = fmt_coord(b.y + b.h + 4.0)
+    let label_y = fmt_coord(b.y + b.h + 16.0)
+
+    sb.push_str("<g class=\"scree-bars\">\n")
+    for i in 0..n {
+        let cx = b.x + (i.to_f64() + 0.5) * slot_w
+        let py_val = map_y(pct[i], y_scale.min, y_scale.max, b)
+        let bar_h = std.f64.max(0.0, py_base - py_val)
+        sb.push_str("<rect x=\"")
+        sb.push_str(fmt_coord(cx - 0.5 * bar_w))
+        sb.push_str("\" y=\"")
+        sb.push_str(fmt_coord(py_val))
+        sb.push_str("\" width=\"")
+        sb.push_str(fmt_coord(bar_w))
+        sb.push_str("\" height=\"")
+        sb.push_str(fmt_coord(bar_h))
+        sb.push_str("\" fill=\"#3b82f6\" fill-opacity=\"0.72\" stroke=\"#1d4ed8\" stroke-width=\"1\"/>\n")
+
+        let cxs = fmt_coord(cx)
+        sb.push_str("<line x1=\"")
+        sb.push_str(cxs)
+        sb.push_str("\" y1=\"")
+        sb.push_str(axis_y)
+        sb.push_str("\" x2=\"")
+        sb.push_str(cxs)
+        sb.push_str("\" y2=\"")
+        sb.push_str(tick_bot)
+        sb.push_str("\" stroke=\"#475569\" stroke-width=\"1\"/>\n")
+        sb.push_str("<text x=\"")
+        sb.push_str(cxs)
+        sb.push_str("\" y=\"")
+        sb.push_str(label_y)
+        sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"10.5\" fill=\"#334155\">PC")
+        sb.push_u64(i + 1)
+        sb.push_str("</text>\n")
+    }
+    sb.push_str("</g>\n")
+
+    if n >= 2 {
+        sb.push_str("<polyline class=\"scree-cumulative\" fill=\"none\" stroke=\"#dc2626\" stroke-width=\"2.2\" points=\"")
+        for i in 0..n {
+            if i > 0 { sb.push_str(" ") }
+            let cx = b.x + (i.to_f64() + 0.5) * slot_w
+            sb.push_str(fmt_coord(cx))
+            sb.push_str(",")
+            sb.push_str(fmt_coord(map_y(cum_pct[i], y_scale.min, y_scale.max, b)))
+        }
+        sb.push_str("\"/>\n")
+    }
+
+    sb.push_str("<g class=\"scree-points\">\n")
+    for i in 0..n {
+        let cx = b.x + (i.to_f64() + 0.5) * slot_w
+        let py_cum = map_y(cum_pct[i], y_scale.min, y_scale.max, b)
+        sb.push_str("<circle cx=\"")
+        sb.push_str(fmt_coord(cx))
+        sb.push_str("\" cy=\"")
+        sb.push_str(fmt_coord(py_cum))
+        sb.push_str("\" r=\"3.8\" fill=\"#dc2626\" stroke=\"#ffffff\" stroke-width=\"1\"/>\n")
+    }
+    sb.push_str("</g>\n")
+
+    push_svg_title_and_labels(mut sb, cfg, b)
+    if cfg.show_legend {
+        let entries: Vec<LegendEntry> = [
+            LegendEntry { label: "Individual (%)", color: "#3b82f6", kind: 0 },
+            LegendEntry { label: "Cumulative (%)", color: "#dc2626", kind: 1 },
+        ]
+        push_legend(mut sb, b, entries)
+    }
+    sb.push_str("</svg>\n")
+    sb.finish()
+}

@@ -1,0 +1,552 @@
+namespace bstats.timeseries
+
+@derive(Copy, Eq, Show)
+pub enum DecomposeType {
+    Additive
+    Multiplicative
+}
+
+@derive(Show)
+pub struct DecomposeResult {
+    pub observed: Vec<f64>
+    pub trend: Vec<f64>
+    pub seasonal: Vec<f64>
+    pub remainder: Vec<f64>
+    pub period: u64
+    pub kind: DecomposeType
+}
+
+pub fn decompose_classical(
+    x: [f64],
+    period: u64,
+    kind: DecomposeType,
+) -> DecomposeResult fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x, "decompose_classical")?
+    bstats.core.check_finite(x, "decompose_classical")?
+    if period < 2 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "period",
+            message: "period must be >= 2",
+        }
+    }
+    let n = x.len()
+    if n < 2 * period {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 2 * period,
+            got: n,
+            context: "decompose_classical requires at least 2 periods",
+        }
+    }
+    if kind is .Multiplicative {
+        for v in x {
+            if v <= 0.0 {
+                fail bstats.core.StatsError.OutOfRange {
+                    param: "x",
+                    message: "multiplicative decomposition requires strictly positive values",
+                }
+            }
+        }
+    }
+
+    let trend: Vec<f64> = Vec.filled(n, std.f64.NAN)
+    let pf = period.to_f64()
+    if (period % 2) == 0 {
+        let half = period / 2
+        for t in half..(n - half) {
+            let acc = 0.5 * x[t - half] + 0.5 * x[t + half]
+            for k in (t - half + 1)..(t + half) {
+                acc += x[k]
+            }
+            trend[t] = acc / pf
+        }
+    } else {
+        let half = (period - 1) / 2
+        for t in half..(n - half) {
+            let acc: f64 = 0.0
+            for k in (t - half)..=(t + half) {
+                acc += x[k]
+            }
+            trend[t] = acc / pf
+        }
+    }
+
+    let figure: Vec<f64> = Vec.filled(period, 0.0)
+    let counts: Vec<u64> = Vec.filled(period, 0)
+    for t in 0..n {
+        if !std.f64.is_nan(trend[t]) {
+            let s = t % period
+            let val = match kind {
+                .Additive => x[t] - trend[t],
+                .Multiplicative => x[t] / trend[t],
+            }
+            figure[s] += val
+            counts[s] += 1
+        }
+    }
+    for s in 0..period {
+        if counts[s] == 0 {
+            fail bstats.core.StatsError.InsufficientData {
+                min_required: 2 * period,
+                got: n,
+                context: "decompose_classical: empty seasonal bin",
+            }
+        }
+        figure[s] /= counts[s].to_f64()
+    }
+
+    let mean_fig: f64 = 0.0
+    for s in 0..period {
+        mean_fig += figure[s]
+    }
+    mean_fig /= pf
+
+    match kind {
+        .Additive => {
+            for s in 0..period {
+                figure[s] -= mean_fig
+            }
+        }
+        .Multiplicative => {
+            if std.f64.abs(mean_fig) <= 1e-15 {
+                fail bstats.core.StatsError.ZeroVariance {
+                    context: "decompose_classical: zero mean seasonal factor",
+                }
+            }
+            for s in 0..period {
+                figure[s] /= mean_fig
+            }
+        }
+    }
+
+    let seasonal: Vec<f64> = Vec.with_capacity(n)
+    let remainder: Vec<f64> = Vec.with_capacity(n)
+    for t in 0..n {
+        let seas = figure[t % period]
+        seasonal.push(seas)
+        if std.f64.is_nan(trend[t]) {
+            remainder.push(std.f64.NAN)
+        } else {
+            let rem = match kind {
+                .Additive => x[t] - seas - trend[t],
+                .Multiplicative => x[t] / (seas * trend[t]),
+            }
+            remainder.push(rem)
+        }
+    }
+
+    DecomposeResult {
+        observed: x.to_vec(),
+        trend,
+        seasonal,
+        remainder,
+        period,
+        kind,
+    }
+}
+
+priv fn next_odd(v: u64) -> u64 {
+    if (v % 2) == 0 { v + 1 } else { v }
+}
+
+priv fn stl_est(
+    y: [f64],
+    len: u64,
+    ideg: u64,
+    xs: f64,
+    nleft: u64,
+    nright: u64,
+    mut w: [f64],
+    use_rw: bool,
+    rw: [f64],
+) -> (bool, f64) {
+    let n = y.len()
+    let range = (n - 1).to_f64()
+    let d_left = xs - nleft.to_f64()
+    let d_right = nright.to_f64() - xs
+    let h = std.f64.max(d_left, d_right)
+    if len > n {
+        // Matches Cleveland (1990) Fortran stlest integer division (len - n) / 2
+        h += ((len - n) / 2).to_f64()
+    }
+    let h9 = 0.999 * h
+    let h1 = 0.001 * h
+
+    let a: f64 = 0.0
+    for j in nleft..=nright {
+        w[j] = 0.0
+        let r = std.f64.abs(j.to_f64() - xs)
+        if r <= h9 {
+            let wt = if r <= h1 {
+                1.0
+            } else {
+                let u = r / h
+                let t = 1.0 - u * u * u
+                t * t * t
+            }
+            if use_rw {
+                wt *= rw[j]
+            }
+            w[j] = wt
+            a += wt
+        }
+    }
+    if a <= 0.0 {
+        return (false, 0.0)
+    }
+    for j in nleft..=nright {
+        w[j] /= a
+    }
+
+    if h > 0.0 && ideg > 0 {
+        let a_center: f64 = 0.0
+        for j in nleft..=nright {
+            a_center += w[j] * j.to_f64()
+        }
+        let b = xs - a_center
+        let c: f64 = 0.0
+        for j in nleft..=nright {
+            let dx = j.to_f64() - a_center
+            c += w[j] * dx * dx
+        }
+        if std.f64.sqrt(c) > 0.001 * range {
+            b /= c
+            for j in nleft..=nright {
+                w[j] *= b * (j.to_f64() - a_center) + 1.0
+            }
+        }
+    }
+
+    let ys: f64 = 0.0
+    for j in nleft..=nright {
+        ys += w[j] * y[j]
+    }
+    (true, ys)
+}
+
+priv fn stl_ess(
+    y: [f64],
+    len: u64,
+    ideg: u64,
+    njump: u64,
+    use_rw: bool,
+    rw: [f64],
+) -> Vec<f64> {
+    let n = y.len()
+    let ys: Vec<f64> = Vec.filled(n, 0.0)
+    if n < 2 {
+        if n == 1 {
+            ys[0] = y[0]
+        }
+        return ys
+    }
+
+    let w: Vec<f64> = Vec.filled(n, 0.0)
+    let newnj = if njump < n - 1 { njump } else { n - 1 }
+    if newnj == 0 {
+        newnj = 1
+    }
+
+    let nleft: u64 = 0
+    let nright: u64 = 0
+    if len >= n {
+        nleft = 0
+        nright = n - 1
+        loop (i: u64 = 0) {
+            let (ok, val) = stl_est(y, len, ideg, i.to_f64(), nleft, nright, mut w.view_of_mut(), use_rw, rw)
+            ys[i] = if ok { val } else { y[i] }
+            if i == n - 1 {
+                break
+            }
+            let next_i = i + newnj
+            if next_i >= n - 1 {
+                continue(n - 1)
+            } else {
+                continue(next_i)
+            }
+        }
+    } else if newnj == 1 {
+        let nsh = (len + 1) / 2
+        nleft = 0
+        nright = len - 1
+        for i in 0..n {
+            if (i + 1) > nsh && nright != n - 1 {
+                nleft += 1
+                nright += 1
+            }
+            let (ok, val) = stl_est(y, len, ideg, i.to_f64(), nleft, nright, mut w.view_of_mut(), use_rw, rw)
+            ys[i] = if ok { val } else { y[i] }
+        }
+    } else {
+        let nsh = (len + 1) / 2
+        loop (i: u64 = 0) {
+            if (i + 1) < nsh {
+                nleft = 0
+                nright = len - 1
+            } else if i >= n - nsh {
+                nleft = n - len
+                nright = n - 1
+            } else {
+                nleft = i + 1 - nsh
+                nright = nleft + len - 1
+            }
+            let (ok, val) = stl_est(y, len, ideg, i.to_f64(), nleft, nright, mut w.view_of_mut(), use_rw, rw)
+            ys[i] = if ok { val } else { y[i] }
+            if i == n - 1 {
+                break
+            }
+            let next_i = i + newnj
+            if next_i >= n - 1 {
+                continue(n - 1)
+            } else {
+                continue(next_i)
+            }
+        }
+    }
+
+    if newnj != 1 {
+        let i: u64 = 0
+        loop (idx: u64 = 0) {
+            if idx >= n - newnj {
+                break
+            }
+            let delta = (ys[idx + newnj] - ys[idx]) / newnj.to_f64()
+            for j in (idx + 1)..(idx + newnj) {
+                ys[j] = ys[idx] + delta * (j - idx).to_f64()
+            }
+            i = idx + newnj
+            continue(idx + newnj)
+        }
+        let k = n - 1
+        if k > i {
+            let delta = (ys[k] - ys[i]) / (k - i).to_f64()
+            for j in (i + 1)..k {
+                ys[j] = ys[i] + delta * (j - i).to_f64()
+            }
+        }
+    }
+    ys
+}
+
+priv fn stl_ma(x: [f64], len: u64) -> Vec<f64> {
+    let n = x.len()
+    let newn = n - len + 1
+    let ave: Vec<f64> = Vec.with_capacity(newn)
+    let flen = len.to_f64()
+    let v: f64 = 0.0
+    for i in 0..len {
+        v += x[i]
+    }
+    ave.push(v / flen)
+    for k in len..n {
+        if (k % 64) == 0 {
+            let fresh: f64 = 0.0
+            for j in (k + 1 - len)..=k {
+                fresh += x[j]
+            }
+            v = fresh
+        } else {
+            v += x[k] - x[k - len]
+        }
+        ave.push(v / flen)
+    }
+    ave
+}
+
+priv fn stl_ss(
+    y: [f64],
+    period: u64,
+    sw: u64,
+    s_deg: u64,
+    s_jump: u64,
+    use_rw: bool,
+    rw: [f64],
+) -> Vec<f64> {
+    let n = y.len()
+    let c: Vec<f64> = Vec.filled(n + 2 * period, 0.0)
+    for j in 0..period {
+        let m: u64 = 0
+        loop (idx: u64 = j) {
+            if idx >= n {
+                break
+            }
+            m += 1
+            continue(idx + period)
+        }
+        let sub: Vec<f64> = Vec.with_capacity(m)
+        let sub_rw: Vec<f64> = Vec.with_capacity(m)
+        loop (idx: u64 = j) {
+            if idx >= n {
+                break
+            }
+            sub.push(y[idx])
+            sub_rw.push(rw[idx])
+            continue(idx + period)
+        }
+
+        let ys_mid = stl_ess(sub, sw, s_deg, s_jump, use_rw, sub_rw)
+        let nright = if sw < m { sw - 1 } else { m - 1 }
+        let w_tmp: Vec<f64> = Vec.filled(m, 0.0)
+        let (ok0, v0) = stl_est(sub, sw, s_deg, -1.0, 0, nright, mut w_tmp.view_of_mut(), use_rw, sub_rw)
+        let c0 = if ok0 { v0 } else { ys_mid[0] }
+
+        let nleft_end = if sw < m { m - sw } else { 0 }
+        let (ok1, v1) = stl_est(sub, sw, s_deg, m.to_f64(), nleft_end, m - 1, mut w_tmp.view_of_mut(), use_rw, sub_rw)
+        let c_end = if ok1 { v1 } else { ys_mid[m - 1] }
+
+        c[j] = c0
+        for k in 0..m {
+            c[j + (k + 1) * period] = ys_mid[k]
+        }
+        c[j + (m + 1) * period] = c_end
+    }
+    c
+}
+
+priv fn stl_fts(c: [f64], period: u64, lw: u64, l_deg: u64, l_jump: u64) -> Vec<f64> {
+    let ma1 = stl_ma(c, period)
+    let ma2 = stl_ma(ma1, period)
+    let ma3 = stl_ma(ma2, 3)
+    let dummy_rw: Vec<f64> = Vec.new()
+    stl_ess(ma3, lw, l_deg, l_jump, false, dummy_rw)
+}
+
+priv fn stl_rwts(y: [f64], fit: [f64]) -> Vec<f64> {
+    let n = y.len()
+    let r: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        r.push(std.f64.abs(y[i] - fit[i]))
+    }
+    let sorted = r.clone()
+    std.slice.sort_f64(mut sorted.view_of_mut())
+    let mid = n / 2
+    let med = if (n % 2) == 1 {
+        sorted[mid]
+    } else {
+        0.5 * (sorted[mid - 1] + sorted[mid])
+    }
+    let cmad = 6.0 * med
+    let rw: Vec<f64> = Vec.filled(n, 1.0)
+    if cmad <= 0.0 {
+        return rw
+    }
+    let c9 = 0.999 * cmad
+    let c1 = 0.001 * cmad
+    for i in 0..n {
+        if r[i] <= c1 {
+            rw[i] = 1.0
+        } else if r[i] >= c9 {
+            rw[i] = 0.0
+        } else {
+            let u = r[i] / cmad
+            let t = 1.0 - u * u
+            rw[i] = t * t
+        }
+    }
+    rw
+}
+
+pub fn stl(
+    x: [f64],
+    period: u64,
+    s_window: u64,
+    t_window: Option<u64>,
+    robust: bool,
+) -> DecomposeResult fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x, "stl")?
+    bstats.core.check_finite(x, "stl")?
+    if period < 2 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "period",
+            message: "period must be >= 2",
+        }
+    }
+    let n = x.len()
+    if n < 2 * period {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 2 * period,
+            got: n,
+            context: "stl requires at least 2 periods",
+        }
+    }
+    if s_window < 3 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "s_window",
+            message: "s_window must be >= 3",
+        }
+    }
+
+    let sw = next_odd(s_window)
+    let lw = next_odd(period)
+    let tw = match t_window {
+        .Some(w) => {
+            if w < 3 {
+                fail bstats.core.StatsError.OutOfRange {
+                    param: "t_window",
+                    message: "t_window must be >= 3",
+                }
+            }
+            next_odd(w)
+        }
+        .None => {
+            let raw = std.f64.ceil(1.5 * period.to_f64() / (1.0 - 1.5 / sw.to_f64())).to_u64()
+            let odd_tw = next_odd(raw)
+            if odd_tw < 3 { 3 } else { odd_tw }
+        }
+    }
+
+    let s_deg: u64 = 0
+    let t_deg: u64 = 1
+    let l_deg: u64 = 1
+    let s_jump = (sw + 9) / 10
+    let t_jump = (tw + 9) / 10
+    let l_jump = (lw + 9) / 10
+
+    let n_i: u64 = 2
+    let n_o: u64 = if robust { 15 } else { 0 }
+
+    let trend: Vec<f64> = Vec.filled(n, 0.0)
+    let seasonal: Vec<f64> = Vec.filled(n, 0.0)
+    let rw: Vec<f64> = Vec.filled(n, 1.0)
+    let use_rw = false
+
+    for outer in 0..=n_o {
+        for _ in 0..n_i {
+            let detrend: Vec<f64> = Vec.with_capacity(n)
+            for i in 0..n {
+                detrend.push(x[i] - trend[i])
+            }
+            let c = stl_ss(detrend, period, sw, s_deg, s_jump, use_rw, rw)
+            let l = stl_fts(c, period, lw, l_deg, l_jump)
+            for i in 0..n {
+                seasonal[i] = c[period + i] - l[i]
+            }
+            let deseas: Vec<f64> = Vec.with_capacity(n)
+            for i in 0..n {
+                deseas.push(x[i] - seasonal[i])
+            }
+            trend = stl_ess(deseas, tw, t_deg, t_jump, use_rw, rw)
+        }
+        if outer < n_o {
+            let fit: Vec<f64> = Vec.with_capacity(n)
+            for i in 0..n {
+                fit.push(trend[i] + seasonal[i])
+            }
+            rw = stl_rwts(x, fit)
+            use_rw = true
+        }
+    }
+
+    let remainder: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        remainder.push(x[i] - seasonal[i] - trend[i])
+    }
+
+    DecomposeResult {
+        observed: x.to_vec(),
+        trend,
+        seasonal,
+        remainder,
+        period,
+        kind: .Additive,
+    }
+}

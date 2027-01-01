@@ -1,0 +1,369 @@
+namespace bstats.preprocess_tests
+
+// Tolerance policy for preprocess tests (validated against scipy.stats & R scale()):
+// - Imputation, min-max, z-score, log/log1p, fixed-lambda boxcox: abs_tol = 1e-10, rel_tol = 1e-10
+// - boxcox_auto (optimized lambda, loglik, transformed values): abs_tol = 1e-6, rel_tol = 1e-6
+
+priv fn assert_close(actual: f64, expected: f64, abs_tol: f64, rel_tol: f64) {
+    assert bstats.core.approx_eq(actual, expected, abs_tol, rel_tol)
+}
+
+priv fn assert_vec_close(a: [f64], b: [f64], abs_tol: f64, rel_tol: f64) {
+    assert a.len() == b.len()
+    for i in 0..a.len() {
+        assert bstats.core.approx_eq(a[i], b[i], abs_tol, rel_tol)
+    }
+}
+
+test "from_options, drop_nan, drop_non_finite, and imputation variants" {
+    let opts: [Option<f64>; 6] = [
+        Option.None,
+        Option.Some(2.0),
+        Option.None,
+        Option.None,
+        Option.Some(8.0),
+        Option.None,
+    ]
+    let raw = bstats.preprocess.from_options(opts)
+    assert raw.len() == 6
+    assert std.f64.is_nan(raw[0])
+    assert raw[1] == 2.0
+    assert std.f64.is_nan(raw[2])
+    assert std.f64.is_nan(raw[3])
+    assert raw[4] == 8.0
+    assert std.f64.is_nan(raw[5])
+
+    let dn = bstats.preprocess.drop_nan(raw)
+    let exp_dn: [f64; 2] = [2.0, 8.0]
+    assert_vec_close(dn, exp_dn, 1e-12, 1e-12)
+
+    let with_inf: [f64; 4] = [1.0, std.f64.INFINITY, std.f64.NAN, 3.0]
+    let dnf = bstats.preprocess.drop_non_finite(with_inf)
+    let exp_dnf: [f64; 2] = [1.0, 3.0]
+    assert_vec_close(dnf, exp_dnf, 1e-12, 1e-12)
+
+    // impute_linear / _opt: leading & trailing clamped, interior linearly interpolated [2, 4, 6, 8]
+    let lin_res = try { bstats.preprocess.impute_linear(raw)? }
+    match move lin_res {
+        .Ok(v) => {
+            let exp: [f64; 6] = [2.0, 2.0, 4.0, 6.0, 8.0, 8.0]
+            assert_vec_close(v, exp, 1e-12, 1e-12)
+        }
+        .Err(_) => assert false
+    }
+    let lin_opt_res = try { bstats.preprocess.impute_linear_opt(opts)? }
+    match move lin_opt_res {
+        .Ok(v) => {
+            let exp: [f64; 6] = [2.0, 2.0, 4.0, 6.0, 8.0, 8.0]
+            assert_vec_close(v, exp, 1e-12, 1e-12)
+        }
+        .Err(_) => assert false
+    }
+
+    // impute_ffill / _opt: leading NaN remains NaN
+    let ff_res = try { bstats.preprocess.impute_ffill(raw)? }
+    match move ff_res {
+        .Ok(v) => {
+            assert std.f64.is_nan(v[0])
+            assert_close(v[1], 2.0, 1e-12, 1e-12)
+            assert_close(v[2], 2.0, 1e-12, 1e-12)
+            assert_close(v[3], 2.0, 1e-12, 1e-12)
+            assert_close(v[4], 8.0, 1e-12, 1e-12)
+            assert_close(v[5], 8.0, 1e-12, 1e-12)
+        }
+        .Err(_) => assert false
+    }
+    let ffo_res = try { bstats.preprocess.impute_ffill_opt(opts)? }
+    match move ffo_res {
+        .Ok(v) => {
+            assert std.f64.is_nan(v[0])
+            assert_close(v[5], 8.0, 1e-12, 1e-12)
+        }
+        .Err(_) => assert false
+    }
+
+    // impute_bfill: trailing NaN remains NaN
+    let bf_res = try { bstats.preprocess.impute_bfill(raw)? }
+    match move bf_res {
+        .Ok(v) => {
+            assert_close(v[0], 2.0, 1e-12, 1e-12)
+            assert_close(v[1], 2.0, 1e-12, 1e-12)
+            assert_close(v[2], 8.0, 1e-12, 1e-12)
+            assert_close(v[3], 8.0, 1e-12, 1e-12)
+            assert_close(v[4], 8.0, 1e-12, 1e-12)
+            assert std.f64.is_nan(v[5])
+        }
+        .Err(_) => assert false
+    }
+
+    // impute_ffill_bfill / _opt: fills all positions
+    let fb_res = try { bstats.preprocess.impute_ffill_bfill(raw)? }
+    match move fb_res {
+        .Ok(v) => {
+            let exp: [f64; 6] = [2.0, 2.0, 2.0, 2.0, 8.0, 8.0]
+            assert_vec_close(v, exp, 1e-12, 1e-12)
+        }
+        .Err(_) => assert false
+    }
+    let fbo_res = try { bstats.preprocess.impute_ffill_bfill_opt(opts)? }
+    match move fbo_res {
+        .Ok(v) => {
+            let exp: [f64; 6] = [2.0, 2.0, 2.0, 2.0, 8.0, 8.0]
+            assert_vec_close(v, exp, 1e-12, 1e-12)
+        }
+        .Err(_) => assert false
+    }
+
+    // All-NaN fails InsufficientData
+    let all_nan: [f64; 3] = [std.f64.NAN, std.f64.NAN, std.f64.NAN]
+    let bad_imp = try { bstats.preprocess.impute_linear(all_nan)? }
+    match move bad_imp {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .InsufficientData { min_required: _, got: _, context: _ } => {}
+            _ => assert false
+        }
+    }
+}
+
+test "outliers_iqr, outliers_zscore, outliers_mad, and filtering" {
+    let xs: [f64; 7] = [10.0, 12.0, 12.0, 13.0, 12.0, 11.0, 50.0]
+
+    let m_iqr = try { bstats.preprocess.outliers_iqr(xs, 1.5)? }
+    match move m_iqr {
+        .Ok(mask) => {
+            assert mask.len() == 7
+            assert !mask[0] && !mask[1] && !mask[5]
+            assert mask[6]
+        }
+        .Err(_) => assert false
+    }
+
+    let f_iqr = try { bstats.preprocess.filter_outliers_iqr(xs, 1.5)? }
+    match move f_iqr {
+        .Ok(v) => {
+            let exp: [f64; 6] = [10.0, 12.0, 12.0, 13.0, 12.0, 11.0]
+            assert_vec_close(v, exp, 1e-12, 1e-12)
+        }
+        .Err(_) => assert false
+    }
+
+    // Z-score outlier at threshold 2.0 flags 50.0
+    let m_z = try { bstats.preprocess.outliers_zscore(xs, 2.0)? }
+    match move m_z {
+        .Ok(mask) => {
+            assert !mask[0] && mask[6]
+        }
+        .Err(_) => assert false
+    }
+    let f_z = try { bstats.preprocess.filter_outliers_zscore(xs, 2.0)? }
+    match move f_z {
+        .Ok(v) => assert v.len() == 6
+        .Err(_) => assert false
+    }
+
+    // Iglewicz & Hoaglin modified Z-score (threshold 3.5) flags 50.0 (score ~ 25.63)
+    let m_mad = try { bstats.preprocess.outliers_mad(xs, 3.5)? }
+    match move m_mad {
+        .Ok(mask) => {
+            assert !mask[0] && !mask[3] && mask[6]
+        }
+        .Err(_) => assert false
+    }
+    let f_mad = try { bstats.preprocess.filter_outliers_mad(xs, 3.5)? }
+    match move f_mad {
+        .Ok(v) => assert v.len() == 6
+        .Err(_) => assert false
+    }
+
+    // filter_by_mask directly
+    let custom_mask: [bool; 7] = [true, false, false, false, false, false, true]
+    let fm = try { bstats.preprocess.filter_by_mask(xs, custom_mask)? }
+    match move fm {
+        .Ok(v) => {
+            let exp: [f64; 5] = [12.0, 12.0, 13.0, 12.0, 11.0]
+            assert_vec_close(v, exp, 1e-12, 1e-12)
+        }
+        .Err(_) => assert false
+    }
+
+    // Zero MAD fails ZeroVariance
+    let flat_med: [f64; 5] = [1.0, 1.0, 1.0, 1.0, 99.0]
+    let bad_mad = try { bstats.preprocess.outliers_mad(flat_med, 3.5)? }
+    match move bad_mad {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .ZeroVariance { context: _ } => {}
+            _ => assert false
+        }
+    }
+}
+
+test "scaling and transformations vs R scale() and scipy.stats.boxcox" {
+    let x_z: [f64; 8] = [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]
+
+    let mm_res = try { bstats.preprocess.scale_minmax(x_z)? }
+    match move mm_res {
+        .Ok(v) => {
+            let exp: [f64; 8] = [0.0, 2.0 / 7.0, 2.0 / 7.0, 2.0 / 7.0, 3.0 / 7.0, 3.0 / 7.0, 5.0 / 7.0, 1.0]
+            assert_vec_close(v, exp, 1e-12, 1e-12)
+        }
+        .Err(_) => assert false
+    }
+
+    let mmr_res = try { bstats.preprocess.scale_minmax_range(x_z, -1.0, 1.0)? }
+    match move mmr_res {
+        .Ok(v) => {
+            assert_close(v[0], -1.0, 1e-12, 1e-12)
+            assert_close(v[4], -1.0 / 7.0, 1e-12, 1e-12)
+            assert_close(v[7], 1.0, 1e-12, 1e-12)
+        }
+        .Err(_) => assert false
+    }
+
+    // R scale(): sample SD denominator
+    let zs_res = try { bstats.preprocess.scale_zscore(x_z)? }
+    match move zs_res {
+        .Ok(v) => {
+            let exp: [f64; 8] = [
+                -1.4031215200402281, -0.4677071733467427, -0.4677071733467427, -0.4677071733467427,
+                0.0, 0.0, 0.9354143466934853, 1.8708286933869707
+            ]
+            assert_vec_close(v, exp, 1e-11, 1e-11)
+        }
+        .Err(_) => assert false
+    }
+
+    // Population SD denominator
+    let zsp_res = try { bstats.preprocess.scale_zscore_pop(x_z)? }
+    match move zsp_res {
+        .Ok(v) => {
+            let exp: [f64; 8] = [-1.5, -0.5, -0.5, -0.5, 0.0, 0.0, 1.0, 2.0]
+            assert_vec_close(v, exp, 1e-12, 1e-12)
+        }
+        .Err(_) => assert false
+    }
+
+    // Log and log1p
+    let x_pos: [f64; 3] = [1.0, std.f64.E, 10.0]
+    let lg_res = try { bstats.preprocess.transform_log(x_pos)? }
+    match move lg_res {
+        .Ok(v) => {
+            let exp: [f64; 3] = [0.0, 1.0, std.f64.ln(10.0)]
+            assert_vec_close(v, exp, 1e-12, 1e-12)
+        }
+        .Err(_) => assert false
+    }
+    let x_l1p: [f64; 3] = [-0.5, 0.0, 1.0]
+    let l1p_res = try { bstats.preprocess.transform_log1p(x_l1p)? }
+    match move l1p_res {
+        .Ok(v) => {
+            let exp: [f64; 3] = [std.f64.ln(0.5), 0.0, std.f64.ln(2.0)]
+            assert_vec_close(v, exp, 1e-12, 1e-12)
+        }
+        .Err(_) => assert false
+    }
+
+    // Box-Cox fixed lambda = 0.5 and 0.0 + boxcox_auto vs scipy.stats.boxcox
+    let x_bc: [f64; 10] = [1.2, 2.5, 3.8, 5.1, 7.4, 10.2, 14.5, 22.0, 35.0, 50.0]
+    let bc_half = try { bstats.preprocess.boxcox(x_bc, 0.5)? }
+    match move bc_half {
+        .Ok(v) => {
+            assert_close(v[0], 0.1908902300206645, 1e-8, 1e-8)
+            assert_close(v[9], 12.142135623730951, 1e-8, 1e-8)
+        }
+        .Err(_) => assert false
+    }
+    let bc_zero = try { bstats.preprocess.boxcox(x_bc, 0.0)? }
+    match move bc_zero {
+        .Ok(v) => {
+            assert_close(v[0], 0.1823215567939546, 1e-8, 1e-8)
+            assert_close(v[9], 3.912023005428146, 1e-8, 1e-8)
+        }
+        .Err(_) => assert false
+    }
+
+    let bc_auto = try { bstats.preprocess.boxcox_auto(x_bc)? }
+    match move bc_auto {
+        .Ok(r) => {
+            assert_close(r.lambda, 0.047800172797492706, 1e-5, 1e-5)
+            assert_close(r.loglik, -22.7693274974006, 1e-5, 1e-5)
+            assert_close(r.transformed[0], 0.18311834, 1e-5, 1e-5)
+            assert_close(r.transformed[9], 4.30169386, 1e-5, 1e-5)
+        }
+        .Err(_) => assert false
+    }
+
+    // Error edge cases: ZeroVariance on constant vector, OutOfRange on <= 0 for log/boxcox
+    let const_x: [f64; 4] = [3.0, 3.0, 3.0, 3.0]
+    let bad_mm = try { bstats.preprocess.scale_minmax(const_x)? }
+    match move bad_mm {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .ZeroVariance { context: _ } => {}
+            _ => assert false
+        }
+    }
+    let bad_z = try { bstats.preprocess.scale_zscore(const_x)? }
+    match move bad_z {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .ZeroVariance { context: _ } => {}
+            _ => assert false
+        }
+    }
+    let non_pos: [f64; 2] = [0.0, 2.0]
+    let bad_log = try { bstats.preprocess.transform_log(non_pos)? }
+    match move bad_log {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .OutOfRange { param: _, message: _ } => {}
+            _ => assert false
+        }
+    }
+    let bad_bc = try { bstats.preprocess.boxcox(non_pos, 0.5)? }
+    match move bad_bc {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .OutOfRange { param: _, message: _ } => {}
+            _ => assert false
+        }
+    }
+}
+
+test "boxcox_auto achieves machine-precision profile log-likelihood stationarity" {
+    let x_bc: [f64; 10] = [1.2, 2.5, 3.8, 5.1, 7.4, 10.2, 14.5, 22.0, 35.0, 50.0]
+    let res = bstats.preprocess.boxcox_auto(x_bc)?
+    let lam = res.lambda
+    let n = x_bc.len()
+    let nf = n.to_f64()
+    let sum_ln: f64 = 0.0
+    let y: Vec<f64> = Vec.with_capacity(n)
+    let dy: Vec<f64> = Vec.with_capacity(n)
+    for xv in x_bc {
+        let lx = std.f64.ln(xv)
+        sum_ln += lx
+        let u = lam * lx
+        let em1 = std.f64.expm1(u)
+        y.push(em1 / lam)
+        dy.push((u * std.f64.exp(u) - em1) / (lam * lam))
+    }
+    let my: f64 = 0.0
+    let mdy: f64 = 0.0
+    for i in 0..n {
+        my += y[i]
+        mdy += dy[i]
+    }
+    my /= nf
+    mdy /= nf
+    let v_sum: f64 = 0.0
+    let c_sum: f64 = 0.0
+    for i in 0..n {
+        let ym = y[i] - my
+        let dym = dy[i] - mdy
+        v_sum += ym * ym
+        c_sum += ym * dym
+    }
+    let dllf = -0.5 * nf * ((2.0 * c_sum / nf) / (v_sum / nf)) + sum_ln
+    assert std.f64.abs(dllf) < 1e-12
+}

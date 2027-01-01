@@ -1,0 +1,406 @@
+namespace bstats.report
+
+@derive(Show)
+pub struct AutoRegressionConfig {
+    pub target_col: u64 = 0
+    pub predictor_cols: Vec<u64> = Vec.new()
+    pub add_intercept: bool = true
+    pub alpha: f64 = 0.05
+    pub bg_order: u64 = 2
+    pub nw_lag: Option<u64> = .None
+    pub include_white_cross: bool = true
+}
+
+@derive(Show)
+pub struct RegressionReportArtifacts {
+    pub lm_diagnostics_svg: str
+    pub residuals_hist_svg: str
+    pub residuals_acf_svg: str
+    pub correlation_svg: Option<str>
+    pub markdown: str
+}
+
+@derive(Show)
+pub struct RegressionReport {
+    pub dataset_name: str
+    pub target_name: str
+    pub predictor_names: Vec<str>
+    pub n_obs: u64
+    pub ols: bstats.regression.OlsResult
+    pub confint: bstats.regression.ConfIntResult
+    pub vif: Option<bstats.regression.VifResult>
+    pub condition: bstats.regression.ConditionResult
+    pub shapiro: bstats.tests.TestResult
+    pub jarque_bera: bstats.tests.TestResult
+    pub anderson_darling: bstats.tests.TestResult
+    pub dw: bstats.tests.TestResult
+    pub bg: bstats.tests.TestResult
+    pub bp: bstats.tests.TestResult
+    pub white: bstats.tests.TestResult
+    pub reset: bstats.tests.TestResult
+    pub hc1: bstats.regression.CoefTestResult
+    pub hc3: bstats.regression.CoefTestResult
+    pub hac: bstats.regression.CoefTestResult
+    pub max_leverage: f64
+    pub max_cooks_d: f64
+    pub executive_summary: str
+    pub artifacts: RegressionReportArtifacts
+}
+
+/// Pure econometric regression diagnostic report generator:
+/// OLS + VIF + condition number + normality + DW/BG + BP/White + RESET + HC1/HC3/HAC + SVGs + Markdown.
+pub fn auto_regression_report(
+    ds: TabularDataset,
+    cfg: AutoRegressionConfig,
+) -> RegressionReport fails { bstats.core.StatsError } {
+    let n_cols = ds.columns.len()
+    if n_cols < 2 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 2,
+            got: n_cols,
+            context: "auto_regression_report requires at least 2 columns",
+        }
+    }
+    if cfg.target_col >= n_cols {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "target_col",
+            message: "target_col index out of bounds",
+        }
+    }
+    if !std.f64.is_finite(cfg.alpha) || cfg.alpha <= 0.0 || cfg.alpha >= 1.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "alpha",
+            message: "alpha must be strictly inside (0, 1)",
+        }
+    }
+
+    let pred_cols: Vec<u64> = if cfg.predictor_cols.len() > 0 {
+        cfg.predictor_cols.clone()
+    } else {
+        let auto_c: Vec<u64> = Vec.new()
+        for c in 0..n_cols {
+            if c != cfg.target_col {
+                auto_c.push(c)
+            }
+        }
+        auto_c
+    }
+    if pred_cols.len() == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "auto_regression_report: no predictor columns" }
+    }
+    for pc in pred_cols {
+        if pc >= n_cols || pc == cfg.target_col {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "predictor_cols",
+                message: "invalid predictor column index",
+            }
+        }
+    }
+
+    let n = ds.n_rows
+    let p = pred_cols.len()
+    let y = ds.data[cfg.target_col].clone()
+    let target_name = ds.columns[cfg.target_col].clone()
+    let predictor_names: Vec<str> = Vec.with_capacity(p)
+    let x_data: Vec<f64> = Vec.with_capacity(n * p)
+    for pc in pred_cols {
+        predictor_names.push(ds.columns[pc].clone())
+    }
+    for r in 0..n {
+        for pc in pred_cols {
+            x_data.push(ds.data[pc][r])
+        }
+    }
+    let x_mat = bstats.core.Matrix { rows: n, cols: p, data: x_data }
+    bstats.core.check_finite(y, "auto_regression_report: y")?
+    bstats.core.check_matrix_finite(x_mat, "auto_regression_report: x")?
+
+    let ols_m = bstats.regression.ols(x_mat, y, cfg.add_intercept)?
+    let ci = bstats.regression.confint(ols_m, 1.0 - cfg.alpha)?
+    let vif_opt: Option<bstats.regression.VifResult> = if p >= 2 {
+        .Some(bstats.regression.vif(x_mat)?)
+    } else {
+        .None
+    }
+    let cond = bstats.regression.condition_number(x_mat, cfg.add_intercept)?
+
+    let sw = bstats.tests.shapiro_wilk(ols_m.residuals)?
+    let jb = bstats.tests.jarque_bera(ols_m.residuals)?
+    let ad = bstats.tests.anderson_darling(ols_m.residuals)?
+
+    let x_dw = if cfg.add_intercept {
+        let xd_data: Vec<f64> = Vec.with_capacity(n * (p + 1))
+        for r in 0..n {
+            xd_data.push(1.0)
+            for c in 0..p { xd_data.push(x_mat.get(r, c)) }
+        }
+        bstats.core.Matrix { rows: n, cols: p + 1, data: xd_data }
+    } else {
+        x_mat.clone()
+    }
+    let dw = bstats.tests.durbin_watson(x_dw, ols_m.residuals, .TwoSided)?
+    let bg = bstats.tests.breusch_godfrey(x_mat, ols_m.residuals, cfg.bg_order, cfg.add_intercept)?
+    let bp = bstats.tests.breusch_pagan(x_mat, ols_m.residuals, true)?
+    let wt = bstats.tests.white_test(x_mat, ols_m.residuals, cfg.include_white_cross)?
+    let reset = bstats.tests.reset_test(x_mat, y, 3, cfg.add_intercept)?
+
+    let v_hc1 = bstats.regression.vcov_hc(x_mat, ols_m.residuals, cfg.add_intercept, .HC1)?
+    let v_hc3 = bstats.regression.vcov_hc(x_mat, ols_m.residuals, cfg.add_intercept, .HC3)?
+    let v_hac = bstats.regression.vcov_hac(x_mat, ols_m.residuals, cfg.add_intercept, cfg.nw_lag, .SmallSample)?
+    let hc1 = bstats.regression.coef_test(ols_m, v_hc1)?
+    let hc3 = bstats.regression.coef_test(ols_m, v_hc3)?
+    let hac = bstats.regression.coef_test(ols_m, v_hac)?
+
+    let h_vals = bstats.regression.hatvalues(x_mat, cfg.add_intercept)?
+    let cooks = bstats.regression.cooks_distance(x_mat, ols_m)?
+    let max_lev: f64 = 0.0
+    let max_cd: f64 = 0.0
+    for hv in h_vals { if std.f64.is_finite(hv) && hv > max_lev { max_lev = hv } }
+    for cv in cooks { if std.f64.is_finite(cv) && cv > max_cd { max_cd = cv } }
+
+    let lm_svg = bstats.viz.svg_lm_diagnostics(
+        x_mat,
+        ols_m,
+        bstats.viz.PlotConfig {
+            width: 860.0,
+            height: 620.0,
+            title: "Diagnosticos OLS (plot.lm)",
+            x_label: "",
+            y_label: "",
+            show_grid: true,
+            show_legend: false,
+        },
+    )?
+    let hist_svg = bstats.viz.svg_histogram_kde(
+        ols_m.residuals,
+        10,
+        bstats.viz.PlotConfig {
+            width: 760.0,
+            height: 440.0,
+            title: "Histograma y KDE de Residuos",
+            x_label: "Residuos",
+            y_label: "Densidad",
+            show_grid: true,
+            show_legend: true,
+        },
+    )?
+    let max_acf_lag = if n > 20 { 16 } else { n / 2 }
+    let acf_vals = bstats.timeseries.acf(ols_m.residuals, std.f64.max(1.0, max_acf_lag.to_f64()).to_u64())?
+    let acf_svg = bstats.viz.svg_correlogram(
+        acf_vals,
+        n,
+        true,
+        bstats.viz.PlotConfig {
+            width: 760.0,
+            height: 420.0,
+            title: "ACF de Residuos OLS",
+            x_label: "Rezago",
+            y_label: "ACF",
+            show_grid: true,
+            show_legend: true,
+        },
+    )?
+    let corr_svg_opt: Option<str> = if p >= 2 {
+        let corr_m = bstats.descriptive.cor_matrix(x_mat, .Pearson)?
+        .Some(bstats.viz.svg_correlation_heatmap(
+            corr_m,
+            predictor_names,
+            bstats.viz.PlotConfig {
+                width: 640.0,
+                height: 500.0,
+                title: "Mapa de Calor — Correlacion de Predictores",
+                x_label: "",
+                y_label: "",
+                show_grid: false,
+                show_legend: true,
+            },
+        )?)
+    } else {
+        .None
+    }
+
+    let sb_sum = std.text.Builder.new()
+    sb_sum.push_str("Modelo OLS sobre `")
+    sb_sum.push_str(target_name)
+    sb_sum.push_str("` (n = ")
+    sb_sum.push_u64(n)
+    sb_sum.push_str(", R2 = ")
+    sb_sum.push_str(md_fmt_num(ols_m.r_squared, 4))
+    sb_sum.push_str(", R2 adj = ")
+    sb_sum.push_str(md_fmt_num(ols_m.adj_r_squared, 4))
+    sb_sum.push_str("). Normalidad SW p = ")
+    sb_sum.push_str(md_fmt_pval(sw.p_value))
+    sb_sum.push_str("; DW = ")
+    sb_sum.push_str(md_fmt_num(dw.statistic, 4))
+    sb_sum.push_str(" (p = ")
+    sb_sum.push_str(md_fmt_pval(dw.p_value))
+    sb_sum.push_str("); BP p = ")
+    sb_sum.push_str(md_fmt_pval(bp.p_value))
+    sb_sum.push_str("; White p = ")
+    sb_sum.push_str(md_fmt_pval(wt.p_value))
+    sb_sum.push_str("; RESET p = ")
+    sb_sum.push_str(md_fmt_pval(reset.p_value))
+    sb_sum.push_str(".")
+    let exec_sum = sb_sum.finish()
+
+    let dummy_artifacts = RegressionReportArtifacts {
+        lm_diagnostics_svg: lm_svg,
+        residuals_hist_svg: hist_svg,
+        residuals_acf_svg: acf_svg,
+        correlation_svg: corr_svg_opt,
+        markdown: "",
+    }
+    let report = RegressionReport {
+        dataset_name: ds.name.clone(),
+        target_name,
+        predictor_names,
+        n_obs: n,
+        ols: ols_m,
+        confint: ci,
+        vif: vif_opt,
+        condition: cond,
+        shapiro: sw,
+        jarque_bera: jb,
+        anderson_darling: ad,
+        dw,
+        bg,
+        bp,
+        white: wt,
+        reset,
+        hc1,
+        hc3,
+        hac,
+        max_leverage: max_lev,
+        max_cooks_d: max_cd,
+        executive_summary: exec_sum,
+        artifacts: dummy_artifacts,
+    }
+    let md = render_regression_markdown(report, "charts")
+    report.artifacts.markdown = md
+    report
+}
+
+/// Pure Markdown rendering of a RegressionReport.
+pub fn render_regression_markdown(report: RegressionReport, svg_dir_rel: str) -> str {
+    let dir = if svg_dir_rel.is_empty() { "." } else { svg_dir_rel }
+    let sb = std.text.Builder.new()
+    sb.push_str("# Informe de Diagnóstico Econométrico — ")
+    sb.push_str(report.dataset_name)
+    sb.push_str("\n\n")
+    sb.push_str("## 1. Resumen Ejecutivo\n\n")
+    sb.push_str(report.executive_summary)
+    sb.push_str("\n\n")
+
+    sb.push_str("## 2. Coeficientes OLS e Inferencia Robusta (HC1 / HC3 / HAC)\n\n")
+    sb.push_str("| Parámetro | Coef | SE OLS | SE HC1 | SE HC3 | SE HAC | p (OLS) | p (HC3) | IC Inf | IC Sup |\n")
+    sb.push_str("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n")
+    let offset: u64 = if report.ols.has_intercept { 1 } else { 0 }
+    for j in 0..report.ols.coefficients.len() {
+        let label = if report.ols.has_intercept && j == 0 {
+            "(Intercept)"
+        } else {
+            report.predictor_names[j - offset]
+        }
+        sb.push_str("| `")
+        sb.push_str(md_escape_cell(label))
+        sb.push_str("` | ")
+        sb.push_str(md_fmt_num(report.ols.coefficients[j], 4))
+        sb.push_str(" | ")
+        sb.push_str(md_fmt_num(report.ols.se[j], 4))
+        sb.push_str(" | ")
+        sb.push_str(md_fmt_num(report.hc1.se[j], 4))
+        sb.push_str(" | ")
+        sb.push_str(md_fmt_num(report.hc3.se[j], 4))
+        sb.push_str(" | ")
+        sb.push_str(md_fmt_num(report.hac.se[j], 4))
+        sb.push_str(" | ")
+        sb.push_str(md_fmt_pval(report.ols.p_values[j]))
+        sb.push_str(" | ")
+        sb.push_str(md_fmt_pval(report.hc3.p_values[j]))
+        sb.push_str(" | ")
+        sb.push_str(md_fmt_num(report.confint.lower[j], 4))
+        sb.push_str(" | ")
+        sb.push_str(md_fmt_num(report.confint.upper[j], 4))
+        sb.push_str(" |\n")
+    }
+    sb.push_str("\n")
+
+    sb.push_str("## 3. Diagnósticos Econométricos\n\n")
+    sb.push_str("| Prueba | Estadístico | Valor-p |\n")
+    sb.push_str("|---|---:|---:|\n")
+    sb.push_str("| Shapiro-Wilk | "); sb.push_str(md_fmt_num(report.shapiro.statistic, 4)); sb.push_str(" | "); sb.push_str(md_fmt_pval(report.shapiro.p_value)); sb.push_str(" |\n")
+    sb.push_str("| Jarque-Bera | "); sb.push_str(md_fmt_num(report.jarque_bera.statistic, 4)); sb.push_str(" | "); sb.push_str(md_fmt_pval(report.jarque_bera.p_value)); sb.push_str(" |\n")
+    sb.push_str("| Anderson-Darling | "); sb.push_str(md_fmt_num(report.anderson_darling.statistic, 4)); sb.push_str(" | "); sb.push_str(md_fmt_pval(report.anderson_darling.p_value)); sb.push_str(" |\n")
+    sb.push_str("| Durbin-Watson | "); sb.push_str(md_fmt_num(report.dw.statistic, 4)); sb.push_str(" | "); sb.push_str(md_fmt_pval(report.dw.p_value)); sb.push_str(" |\n")
+    sb.push_str("| Breusch-Godfrey | "); sb.push_str(md_fmt_num(report.bg.statistic, 4)); sb.push_str(" | "); sb.push_str(md_fmt_pval(report.bg.p_value)); sb.push_str(" |\n")
+    sb.push_str("| Breusch-Pagan | "); sb.push_str(md_fmt_num(report.bp.statistic, 4)); sb.push_str(" | "); sb.push_str(md_fmt_pval(report.bp.p_value)); sb.push_str(" |\n")
+    sb.push_str("| White | "); sb.push_str(md_fmt_num(report.white.statistic, 4)); sb.push_str(" | "); sb.push_str(md_fmt_pval(report.white.p_value)); sb.push_str(" |\n")
+    sb.push_str("| Ramsey RESET | "); sb.push_str(md_fmt_num(report.reset.statistic, 4)); sb.push_str(" | "); sb.push_str(md_fmt_pval(report.reset.p_value)); sb.push_str(" |\n\n")
+
+    sb.push_str("## 4. Multicolinealidad e Influencia\n\n")
+    sb.push_str("- Número de condición (kappa): `"); sb.push_str(md_fmt_num(report.condition.kappa, 4)); sb.push_str("`\n")
+    sb.push_str("- Leverage máximo: `"); sb.push_str(md_fmt_num(report.max_leverage, 4)); sb.push_str("`\n")
+    sb.push_str("- Distancia de Cook máxima: `"); sb.push_str(md_fmt_num(report.max_cooks_d, 4)); sb.push_str("`\n\n")
+    if report.vif is .Some(vr) {
+        sb.push_str("| Predictor | VIF | Tolerancia | R2 Aux |\n")
+        sb.push_str("|---|---:|---:|---:|\n")
+        for i in 0..report.predictor_names.len() {
+            sb.push_str("| `")
+            sb.push_str(md_escape_cell(report.predictor_names[i]))
+            sb.push_str("` | ")
+            sb.push_str(md_fmt_num(vr.vif[i], 4))
+            sb.push_str(" | ")
+            sb.push_str(md_fmt_num(vr.tolerance[i], 4))
+            sb.push_str(" | ")
+            sb.push_str(md_fmt_num(vr.r_squared[i], 4))
+            sb.push_str(" |\n")
+        }
+        sb.push_str("\n")
+    }
+
+    sb.push_str("## 5. Gráficos\n\n")
+    sb.push_str("![Diagnósticos OLS]("); sb.push_str(dir); sb.push_str("/lm_diagnostics.svg)\n\n")
+    sb.push_str("![Histograma y KDE]("); sb.push_str(dir); sb.push_str("/residuos_hist.svg)\n\n")
+    sb.push_str("![ACF de Residuos]("); sb.push_str(dir); sb.push_str("/residuos_acf.svg)\n\n")
+    if report.artifacts.correlation_svg is .Some(_) {
+        sb.push_str("![Mapa de Calor de Correlación]("); sb.push_str(dir); sb.push_str("/correlacion.svg)\n\n")
+    }
+    sb.finish()
+}
+
+/// Write RegressionReport SVGs and REPORT.md to output_dir.
+pub fn export_regression_report(
+    report: RegressionReport,
+    output_dir: str,
+) -> ExportedReport needs { std.sys.Fs } fails { std.sys.IoError } {
+    let charts_dir = "${output_dir}/charts"
+    std.sys.Fs.make_dir_all(charts_dir)?
+
+    let svg_paths: Vec<str> = Vec.new()
+    let lm_path = "${charts_dir}/lm_diagnostics.svg"
+    bstats.viz.write_svg(lm_path, report.artifacts.lm_diagnostics_svg)?
+    svg_paths.push(lm_path)
+
+    let hist_path = "${charts_dir}/residuos_hist.svg"
+    bstats.viz.write_svg(hist_path, report.artifacts.residuals_hist_svg)?
+    svg_paths.push(hist_path)
+
+    let acf_path = "${charts_dir}/residuos_acf.svg"
+    bstats.viz.write_svg(acf_path, report.artifacts.residuals_acf_svg)?
+    svg_paths.push(acf_path)
+
+    if report.artifacts.correlation_svg is .Some(cs) {
+        let corr_path = "${charts_dir}/correlacion.svg"
+        bstats.viz.write_svg(corr_path, cs)?
+        svg_paths.push(corr_path)
+    }
+
+    let md = render_regression_markdown(report, "charts")
+    let md_path = "${output_dir}/REPORT.md"
+    std.sys.Fs.write_atomic(md_path, std.bytes.of_str(md))?
+
+    ExportedReport {
+        markdown_path: md_path,
+        svg_paths,
+    }
+}

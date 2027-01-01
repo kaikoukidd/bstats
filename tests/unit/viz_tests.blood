@@ -1,0 +1,502 @@
+namespace bstats.viz_tests
+
+// Verification suite for bstats.viz (100% pure Blood SVG & terminal ASCII/Unicode):
+// - Structural XML well-formedness & balanced tag stack validation on all 9 SVG chart types + wrappers
+// - XML escaping, grid/legend toggle, NaN-safe decomposition polylines, and MemFs write_svg persistence
+
+priv fn count_occurrences(haystack: str, needle: str) -> u64 {
+    let hb = std.bytes.of_str(haystack)
+    let nb = std.bytes.of_str(needle)
+    let hn = hb.len()
+    let nn = nb.len()
+    if nn == 0 || nn > hn {
+        return 0
+    }
+    let count: u64 = 0
+    let i: u64 = 0
+    while i + nn <= hn {
+        let matched = true
+        for j in 0..nn {
+            if hb[i + j] != nb[j] {
+                matched = false
+                break
+            }
+        }
+        if matched {
+            count += 1
+            i += nn
+        } else {
+            i += 1
+        }
+    }
+    count
+}
+
+priv fn assert_valid_svg(svg: str) {
+    assert svg.starts_with("<?xml")
+    assert svg.contains("<svg xmlns=\"http://www.w3.org/2000/svg\"")
+    assert svg.contains("</svg>")
+    assert !svg.contains("NaN")
+    assert !svg.contains("Infinity")
+
+    // Parse tags and verify balanced opening/closing stack
+    let bytes = std.bytes.of_str(svg)
+    let n = bytes.len()
+    let stack: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < n {
+        if bytes[i] == '<' {
+            // Find matching '>' outside quotes
+            let in_quote: u8 = 0
+            let close_pos: u64 = i + 1
+            while close_pos < n {
+                let c = bytes[close_pos]
+                if in_quote != 0 {
+                    if c == in_quote {
+                        in_quote = 0
+                    }
+                } else {
+                    if c == '"' || c == '\'' {
+                        in_quote = c
+                    } else if c == '>' {
+                        break
+                    }
+                }
+                close_pos += 1
+            }
+            assert close_pos < n
+            assert in_quote == 0
+
+            if i + 1 < close_pos {
+                let first = bytes[i + 1]
+                // Skip <?...?> and <!...>
+                if first != '?' && first != '!' {
+                    if first == '/' {
+                        // Closing tag </name>
+                        let tb = std.text.Builder.new()
+                        let p = i + 2
+                        while p < close_pos && bytes[p] != ' ' && bytes[p] != '\t' && bytes[p] != '\n' {
+                            tb.push_byte(bytes[p])
+                            p += 1
+                        }
+                        let name = tb.finish()
+                        assert stack.len() > 0
+                        let top = stack[stack.len() - 1]
+                        assert top == name
+                        let _ = stack.pop() catch {
+                            std.NotFound => {
+                                assert false
+                                ""
+                            }
+                        }
+                    } else {
+                        let self_closing = bytes[close_pos - 1] == '/'
+                        if !self_closing {
+                            let tb = std.text.Builder.new()
+                            let p = i + 1
+                            while p < close_pos && bytes[p] != ' ' && bytes[p] != '\t' && bytes[p] != '\n' && bytes[p] != '/' {
+                                tb.push_byte(bytes[p])
+                                p += 1
+                            }
+                            let name = tb.finish()
+                            assert name.len() > 0
+                            stack.push(name)
+                        }
+                    }
+                }
+            }
+            i = close_pos + 1
+        } else {
+            i += 1
+        }
+    }
+    assert stack.len() == 0
+}
+
+test "escape_xml and PlotConfig grid/legend/title escaping" {
+    let esc = bstats.viz.escape_xml("A & B < C > \"D\" 'E'")
+    assert esc == "A &amp; B &lt; C &gt; &quot;D&quot; &apos;E&apos;"
+
+    let data: [f64; 10] = [1.2, 2.3, 2.5, 3.1, 3.4, 3.8, 4.0, 4.5, 5.1, 6.0]
+    let cfg_full = bstats.viz.PlotConfig {
+        width: 800.0,
+        height: 500.0,
+        title: "Hist & KDE <Test>",
+        x_label: "Value 'x'",
+        y_label: "Density \"y\"",
+        show_grid: true,
+        show_legend: true,
+    }
+    let s_full = bstats.viz.svg_histogram_kde(data, 5, cfg_full)?
+    assert_valid_svg(s_full)
+    assert s_full.contains("<g class=\"histogram\">")
+    assert s_full.contains("<rect ")
+    assert s_full.contains("<path class=\"kde\"")
+    assert s_full.contains("<g class=\"grid\"")
+    assert s_full.contains("<g class=\"axes\">")
+    assert s_full.contains("<g class=\"legend\">")
+    assert s_full.contains("Hist &amp; KDE &lt;Test&gt;")
+    assert s_full.contains("Value &apos;x&apos;")
+    assert s_full.contains("Density &quot;y&quot;")
+
+    let cfg_min = bstats.viz.PlotConfig {
+        width: 640.0,
+        height: 400.0,
+        title: "",
+        x_label: "",
+        y_label: "",
+        show_grid: false,
+        show_legend: false,
+    }
+    let s_min = bstats.viz.svg_histogram_kde(data, 5, cfg_min)?
+    assert_valid_svg(s_min)
+    assert !s_min.contains("<g class=\"grid\"")
+    assert !s_min.contains("<g class=\"legend\">")
+}
+
+test "svg_boxplot and svg_qq_plot structural elements" {
+    let cfg = bstats.viz.PlotConfig {
+        width: 720.0,
+        height: 450.0,
+        title: "Box & QQ",
+        x_label: "Group",
+        y_label: "Value",
+        show_grid: true,
+        show_legend: true,
+    }
+
+    let g1: Vec<f64> = [1.0, 2.0, 2.2, 2.5, 2.8, 3.0, 9.5]
+    let g2: Vec<f64> = [4.0, 4.5, 5.0, 5.2, 5.5, 6.0]
+    let groups: [Vec<f64>; 2] = [g1, g2]
+    let labels: [str; 2] = ["Grp <A>", "Grp & B"]
+    let box_svg = bstats.viz.svg_boxplot(groups, labels, cfg)?
+    assert_valid_svg(box_svg)
+    assert box_svg.contains("<rect ")
+    assert box_svg.contains("<line ")
+    assert box_svg.contains("<circle ")
+    assert box_svg.contains("Grp &lt;A&gt;")
+    assert box_svg.contains("Grp &amp; B")
+
+    let qq_data: [f64; 12] = [2.1, 2.5, 1.9, 2.8, 2.3, 2.0, 2.6, 2.4, 2.2, 2.7, 2.35, 2.45]
+    let qq_svg = bstats.viz.svg_qq_plot(qq_data, cfg)?
+    assert_valid_svg(qq_svg)
+    assert qq_svg.contains("<circle ")
+    assert qq_svg.contains("<line ")
+    assert qq_svg.contains("<g class=\"legend\">")
+}
+
+test "svg_forecast, svg_arima_forecast, svg_garch_forecast, and svg_garch_volatility" {
+    let cfg = bstats.viz.PlotConfig {
+        width: 800.0,
+        height: 500.0,
+        title: "Forecast",
+        x_label: "t",
+        y_label: "y",
+        show_grid: true,
+        show_legend: true,
+    }
+
+    let hist: [f64; 24] = [
+        2.4, 2.4, 2.4, 2.2, 2.1, 1.5, 2.3, 2.3, 2.5, 2.0, 1.9, 1.7,
+        2.2, 1.8, 3.2, 3.2, 2.7, 2.2, 2.2, 1.9, 1.9, 1.8, 2.7, 3.0
+    ]
+    let fc_pts: [f64; 3] = [2.8, 2.6, 2.5]
+    let lo1: Vec<f64> = [2.4, 2.1, 1.9]
+    let hi1: Vec<f64> = [3.2, 3.1, 3.1]
+    let lo_bands: [Vec<f64>; 1] = [lo1]
+    let hi_bands: [Vec<f64>; 1] = [hi1]
+    let b_labels: [str; 1] = ["95% CI"]
+    let fc_svg = bstats.viz.svg_forecast(hist, fc_pts, lo_bands, hi_bands, b_labels, cfg)?
+    assert_valid_svg(fc_svg)
+    assert fc_svg.contains("<polygon ")
+    assert fc_svg.contains("<polyline ")
+    assert fc_svg.contains("95% CI")
+
+    // ARIMA convenience wrapper
+    let ar_mod = bstats.timeseries.arima_fit(hist, bstats.timeseries.ArimaOrder { p: 1, d: 0, q: 0 }, true)?
+    let lvls: [f64; 2] = [80.0, 95.0]
+    let ar_fc = bstats.timeseries.arima_forecast(ar_mod, 4, lvls)?
+    let ar_svg = bstats.viz.svg_arima_forecast(hist, ar_fc, cfg)?
+    assert_valid_svg(ar_svg)
+    assert count_occurrences(ar_svg, "<polygon ") >= 2
+    assert ar_svg.contains("<polyline ")
+
+    // GARCH convenience wrappers (mean+95% CI and conditional volatility)
+    let ret: [f64; 30] = [
+        -0.56, -0.22,  1.38,  0.07,  0.12,  1.46,  0.45, -1.17, -0.67, -0.42,
+         1.08,  0.33,  0.35,  0.09, -0.44,  1.38,  0.45, -1.71,  0.74, -0.47,
+        -1.01, -0.21, -0.92, -0.66, -0.55, -1.44,  0.82,  0.15, -1.02,  1.16
+    ]
+    let g_mod = bstats.timeseries.garch_fit(ret, 1, 1, false)?
+    let g_fc = bstats.timeseries.garch_forecast(g_mod, 5)?
+    let g_fc_svg = bstats.viz.svg_garch_forecast(ret, g_fc, cfg)?
+    assert_valid_svg(g_fc_svg)
+    assert g_fc_svg.contains("<polygon ")
+    assert g_fc_svg.contains("<polyline ")
+
+    let g_vol_svg = bstats.viz.svg_garch_volatility(g_mod.sigma_t, g_fc, cfg)?
+    assert_valid_svg(g_vol_svg)
+    assert g_vol_svg.contains("<polyline ")
+}
+
+test "svg_correlogram and svg_decomposition (NaN-safe panels)" {
+    let cfg = bstats.viz.PlotConfig {
+        width: 800.0,
+        height: 600.0,
+        title: "TS Diagnostics",
+        x_label: "Lag / Time",
+        y_label: "Value",
+        show_grid: true,
+        show_legend: true,
+    }
+
+    let x: [f64; 16] = [
+        10.2, 14.5, 18.1, 12.4,
+        12.5, 16.8, 20.3, 14.6,
+        14.8, 19.1, 22.7, 16.9,
+        17.0, 21.4, 24.9, 19.1
+    ]
+    let ac = bstats.timeseries.acf(x, 6)?
+    let corr_svg0 = bstats.viz.svg_correlogram(ac, 16, true, cfg)?
+    assert_valid_svg(corr_svg0)
+    assert corr_svg0.contains("stroke-dasharray")
+    assert corr_svg0.contains("<line ")
+
+    let pc = bstats.timeseries.pacf(x, 6)?
+    let corr_svg1 = bstats.viz.svg_correlogram(pc, 16, false, cfg)?
+    assert_valid_svg(corr_svg1)
+    assert corr_svg1.contains("stroke-dasharray")
+
+    // Classical decomposition has leading/trailing NaNs in trend & remainder -> must emit 4 panels and zero "NaN"
+    let dec = bstats.timeseries.decompose_classical(x, 4, bstats.timeseries.DecomposeType.Additive)?
+    assert std.f64.is_nan(dec.trend[0])
+    let dec_svg = bstats.viz.svg_decomposition(dec, cfg)?
+    assert_valid_svg(dec_svg)
+    assert count_occurrences(dec_svg, "<g class=\"panel\">") == 4
+    assert dec_svg.contains("<polyline ")
+}
+
+test "svg_scatter_regression, svg_residuals_fitted, and svg_cluster_2d (with/without centroids)" {
+    let cfg = bstats.viz.PlotConfig {
+        width: 750.0,
+        height: 480.0,
+        title: "Regression & Multivariate",
+        x_label: "X",
+        y_label: "Y",
+        show_grid: true,
+        show_legend: true,
+    }
+
+    let x: [f64; 6] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    let y: [f64; 6] = [2.1, 3.9, 6.2, 7.8, 10.1, 12.2]
+    let ols_m = bstats.regression.ols_simple(x, y)?
+
+    let sc_svg = bstats.viz.svg_scatter_regression(x, y, ols_m.coefficients[1], ols_m.coefficients[0], cfg)?
+    assert_valid_svg(sc_svg)
+    assert sc_svg.contains("<circle ")
+    assert sc_svg.contains("<line ")
+    assert sc_svg.contains("<g class=\"legend\">")
+
+    let rf_svg = bstats.viz.svg_residuals_fitted(ols_m.fitted, ols_m.residuals, cfg)?
+    assert_valid_svg(rf_svg)
+    assert rf_svg.contains("<circle ")
+    assert rf_svg.contains("stroke-dasharray")
+
+    // Cluster 2D with 12 clusters (tests palette modulo wraparound) & centroids
+    let cxs: Vec<f64> = Vec.with_capacity(12)
+    let cys: Vec<f64> = Vec.with_capacity(12)
+    let lbls: Vec<u64> = Vec.with_capacity(12)
+    for i in 0..12 {
+        cxs.push(i.to_f64())
+        cys.push((i * 2).to_f64())
+        lbls.push(i)
+    }
+    let cent_x: [f64; 2] = [2.0, 9.0]
+    let cent_y: [f64; 2] = [4.0, 18.0]
+    let cl_svg = bstats.viz.svg_cluster_2d(cxs, cys, lbls, cent_x, cent_y, cfg)?
+    assert_valid_svg(cl_svg)
+    assert cl_svg.contains("<circle ")
+    assert cl_svg.contains("<polygon ")
+    assert cl_svg.contains("<g class=\"legend\">")
+
+    // Cluster 2D with empty centroids (e.g. pure PCA 2D projection)
+    let empty_c: [f64; 0] = []
+    let pca_svg = bstats.viz.svg_cluster_2d(cxs, cys, lbls, empty_c, empty_c, cfg)?
+    assert_valid_svg(pca_svg)
+    assert pca_svg.contains("<circle ")
+}
+
+test "ascii_series, ascii_histogram, write_svg with MemFs, and viz error edge cases" {
+    let vals: [f64; 10] = [1.0, 3.0, 2.0, 5.0, 4.0, 7.0, 6.0, 8.0, 7.5, 9.0]
+    let aser = bstats.viz.ascii_series(vals, 30, 8, "Series Title")?
+    assert !aser.is_empty()
+    assert aser.contains("Series Title")
+    assert aser.contains("\n")
+    assert aser.contains("│")
+    assert aser.contains("─")
+    assert aser.contains("┤")
+    assert aser.contains("┬")
+    assert aser.contains("•")
+    assert aser.contains("n=10")
+    assert aser.contains("min=")
+    assert aser.contains("mean=")
+    assert aser.contains("max=")
+    assert aser.contains("╭") || aser.contains("╮") || aser.contains("╰") || aser.contains("╯")
+
+    let signed_vals: [f64; 8] = [-2.5, 1.2, -0.8, 3.0, -1.5, 0.5, 2.2, -2.0]
+    let asign = bstats.viz.ascii_series(signed_vals, 40, 10, "Signed Residuals")?
+    assert asign.contains("┄")
+    assert asign.contains("y=0")
+
+    let ahist = bstats.viz.ascii_histogram(vals, 4, 24, "Hist Title")?
+    assert !ahist.is_empty()
+    assert ahist.contains("Hist Title")
+    assert ahist.contains("\n")
+    assert ahist.contains("█") || ahist.contains("▌")
+
+    let cfg = bstats.viz.PlotConfig {
+        width: 600.0,
+        height: 400.0,
+        title: "MemFs Test",
+        x_label: "x",
+        y_label: "y",
+        show_grid: true,
+        show_legend: true,
+    }
+    let svg = bstats.viz.svg_qq_plot(vals, cfg)?
+    provide { std.sys.MemFs() } {
+        bstats.viz.write_svg("plot.svg", svg)?
+        let read_back = std.sys.Fs.read_regular_bounded("plot.svg", 1048576)?
+        assert read_back.to_str()? == svg
+    }
+
+    // Error cases: EmptyInput, ContainsNan, invalid width/height
+    let empty_xs: [f64; 0] = []
+    let e1 = try { bstats.viz.svg_histogram_kde(empty_xs, 5, cfg)? }
+    match move e1 { .Ok(_) => assert false, .Err(e) => match e { .EmptyInput { context: _ } => {}, _ => assert false } }
+
+    let nan_xs: [f64; 3] = [1.0, std.f64.NAN, 2.0]
+    let e2 = try { bstats.viz.svg_qq_plot(nan_xs, cfg)? }
+    match move e2 { .Ok(_) => assert false, .Err(e) => match e { .ContainsNan { context: _ } => {}, _ => assert false } }
+
+    let bad_cfg = bstats.viz.PlotConfig {
+        width: 0.0,
+        height: 400.0,
+        title: "",
+        x_label: "",
+        y_label: "",
+        show_grid: true,
+        show_legend: true,
+    }
+    let e3 = try { bstats.viz.svg_qq_plot(vals, bad_cfg)? }
+    match move e3 { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
+}
+
+test "svg_correlation_heatmap renders valid SVG and rejects invalid inputs" {
+    let cor_data: Vec<f64> = [
+        1.0,  0.85, -0.72,
+        0.85, 1.0,  -0.40,
+       -0.72, -0.40, 1.0,
+    ]
+    let cor = bstats.core.Matrix.from_vec(3, 3, move cor_data)?
+    let labels: [str; 3] = ["A & B", "X < 1", "Y"]
+    let cfg = bstats.viz.PlotConfig {
+        width: 640.0,
+        height: 520.0,
+        title: "Corr Matrix",
+        x_label: "",
+        y_label: "",
+        show_grid: false,
+        show_legend: true,
+    }
+    let svg = bstats.viz.svg_correlation_heatmap(cor, labels, cfg)?
+    assert_valid_svg(svg)
+    assert svg.contains("<g class=\"heatmap\">")
+    assert svg.contains("<g class=\"legend\">")
+    assert svg.contains("A &amp; B")
+    assert svg.contains("X &lt; 1")
+    // 1 background + 9 cells + 20 legend gradient + 1 legend border = 31 rects
+    assert count_occurrences(svg, "<rect ") >= 10
+    assert svg.contains("0.85")
+    assert svg.contains("-0.72")
+
+    // Error: non-square matrix
+    let rect_data: Vec<f64> = [1.0, 0.2, 0.3, 0.4, 0.5, 1.0]
+    let rect_m = bstats.core.Matrix.from_vec(2, 3, move rect_data)?
+    let e_ns = try { bstats.viz.svg_correlation_heatmap(rect_m, ["A", "B"], cfg)? }
+    match move e_ns { .Ok(_) => assert false, .Err(e) => match e { .DimensionMismatch { rows_a: _, cols_a: _, rows_b: _, cols_b: _ } => {}, _ => assert false } }
+
+    // Error: label length mismatch
+    let e_ll = try { bstats.viz.svg_correlation_heatmap(cor, ["A", "B"], cfg)? }
+    match move e_ll { .Ok(_) => assert false, .Err(e) => match e { .InvalidLength { expected: _, got: _, context: _ } => {}, _ => assert false } }
+}
+
+
+test "svg_scatter_matrix renders valid SVG pairs plot and rejects invalid inputs" {
+    let cols: Vec<Vec<f64>> = [
+        [1.0, 2.0, 3.0, 4.0, 5.0],
+        [2.1, 3.9, 6.2, 7.8, 10.1],
+        [5.0, 3.0, 4.0, 2.0, 1.0],
+    ]
+    let labels: [str; 3] = ["X & 1", "Y", "Z < 0"]
+    let cfg = bstats.viz.PlotConfig {
+        width: 680.0,
+        height: 540.0,
+        title: "Pairs Matrix",
+        x_label: "",
+        y_label: "",
+        show_grid: true,
+        show_legend: false,
+    }
+    let svg = bstats.viz.svg_scatter_matrix(cols, labels, cfg)?
+    assert_valid_svg(svg)
+    assert svg.contains("<g class=\"scatter-matrix\">")
+    assert svg.contains("X &amp; 1")
+    assert svg.contains("Z &lt; 0")
+    // 6 off-diagonal cells * 5 points = 30 circles
+    assert count_occurrences(svg, "<circle ") == 30
+    assert svg.contains("r=")
+
+    // Error: < 2 columns
+    let e_few = try { bstats.viz.svg_scatter_matrix([[1.0, 2.0, 3.0]], ["Only"], cfg)? }
+    match move e_few { .Ok(_) => assert false, .Err(e) => match e { .InsufficientData { min_required: _, got: _, context: _ } => {}, _ => assert false } }
+
+    // Error: label count mismatch
+    let e_lbl = try { bstats.viz.svg_scatter_matrix(cols, ["A", "B"], cfg)? }
+    match move e_lbl { .Ok(_) => assert false, .Err(e) => match e { .InvalidLength { expected: _, got: _, context: _ } => {}, _ => assert false } }
+}
+
+
+test "svg_line_series renders valid SVG with zero line, markers, single-point, and errors" {
+    let x: [f64; 6] = [1990.0, 1991.0, 1992.0, 1993.0, 1994.0, 1995.0]
+    let y: [f64; 6] = [-1.5, 0.8, 2.3, -0.4, 1.1, -0.9]
+    let cfg = bstats.viz.PlotConfig {
+        width: 720.0,
+        height: 400.0,
+        title: "Residuals & Time",
+        x_label: "Year",
+        y_label: "Value",
+        show_grid: true,
+        show_legend: true,
+    }
+    let svg = bstats.viz.svg_line_series(x, y, cfg)?
+    assert_valid_svg(svg)
+    assert svg.contains("<g class=\"series\">")
+    assert svg.contains("<polyline ")
+    assert count_occurrences(svg, "<circle ") == 6
+    assert svg.contains("stroke-dasharray")
+    assert svg.contains("Residuals &amp; Time")
+    assert svg.contains("<g class=\"legend\">")
+
+    // Single point: no polyline, one circle
+    let svg1 = bstats.viz.svg_line_series([2000.0], [5.0], cfg)?
+    assert_valid_svg(svg1)
+    assert !svg1.contains("<polyline ")
+    assert count_occurrences(svg1, "<circle ") == 1
+
+    // Error paths
+    let e_empty = try { bstats.viz.svg_line_series([], [], cfg)? }
+    match move e_empty { .Ok(_) => assert false, .Err(e) => match e { .EmptyInput { context: _ } => {}, _ => assert false } }
+    let e_len = try { bstats.viz.svg_line_series([1.0, 2.0], [3.0], cfg)? }
+    match move e_len { .Ok(_) => assert false, .Err(e) => match e { .InvalidLength { expected: _, got: _, context: _ } => {}, _ => assert false } }
+}

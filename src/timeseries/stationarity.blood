@@ -1,0 +1,456 @@
+namespace bstats.timeseries
+
+@derive(Copy, Eq, Show)
+pub enum KpssNull {
+    Level
+    Trend
+}
+
+@derive(Copy, Eq, Show)
+pub enum AdfType {
+    None
+    Drift
+    Trend
+}
+
+priv fn linear_interp_clamped(xs: [f64], ys: [f64], x_val: f64) -> f64 {
+    let n = xs.len()
+    let asc = xs[0] <= xs[n - 1]
+    if asc {
+        if x_val <= xs[0] {
+            return ys[0]
+        }
+        if x_val >= xs[n - 1] {
+            return ys[n - 1]
+        }
+        for i in 0..(n - 1) {
+            if x_val >= xs[i] && x_val <= xs[i + 1] {
+                let dx = xs[i + 1] - xs[i]
+                if dx == 0.0 {
+                    return ys[i]
+                }
+                let t = (x_val - xs[i]) / dx
+                return ys[i] + t * (ys[i + 1] - ys[i])
+            }
+        }
+        return ys[n - 1]
+    } else {
+        if x_val >= xs[0] {
+            return ys[0]
+        }
+        if x_val <= xs[n - 1] {
+            return ys[n - 1]
+        }
+        for i in 0..(n - 1) {
+            if x_val <= xs[i] && x_val >= xs[i + 1] {
+                let dx = xs[i + 1] - xs[i]
+                if dx == 0.0 {
+                    return ys[i]
+                }
+                let t = (x_val - xs[i]) / dx
+                return ys[i] + t * (ys[i + 1] - ys[i])
+            }
+        }
+        return ys[n - 1]
+    }
+}
+
+priv fn back_sub_upper(r: bstats.core.Matrix, rhs: [f64]) -> Vec<f64> fails { bstats.core.StatsError } {
+    let p = r.cols
+    let sol: Vec<f64> = Vec.filled(p, 0.0)
+    loop (step: u64 = p) {
+        if step == 0 {
+            break
+        }
+        let i = step - 1
+        let diag = r.data[i * p + i]
+        if std.f64.abs(diag) <= 1e-12 {
+            fail bstats.core.StatsError.SingularMatrix { context: "adf_test: singular regression matrix" }
+        }
+        let acc = rhs[i]
+        for j in (i + 1)..p {
+            acc -= r.data[i * p + j] * sol[j]
+        }
+        sol[i] = acc / diag
+        continue(i)
+    }
+    sol
+}
+
+priv fn r_inv_diag_entry(r: bstats.core.Matrix, target_col: u64) -> f64 fails { bstats.core.StatsError } {
+    let p = r.cols
+    let xtx_inv_diag: f64 = 0.0
+    for col in target_col..p {
+        // Solve R * v = e_col, we only need v[target_col]
+        let v: Vec<f64> = Vec.filled(p, 0.0)
+        loop (step: u64 = col + 1) {
+            if step == 0 {
+                break
+            }
+            let row = step - 1
+            let diag = r.data[row * p + row]
+            if std.f64.abs(diag) <= 1e-12 {
+                fail bstats.core.StatsError.SingularMatrix { context: "adf_test: singular R matrix" }
+            }
+            let acc = if row == col { 1.0 } else { 0.0 }
+            for k in (row + 1)..(col + 1) {
+                acc -= r.data[row * p + k] * v[k]
+            }
+            v[row] = acc / diag
+            if row == target_col {
+                break
+            }
+            continue(row)
+        }
+        xtx_inv_diag += v[target_col] * v[target_col]
+    }
+    xtx_inv_diag
+}
+
+pub fn adf_test_with(
+    x: [f64],
+    kind: AdfType,
+    max_lag: Option<u64>,
+) -> bstats.tests.TestResult fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x, "adf_test")?
+    bstats.core.check_finite(x, "adf_test")?
+    let n = x.len()
+    let n_det: u64 = match kind {
+        .None => 0,
+        .Drift => 1,
+        .Trend => 2,
+    }
+    let min_base = 3 + n_det
+    if n < min_base {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: min_base,
+            got: n,
+            context: "adf_test",
+        }
+    }
+
+    let k = match max_lag {
+        .Some(kl) => kl,
+        .None => std.f64.floor(std.f64.pow((n - 1).to_f64(), 1.0 / 3.0)).to_u64(),
+    }
+
+    let p_reg = 1 + n_det + k
+    let min_n = k + 1 + p_reg + 1
+    if n < min_n {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: min_n,
+            got: n,
+            context: "adf_test",
+        }
+    }
+
+    let y = diff(x, 1, 1)?
+    let n_y = y.len()
+    let n_reg = n_y - k
+    let x_data: Vec<f64> = Vec.with_capacity(n_reg * p_reg)
+    let yt: Vec<f64> = Vec.with_capacity(n_reg)
+
+    for i in 0..n_reg {
+        yt.push(y[i + k])
+        match kind {
+            .None => {
+                x_data.push(x[i + k])
+            }
+            .Drift => {
+                x_data.push(1.0)
+                x_data.push(x[i + k])
+            }
+            .Trend => {
+                x_data.push(1.0)
+                x_data.push(x[i + k])
+                x_data.push((i + k + 1).to_f64())
+            }
+        }
+        for j in 1..=k {
+            x_data.push(y[i + k - j])
+        }
+    }
+
+    let x_mat = bstats.core.Matrix { rows: n_reg, cols: p_reg, data: x_data }
+    let qr_res = bstats.linalg.qr(x_mat)?
+    let qt = bstats.linalg.transpose(qr_res.q)
+    let qty = bstats.linalg.matvec(qt, yt)?
+    let beta = back_sub_upper(qr_res.r, qty)?
+    let fitted = bstats.linalg.matvec(x_mat, beta)?
+
+    let rss: f64 = 0.0
+    for i in 0..n_reg {
+        let e = yt[i] - fitted[i]
+        rss += e * e
+    }
+    let df_res = (n_reg - p_reg).to_f64()
+    let sigma2 = rss / df_res
+    if sigma2 <= 1e-30 {
+        fail bstats.core.StatsError.ZeroVariance { context: "adf_test: zero residual variance" }
+    }
+    let gamma_col: u64 = match kind {
+        .None => 0,
+        .Drift => 1,
+        .Trend => 1,
+    }
+    let inv_gg = r_inv_diag_entry(qr_res.r, gamma_col)?
+    let se_g = std.f64.sqrt(sigma2 * inv_gg)
+    if se_g <= 0.0 || !std.f64.is_finite(se_g) {
+        fail bstats.core.StatsError.ZeroVariance { context: "adf_test: degenerate standard error" }
+    }
+    let stat = beta[gamma_col] / se_g
+
+    // Fuller (1976) Table 8.5.2 critical values matching R tseries::adf.test / aTSA::adf.test
+    let table_t: Vec<f64> = [25.0, 50.0, 100.0, 250.0, 500.0, 100000.0]
+    let table_p: Vec<f64> = [0.01, 0.025, 0.05, 0.1, 0.9, 0.95, 0.975, 0.99]
+    let cols: Vec<Vec<f64>> = match kind {
+        .None => [
+            [-2.66, -2.62, -2.60, -2.58, -2.58, -2.58],
+            [-2.26, -2.25, -2.24, -2.23, -2.23, -2.23],
+            [-1.95, -1.95, -1.95, -1.95, -1.95, -1.95],
+            [-1.60, -1.61, -1.61, -1.62, -1.62, -1.62],
+            [0.92, 0.91, 0.90, 0.89, 0.89, 0.89],
+            [1.33, 1.31, 1.29, 1.29, 1.28, 1.28],
+            [1.70, 1.66, 1.64, 1.63, 1.62, 1.62],
+            [2.16, 2.08, 2.03, 2.01, 2.00, 2.00],
+        ],
+        .Drift => [
+            [-3.75, -3.58, -3.51, -3.46, -3.44, -3.43],
+            [-3.33, -3.22, -3.17, -3.14, -3.13, -3.12],
+            [-3.00, -2.93, -2.89, -2.88, -2.87, -2.86],
+            [-2.63, -2.60, -2.58, -2.57, -2.57, -2.57],
+            [-0.37, -0.40, -0.42, -0.42, -0.43, -0.44],
+            [0.00, -0.03, -0.05, -0.07, -0.07, -0.07],
+            [0.34, 0.29, 0.26, 0.24, 0.24, 0.23],
+            [0.72, 0.66, 0.63, 0.62, 0.61, 0.60],
+        ],
+        .Trend => [
+            [-4.38, -4.15, -4.04, -3.99, -3.98, -3.96],
+            [-3.95, -3.80, -3.73, -3.69, -3.68, -3.66],
+            [-3.60, -3.50, -3.45, -3.43, -3.42, -3.41],
+            [-3.24, -3.18, -3.15, -3.13, -3.13, -3.12],
+            [-1.14, -1.19, -1.22, -1.23, -1.24, -1.25],
+            [-0.80, -0.87, -0.90, -0.92, -0.93, -0.94],
+            [-0.50, -0.58, -0.62, -0.64, -0.65, -0.66],
+            [-0.15, -0.24, -0.28, -0.31, -0.32, -0.33],
+        ],
+    }
+    let ny_f = n_y.to_f64()
+    let table_ipl: Vec<f64> = Vec.with_capacity(8)
+    for c_idx in 0..8 {
+        table_ipl.push(linear_interp_clamped(table_t, cols[c_idx], ny_f))
+    }
+    let p_val = linear_interp_clamped(table_ipl, table_p, stat)
+
+    bstats.tests.TestResult {
+        statistic: stat,
+        p_value: std.f64.clamp(p_val, 0.0, 1.0),
+        df1: .Some(k.to_f64()),
+        df2: .None,
+        estimate: .None,
+        ci_lower: .None,
+        ci_upper: .None,
+        method: "Augmented Dickey-Fuller Test",
+    }
+}
+
+pub fn adf_test(
+    x: [f64],
+    max_lag: Option<u64>,
+) -> bstats.tests.TestResult fails { bstats.core.StatsError } {
+    adf_test_with(x, .Trend, max_lag)?
+}
+
+pub fn kpss_test(
+    x: [f64],
+    null_type: KpssNull,
+    lshort: bool,
+) -> bstats.tests.TestResult fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x, "kpss_test")?
+    bstats.core.check_finite(x, "kpss_test")?
+    let min_req: u64 = match null_type {
+        .Level => 2,
+        .Trend => 3,
+    }
+    bstats.core.check_min_len(x, min_req, "kpss_test")?
+
+    let n = x.len()
+    let nf = n.to_f64()
+    let resid: Vec<f64> = Vec.with_capacity(n)
+
+    match null_type {
+        .Level => {
+            let m = bstats.descriptive.mean(x)?
+            for v in x {
+                resid.push(v - m)
+            }
+        }
+        .Trend => {
+            // OLS of x on 1 + t (t = 1..n)
+            let mean_t = 0.5 * (nf + 1.0)
+            let mean_x = bstats.descriptive.mean(x)?
+            let sxx: f64 = 0.0
+            let sxy: f64 = 0.0
+            for i in 0..n {
+                let dt = (i + 1).to_f64() - mean_t
+                sxx += dt * dt
+                sxy += dt * (x[i] - mean_x)
+            }
+            let slope = sxy / sxx
+            let intercept = mean_x - slope * mean_t
+            for i in 0..n {
+                let pred = intercept + slope * (i + 1).to_f64()
+                resid.push(x[i] - pred)
+            }
+        }
+    }
+
+    let ss_e: f64 = 0.0
+    let cum_sum: f64 = 0.0
+    let sum_s2: f64 = 0.0
+    for e in resid {
+        ss_e += e * e
+        cum_sum += e
+        sum_s2 += cum_sum * cum_sum
+    }
+    if ss_e <= 1e-30 {
+        fail bstats.core.StatsError.ZeroVariance { context: "kpss_test: zero residual variance" }
+    }
+
+    let eta = sum_s2 / (nf * nf)
+    let mult: f64 = if lshort { 4.0 } else { 12.0 }
+    let lag = std.f64.floor(mult * std.f64.pow(nf / 100.0, 0.25)).to_u64()
+    if lag >= n {
+        lag = n - 1
+    }
+
+    let s2 = ss_e / nf
+    let lf = (lag + 1).to_f64()
+    for j in 1..=lag {
+        let w = 1.0 - j.to_f64() / lf
+        let cov_j: f64 = 0.0
+        for t in j..n {
+            cov_j += resid[t] * resid[t - j]
+        }
+        s2 += 2.0 * w * cov_j / nf
+    }
+    if s2 <= 1e-30 {
+        fail bstats.core.StatsError.ZeroVariance { context: "kpss_test: non-positive long-run variance" }
+    }
+    let stat = eta / s2
+
+    let table_p: Vec<f64> = [0.01, 0.025, 0.05, 0.1]
+    let table_crit: Vec<f64> = match null_type {
+        .Level => [0.739, 0.574, 0.463, 0.347],
+        .Trend => [0.216, 0.176, 0.146, 0.119],
+    }
+    let p_val = linear_interp_clamped(table_crit, table_p, stat)
+    let method_name = match null_type {
+        .Level => "KPSS Test for Level Stationarity",
+        .Trend => "KPSS Test for Trend Stationarity",
+    }
+
+    bstats.tests.TestResult {
+        statistic: stat,
+        p_value: std.f64.clamp(p_val, 0.0, 1.0),
+        df1: .Some(lag.to_f64()),
+        df2: .None,
+        estimate: .None,
+        ci_lower: .None,
+        ci_upper: .None,
+        method: method_name,
+    }
+}
+
+pub fn ljung_box(
+    x: [f64],
+    lag: u64,
+    fitdf: u64,
+) -> bstats.tests.TestResult fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x, "ljung_box")?
+    bstats.core.check_finite(x, "ljung_box")?
+    bstats.core.check_min_len(x, 2, "ljung_box")?
+    let n = x.len()
+    if lag == 0 || lag >= n {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "lag",
+            message: "lag must be in 1..x.len()",
+        }
+    }
+    if lag <= fitdf {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "fitdf",
+            message: "lag must be strictly greater than fitdf",
+        }
+    }
+
+    let r = acf(x, lag)?
+    let nf = n.to_f64()
+    let acc: f64 = 0.0
+    for k in 1..=lag {
+        let rk = r[k]
+        acc += (rk * rk) / (nf - k.to_f64())
+    }
+    let q_stat = nf * (nf + 2.0) * acc
+    let df = (lag - fitdf).to_f64()
+    let p_val = bstats.distributions.gammainc_upper(0.5 * df, 0.5 * q_stat)?
+
+    bstats.tests.TestResult {
+        statistic: q_stat,
+        p_value: std.f64.clamp(p_val, 0.0, 1.0),
+        df1: .Some(df),
+        df2: .None,
+        estimate: .None,
+        ci_lower: .None,
+        ci_upper: .None,
+        method: "Box-Ljung test",
+    }
+}
+
+
+/// Box-Pierce portmanteau test for residual autocorrelation matching
+/// stats::Box.test(x, lag = lag, type = "Box-Pierce", fitdf = fitdf).
+pub fn box_pierce(
+    x: [f64],
+    lag: u64,
+    fitdf: u64,
+) -> bstats.tests.TestResult fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x, "box_pierce")?
+    bstats.core.check_finite(x, "box_pierce")?
+    bstats.core.check_min_len(x, 2, "box_pierce")?
+    let n = x.len()
+    if lag == 0 || lag >= n {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "lag",
+            message: "lag must be in 1..x.len()",
+        }
+    }
+    if lag <= fitdf {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "fitdf",
+            message: "lag must be strictly greater than fitdf",
+        }
+    }
+
+    let r = acf(x, lag)?
+    let nf = n.to_f64()
+    let acc: f64 = 0.0
+    for k in 1..=lag {
+        let rk = r[k]
+        acc += rk * rk
+    }
+    let q_stat = nf * acc
+    let df = (lag - fitdf).to_f64()
+    let p_val = bstats.distributions.gammainc_upper(0.5 * df, 0.5 * q_stat)?
+
+    bstats.tests.TestResult {
+        statistic: q_stat,
+        p_value: std.f64.clamp(p_val, 0.0, 1.0),
+        df1: .Some(df),
+        df2: .None,
+        estimate: .None,
+        ci_lower: .None,
+        ci_upper: .None,
+        method: "Box-Pierce test",
+    }
+}

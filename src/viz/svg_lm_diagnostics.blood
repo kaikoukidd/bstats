@@ -1,0 +1,385 @@
+namespace bstats.viz
+
+priv fn lm_sorted_pairs(xs: [f64], ys: [f64]) -> (Vec<f64>, Vec<f64>) {
+    let n = xs.len()
+    let order: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n { order.push(i) }
+    order.sort_by { a, b =>
+        if xs[a] < xs[b] { .Less } else if xs[a] > xs[b] { .Greater } else { .Equal }
+    }
+    let sx: Vec<f64> = Vec.with_capacity(n)
+    let sy: Vec<f64> = Vec.with_capacity(n)
+    for idx in order {
+        sx.push(xs[idx])
+        sy.push(ys[idx])
+    }
+    (sx, sy)
+}
+
+priv fn push_smooth_curve(
+    mut sb: std.text.Builder,
+    xs: [f64],
+    ys: [f64],
+    x_min: f64,
+    x_max: f64,
+    y_min: f64,
+    y_max: f64,
+    pb: PlotBounds,
+) {
+    let n = xs.len()
+    if n < 4 {
+        return
+    }
+    let (sx, sy) = lm_sorted_pairs(xs, ys)
+    let bins: u64 = if n >= 25 { 7 } else if n >= 10 { 5 } else { 3 }
+    let pts_x: Vec<f64> = Vec.new()
+    let pts_y: Vec<f64> = Vec.new()
+    for b in 0..bins {
+        let lo = (b * n) / bins
+        let hi = ((b + 1) * n) / bins
+        if hi <= lo { continue }
+        let mx: f64 = 0.0
+        let my: f64 = 0.0
+        for i in lo..hi {
+            mx += sx[i]
+            my += sy[i]
+        }
+        let cnt = (hi - lo).to_f64()
+        pts_x.push(mx / cnt)
+        pts_y.push(my / cnt)
+    }
+    if pts_x.len() < 2 { return }
+    sb.push_str("<polyline fill=\"none\" stroke=\"#dc2626\" stroke-width=\"1.6\" points=\"")
+    for i in 0..pts_x.len() {
+        if i > 0 { sb.push_str(" ") }
+        sb.push_str(fmt_coord(map_x(pts_x[i], x_min, x_max, pb)))
+        sb.push_str(",")
+        sb.push_str(fmt_coord(map_y(pts_y[i], y_min, y_max, pb)))
+    }
+    sb.push_str("\"/>\n")
+}
+
+priv fn push_panel_frame(
+    mut sb: std.text.Builder,
+    pb: PlotBounds,
+    title: str,
+    x_lbl: str,
+    y_lbl: str,
+    x_min: f64,
+    x_max: f64,
+    y_min: f64,
+    y_max: f64,
+    show_grid: bool,
+) {
+    sb.push_str("<g class=\"panel\">\n")
+    sb.push_str("<rect x=\"")
+    sb.push_str(fmt_coord(pb.x))
+    sb.push_str("\" y=\"")
+    sb.push_str(fmt_coord(pb.y))
+    sb.push_str("\" width=\"")
+    sb.push_str(fmt_coord(pb.w))
+    sb.push_str("\" height=\"")
+    sb.push_str(fmt_coord(pb.h))
+    sb.push_str("\" fill=\"#ffffff\" stroke=\"#cbd5e1\" stroke-width=\"1\"/>\n")
+
+    if show_grid {
+        for g in 1..4 {
+            let frac = g.to_f64() / 4.0
+            let gx = fmt_coord(pb.x + frac * pb.w)
+            let gy = fmt_coord(pb.y + frac * pb.h)
+            sb.push_str("<line x1=\"")
+            sb.push_str(gx)
+            sb.push_str("\" y1=\"")
+            sb.push_str(fmt_coord(pb.y))
+            sb.push_str("\" x2=\"")
+            sb.push_str(gx)
+            sb.push_str("\" y2=\"")
+            sb.push_str(fmt_coord(pb.y + pb.h))
+            sb.push_str("\" stroke=\"#f1f5f9\" stroke-width=\"1\"/>\n")
+            sb.push_str("<line x1=\"")
+            sb.push_str(fmt_coord(pb.x))
+            sb.push_str("\" y1=\"")
+            sb.push_str(gy)
+            sb.push_str("\" x2=\"")
+            sb.push_str(fmt_coord(pb.x + pb.w))
+            sb.push_str("\" y2=\"")
+            sb.push_str(gy)
+            sb.push_str("\" stroke=\"#f1f5f9\" stroke-width=\"1\"/>\n")
+        }
+    }
+
+    // Title
+    sb.push_str("<text x=\"")
+    sb.push_str(fmt_coord(pb.x + 0.5 * pb.w))
+    sb.push_str("\" y=\"")
+    sb.push_str(fmt_coord(pb.y - 7.0))
+    sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"12\" font-weight=\"700\" fill=\"#0f172a\">")
+    sb.push_str(escape_xml(title))
+    sb.push_str("</text>\n")
+
+    // Axis labels
+    sb.push_str("<text x=\"")
+    sb.push_str(fmt_coord(pb.x + 0.5 * pb.w))
+    sb.push_str("\" y=\"")
+    sb.push_str(fmt_coord(pb.y + pb.h + 24.0))
+    sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"10.5\" fill=\"#475569\">")
+    sb.push_str(escape_xml(x_lbl))
+    sb.push_str("</text>\n")
+
+    sb.push_str("<text x=\"")
+    sb.push_str(fmt_coord(pb.x - 28.0))
+    sb.push_str("\" y=\"")
+    sb.push_str(fmt_coord(pb.y + 0.5 * pb.h))
+    sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"10.5\" fill=\"#475569\" transform=\"rotate(-90 ")
+    sb.push_str(fmt_coord(pb.x - 28.0))
+    sb.push_str(" ")
+    sb.push_str(fmt_coord(pb.y + 0.5 * pb.h))
+    sb.push_str(")\">")
+    sb.push_str(escape_xml(y_lbl))
+    sb.push_str("</text>\n")
+
+    // Corner ticks
+    sb.push_str("<text x=\"")
+    sb.push_str(fmt_coord(pb.x))
+    sb.push_str("\" y=\"")
+    sb.push_str(fmt_coord(pb.y + pb.h + 12.0))
+    sb.push_str("\" text-anchor=\"start\" font-family=\"sans-serif\" font-size=\"9\" fill=\"#64748b\">")
+    sb.push_str(fmt_tick(x_min))
+    sb.push_str("</text>\n")
+    sb.push_str("<text x=\"")
+    sb.push_str(fmt_coord(pb.x + pb.w))
+    sb.push_str("\" y=\"")
+    sb.push_str(fmt_coord(pb.y + pb.h + 12.0))
+    sb.push_str("\" text-anchor=\"end\" font-family=\"sans-serif\" font-size=\"9\" fill=\"#64748b\">")
+    sb.push_str(fmt_tick(x_max))
+    sb.push_str("</text>\n")
+    sb.push_str("<text x=\"")
+    sb.push_str(fmt_coord(pb.x - 4.0))
+    sb.push_str("\" y=\"")
+    sb.push_str(fmt_coord(pb.y + 8.0))
+    sb.push_str("\" text-anchor=\"end\" font-family=\"sans-serif\" font-size=\"9\" fill=\"#64748b\">")
+    sb.push_str(fmt_tick(y_max))
+    sb.push_str("</text>\n")
+    sb.push_str("<text x=\"")
+    sb.push_str(fmt_coord(pb.x - 4.0))
+    sb.push_str("\" y=\"")
+    sb.push_str(fmt_coord(pb.y + pb.h))
+    sb.push_str("\" text-anchor=\"end\" font-family=\"sans-serif\" font-size=\"9\" fill=\"#64748b\">")
+    sb.push_str(fmt_tick(y_min))
+    sb.push_str("</text>\n")
+}
+
+priv fn lm_bounds(vals: [f64], pad_frac: f64) -> (f64, f64) {
+    let lo = vals[0]
+    let hi = vals[0]
+    for v in vals {
+        if std.f64.is_finite(v) {
+            if v < lo { lo = v }
+            if v > hi { hi = v }
+        }
+    }
+    if hi <= lo {
+        (lo - 1.0, hi + 1.0)
+    } else {
+        let p = pad_frac * (hi - lo)
+        (lo - p, hi + p)
+    }
+}
+
+priv fn push_cooks_contour(
+    mut sb: std.text.Builder,
+    d_val: f64,
+    p_eff: f64,
+    h_min: f64,
+    h_max: f64,
+    r_min: f64,
+    r_max: f64,
+    pb: PlotBounds,
+    sgn: f64,
+) {
+    let n_pts: u64 = 40
+    let h_lo = std.f64.max(h_min, 1e-4)
+    let h_hi = std.f64.min(h_max, 0.995)
+    if h_hi <= h_lo { return }
+    let d_sb = std.text.Builder.new()
+    let started = false
+    for i in 0..=n_pts {
+        let h = h_lo + (h_hi - h_lo) * (i.to_f64() / n_pts.to_f64())
+        let r_val = sgn * std.f64.sqrt(d_val * p_eff * (1.0 - h) / h)
+        if r_val >= r_min && r_val <= r_max {
+            let px = fmt_coord(map_x(h, h_min, h_max, pb))
+            let py = fmt_coord(map_y(r_val, r_min, r_max, pb))
+            d_sb.push_str(if !started { "M " } else { " L " })
+            d_sb.push_str(px)
+            d_sb.push_str(" ")
+            d_sb.push_str(py)
+            started = true
+        }
+    }
+    if started {
+        sb.push_str("<path d=\"")
+        sb.push_str(d_sb.finish())
+        sb.push_str("\" fill=\"none\" stroke=\"#dc2626\" stroke-width=\"1.1\" stroke-dasharray=\"4,3\"/>\n")
+    }
+}
+
+/// 2x2 regression diagnostic panel matching R stats::plot.lm:
+/// Residuals vs Fitted, Normal Q-Q, Scale-Location, Residuals vs Leverage.
+pub fn svg_lm_diagnostics(
+    x: bstats.core.Matrix,
+    model: bstats.regression.OlsResult,
+    cfg: PlotConfig,
+) -> str fails { bstats.core.StatsError } {
+    validate_plot_config(cfg)?
+    let n = model.residuals.len()
+    if n < 3 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 3,
+            got: n,
+            context: "svg_lm_diagnostics",
+        }
+    }
+    let h = bstats.regression.hatvalues(x, model.has_intercept)?
+    let rstd = bstats.regression.rstandard(x, model)?
+    let p_eff = model.coefficients.len().to_f64()
+
+    let sb = std.text.Builder.new()
+    push_svg_header(mut sb, cfg)
+
+    let top_pad: f64 = if cfg.title.is_empty() { 30.0 } else { 52.0 }
+    if !cfg.title.is_empty() {
+        sb.push_str("<text x=\"")
+        sb.push_str(fmt_coord(0.5 * cfg.width))
+        sb.push_str("\" y=\"24\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"15\" font-weight=\"700\" fill=\"#0f172a\">")
+        sb.push_str(escape_xml(cfg.title))
+        sb.push_str("</text>\n")
+    }
+
+    let pad_l: f64 = 48.0
+    let pad_r: f64 = 20.0
+    let pad_b: f64 = 34.0
+    let gap_x: f64 = 52.0
+    let gap_y: f64 = 48.0
+    let pw = std.f64.max(40.0, (cfg.width - pad_l - pad_r - gap_x) * 0.5)
+    let ph = std.f64.max(40.0, (cfg.height - top_pad - pad_b - gap_y) * 0.5)
+
+    // Panel 1: Residuals vs Fitted
+    let p1 = PlotBounds { x: pad_l, y: top_pad, w: pw, h: ph }
+    let (f_lo, f_hi) = lm_bounds(model.fitted, 0.06)
+    let (e_lo, e_hi) = lm_bounds(model.residuals, 0.08)
+    let e_lo2 = std.f64.min(e_lo, 0.0)
+    let e_hi2 = std.f64.max(e_hi, 0.0)
+    push_panel_frame(mut sb, p1, "Residuals vs Fitted", "Fitted values", "Residuals", f_lo, f_hi, e_lo2, e_hi2, cfg.show_grid)
+    let py0_1 = fmt_coord(map_y(0.0, e_lo2, e_hi2, p1))
+    sb.push_str("<line x1=\"")
+    sb.push_str(fmt_coord(p1.x))
+    sb.push_str("\" y1=\"")
+    sb.push_str(py0_1)
+    sb.push_str("\" x2=\"")
+    sb.push_str(fmt_coord(p1.x + p1.w))
+    sb.push_str("\" y2=\"")
+    sb.push_str(py0_1)
+    sb.push_str("\" stroke=\"#94a3b8\" stroke-width=\"1.1\" stroke-dasharray=\"4,3\"/>\n")
+    for i in 0..n {
+        sb.push_str("<circle cx=\"")
+        sb.push_str(fmt_coord(map_x(model.fitted[i], f_lo, f_hi, p1)))
+        sb.push_str("\" cy=\"")
+        sb.push_str(fmt_coord(map_y(model.residuals[i], e_lo2, e_hi2, p1)))
+        sb.push_str("\" r=\"2.6\" fill=\"#2563eb\" fill-opacity=\"0.78\"/>\n")
+    }
+    push_smooth_curve(mut sb, model.fitted, model.residuals, f_lo, f_hi, e_lo2, e_hi2, p1)
+    sb.push_str("</g>\n")
+
+    // Panel 2: Normal Q-Q of standardized residuals
+    let p2 = PlotBounds { x: pad_l + pw + gap_x, y: top_pad, w: pw, h: ph }
+    let r_finite: Vec<f64> = Vec.with_capacity(n)
+    for rv in rstd {
+        if std.f64.is_finite(rv) { r_finite.push(rv) }
+    }
+    let nf = r_finite.len()
+    let r_sorted = bstats.core.sort_f64(r_finite)?
+    let th_q: Vec<f64> = Vec.with_capacity(nf)
+    for i in 0..nf {
+        let p_prob = (i.to_f64() + 0.5) / nf.to_f64()
+        th_q.push(bstats.distributions.qnorm(p_prob, 0.0, 1.0)?)
+    }
+    let (qx_lo, qx_hi) = lm_bounds(th_q, 0.08)
+    let (qy_lo, qy_hi) = lm_bounds(r_sorted, 0.08)
+    push_panel_frame(mut sb, p2, "Normal Q-Q", "Theoretical Quantiles", "Std. Residuals", qx_lo, qx_hi, qy_lo, qy_hi, cfg.show_grid)
+    sb.push_str("<line x1=\"")
+    sb.push_str(fmt_coord(map_x(qx_lo, qx_lo, qx_hi, p2)))
+    sb.push_str("\" y1=\"")
+    sb.push_str(fmt_coord(map_y(qx_lo, qy_lo, qy_hi, p2)))
+    sb.push_str("\" x2=\"")
+    sb.push_str(fmt_coord(map_x(qx_hi, qx_lo, qx_hi, p2)))
+    sb.push_str("\" y2=\"")
+    sb.push_str(fmt_coord(map_y(qx_hi, qy_lo, qy_hi, p2)))
+    sb.push_str("\" stroke=\"#94a3b8\" stroke-width=\"1.1\" stroke-dasharray=\"4,3\"/>\n")
+    for i in 0..nf {
+        sb.push_str("<circle cx=\"")
+        sb.push_str(fmt_coord(map_x(th_q[i], qx_lo, qx_hi, p2)))
+        sb.push_str("\" cy=\"")
+        sb.push_str(fmt_coord(map_y(r_sorted[i], qy_lo, qy_hi, p2)))
+        sb.push_str("\" r=\"2.6\" fill=\"#2563eb\" fill-opacity=\"0.78\"/>\n")
+    }
+    sb.push_str("</g>\n")
+
+    // Panel 3: Scale-Location (sqrt(|rstd|) vs Fitted)
+    let p3 = PlotBounds { x: pad_l, y: top_pad + ph + gap_y, w: pw, h: ph }
+    let sqrt_abs: Vec<f64> = Vec.with_capacity(n)
+    for rv in rstd {
+        sqrt_abs.push(if std.f64.is_finite(rv) { std.f64.sqrt(std.f64.abs(rv)) } else { 0.0 })
+    }
+    let (_, sl_hi) = lm_bounds(sqrt_abs, 0.08)
+    let sl_lo: f64 = 0.0
+    push_panel_frame(mut sb, p3, "Scale-Location", "Fitted values", "sqrt(|Std. Resid|)", f_lo, f_hi, sl_lo, sl_hi, cfg.show_grid)
+    for i in 0..n {
+        if std.f64.is_finite(rstd[i]) {
+            sb.push_str("<circle cx=\"")
+            sb.push_str(fmt_coord(map_x(model.fitted[i], f_lo, f_hi, p3)))
+            sb.push_str("\" cy=\"")
+            sb.push_str(fmt_coord(map_y(sqrt_abs[i], sl_lo, sl_hi, p3)))
+            sb.push_str("\" r=\"2.6\" fill=\"#2563eb\" fill-opacity=\"0.78\"/>\n")
+        }
+    }
+    push_smooth_curve(mut sb, model.fitted, sqrt_abs, f_lo, f_hi, sl_lo, sl_hi, p3)
+    sb.push_str("</g>\n")
+
+    // Panel 4: Residuals vs Leverage (with Cook's D = 0.5 and 1.0 contours)
+    let p4 = PlotBounds { x: pad_l + pw + gap_x, y: top_pad + ph + gap_y, w: pw, h: ph }
+    let (_, h_hi_raw) = lm_bounds(h, 0.12)
+    let h_lo: f64 = 0.0
+    let h_hi = std.f64.max(h_hi_raw, 0.1)
+    let (rs_lo, rs_hi) = lm_bounds(r_finite, 0.12)
+    let rs_lo2 = std.f64.min(rs_lo, -1.0)
+    let rs_hi2 = std.f64.max(rs_hi, 1.0)
+    push_panel_frame(mut sb, p4, "Residuals vs Leverage", "Leverage (h_ii)", "Std. Residuals", h_lo, h_hi, rs_lo2, rs_hi2, cfg.show_grid)
+    let py0_4 = fmt_coord(map_y(0.0, rs_lo2, rs_hi2, p4))
+    sb.push_str("<line x1=\"")
+    sb.push_str(fmt_coord(p4.x))
+    sb.push_str("\" y1=\"")
+    sb.push_str(py0_4)
+    sb.push_str("\" x2=\"")
+    sb.push_str(fmt_coord(p4.x + p4.w))
+    sb.push_str("\" y2=\"")
+    sb.push_str(py0_4)
+    sb.push_str("\" stroke=\"#94a3b8\" stroke-width=\"1.1\" stroke-dasharray=\"4,3\"/>\n")
+    push_cooks_contour(mut sb, 0.5, p_eff, h_lo, h_hi, rs_lo2, rs_hi2, p4, 1.0)
+    push_cooks_contour(mut sb, 0.5, p_eff, h_lo, h_hi, rs_lo2, rs_hi2, p4, -1.0)
+    push_cooks_contour(mut sb, 1.0, p_eff, h_lo, h_hi, rs_lo2, rs_hi2, p4, 1.0)
+    push_cooks_contour(mut sb, 1.0, p_eff, h_lo, h_hi, rs_lo2, rs_hi2, p4, -1.0)
+    for i in 0..n {
+        if std.f64.is_finite(rstd[i]) {
+            sb.push_str("<circle cx=\"")
+            sb.push_str(fmt_coord(map_x(h[i], h_lo, h_hi, p4)))
+            sb.push_str("\" cy=\"")
+            sb.push_str(fmt_coord(map_y(rstd[i], rs_lo2, rs_hi2, p4)))
+            sb.push_str("\" r=\"2.6\" fill=\"#2563eb\" fill-opacity=\"0.78\"/>\n")
+        }
+    }
+    push_smooth_curve(mut sb, h, rstd, h_lo, h_hi, rs_lo2, rs_hi2, p4)
+    sb.push_str("</g>\n")
+
+    sb.push_str("</svg>\n")
+    sb.finish()
+}

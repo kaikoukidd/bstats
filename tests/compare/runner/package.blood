@@ -1,0 +1,8 @@
+Package {
+    name: "blood_stats_compare"
+    version: "0.1.0"
+    entry: "blood_stats_compare.main"
+    deps: [
+        Dep { name: "bstats", caps: [.Clock, .Fs, .Random, .Stdio] }
+    ]
+}

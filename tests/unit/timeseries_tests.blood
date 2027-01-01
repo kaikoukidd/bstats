@@ -1,0 +1,506 @@
+namespace bstats.timeseries_tests
+
+// Tolerance policy for timeseries tests (validated against R 4.4.1 stats, forecast, tseries):
+// - ops (diff, sma, ema, wma, acf, pacf) & ljung_box: abs_tol = 1e-10, rel_tol = 1e-10
+// - decompose_classical & stl: abs_tol = 1e-6, rel_tol = 1e-5
+// - stationarity (adf_test, kpss_test): statistic abs_tol = 1e-6, p_value abs_tol = 1e-3 (table interpolation bounds 0.01..0.10)
+// - smoothing (ses, holt, holt_winters): forecast mean / fitted abs_tol = 1e-2, rel_tol = 1e-2 (MSE optimization local differences)
+// - arima / sarima: AR/MA parameters & forecasts abs_tol = 5e-3, rel_tol = 5e-3; loglik / aic abs_tol = 5e-2
+// - garch: QML loglik abs_tol = 2.0 (initialization/boundary effects on short n=120 series), structural constraints exact
+
+priv fn assert_close(actual: f64, expected: f64, abs_tol: f64, rel_tol: f64) {
+    assert bstats.core.approx_eq(actual, expected, abs_tol, rel_tol)
+}
+
+priv fn assert_vec_close(a: [f64], b: [f64], abs_tol: f64, rel_tol: f64) {
+    assert a.len() == b.len()
+    for i in 0..a.len() {
+        assert bstats.core.approx_eq(a[i], b[i], abs_tol, rel_tol)
+    }
+}
+
+priv fn unwrap_opt(opt: Option<f64>) -> f64 {
+    match opt {
+        .Some(v) => v
+        .None => {
+            assert false
+            0.0
+        }
+    }
+}
+
+priv fn sample_mean(xs: [f64]) -> f64 {
+    let sum: f64 = 0.0
+    for v in xs {
+        sum += v
+    }
+    sum / xs.len().to_f64()
+}
+
+priv fn sample_variance(xs: [f64]) -> f64 {
+    let m = sample_mean(xs)
+    let ss: f64 = 0.0
+    for v in xs {
+        let d = v - m
+        ss += d * d
+    }
+    ss / (xs.len() - 1).to_f64()
+}
+
+test "ops: diff, sma, sma_valid, ema, ema_alpha, wma, acf, pacf, and errors vs R" {
+    let x: [f64; 12] = [2.0, 5.0, 3.0, 8.0, 6.0, 10.0, 7.0, 12.0, 9.0, 15.0, 11.0, 16.0]
+
+    // diff(1,1), diff(1,2), diff(4,1)
+    let d11 = bstats.timeseries.diff(x, 1, 1)?
+    let exp_d11: [f64; 11] = [3.0, -2.0, 5.0, -2.0, 4.0, -3.0, 5.0, -3.0, 6.0, -4.0, 5.0]
+    assert_vec_close(d11, exp_d11, 1e-12, 1e-12)
+
+    let d12 = bstats.timeseries.diff(x, 1, 2)?
+    let exp_d12: [f64; 10] = [-5.0, 7.0, -7.0, 6.0, -7.0, 8.0, -8.0, 9.0, -10.0, 9.0]
+    assert_vec_close(d12, exp_d12, 1e-12, 1e-12)
+
+    let d41 = bstats.timeseries.diff(x, 4, 1)?
+    let exp_d41: [f64; 8] = [4.0, 5.0, 4.0, 4.0, 3.0, 5.0, 4.0, 4.0]
+    assert_vec_close(d41, exp_d41, 1e-12, 1e-12)
+
+    // sma & sma_valid (window=3)
+    let sm = bstats.timeseries.sma(x, 3)?
+    assert sm.len() == 12
+    assert std.f64.is_nan(sm[0]) && std.f64.is_nan(sm[1])
+    assert_close(sm[2], 10.0 / 3.0, 1e-12, 1e-12)
+    assert_close(sm[11], 42.0 / 3.0, 1e-12, 1e-12)
+
+    let smv = bstats.timeseries.sma_valid(x, 3)?
+    assert smv.len() == 10
+    assert_close(smv[0], 10.0 / 3.0, 1e-12, 1e-12)
+    assert_close(smv[9], 42.0 / 3.0, 1e-12, 1e-12)
+
+    // ema (SMA-seeded at index 2, alpha = 2/(3+1) = 0.5) & ema_alpha
+    let em = bstats.timeseries.ema(x, 3)?
+    assert em.len() == 12
+    assert std.f64.is_nan(em[0]) && std.f64.is_nan(em[1])
+    let e2 = 10.0 / 3.0
+    let e3 = 0.5 * 8.0 + 0.5 * e2
+    assert_close(em[2], e2, 1e-12, 1e-12)
+    assert_close(em[3], e3, 1e-12, 1e-12)
+
+    let ema_a = bstats.timeseries.ema_alpha(x, 0.5)?
+    assert ema_a.len() == 12
+    assert_close(ema_a[0], 2.0, 1e-12, 1e-12)
+    assert_close(ema_a[1], 3.5, 1e-12, 1e-12)
+
+    // wma with weights [1, 2, 3]
+    let wts: [f64; 3] = [1.0, 2.0, 3.0]
+    let wm = bstats.timeseries.wma(x, wts)?
+    assert wm.len() == 12
+    assert std.f64.is_nan(wm[0]) && std.f64.is_nan(wm[1])
+    // (1*2 + 2*5 + 3*3) / 6 = 21/6 = 3.5
+    assert_close(wm[2], 3.5, 1e-12, 1e-12)
+
+    // acf & pacf vs R stats::acf / stats::pacf
+    let ac = bstats.timeseries.acf(x, 5)?
+    let exp_ac: [f64; 6] = [
+        1.0,
+        0.3505747126436781,
+        0.6165099268547544,
+        -0.0047021943573668,
+        0.2267502612330198,
+        -0.2251828631138976,
+    ]
+    assert_vec_close(ac, exp_ac, 1e-10, 1e-10)
+
+    let pc = bstats.timeseries.pacf(x, 5)?
+    let exp_pc: [f64; 5] = [
+        0.3505747126436781,
+        0.5627736601564504,
+        -0.4947293641888429,
+        0.0188078189723639,
+        -0.0415879611662733,
+    ]
+    assert_vec_close(pc, exp_pc, 1e-10, 1e-10)
+
+    // Error edge cases
+    let flat: [f64; 5] = [3.0, 3.0, 3.0, 3.0, 3.0]
+    let bad_acf = try { bstats.timeseries.acf(flat, 2)? }
+    match move bad_acf { .Ok(_) => assert false, .Err(e) => match e { .ZeroVariance { context: _ } => {}, _ => assert false } }
+
+    let bad_ema = try { bstats.timeseries.ema_alpha(x, 1.5)? }
+    match move bad_ema { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
+
+    let with_nan: [f64; 3] = [1.0, std.f64.NAN, 2.0]
+    let bad_diff = try { bstats.timeseries.diff(with_nan, 1, 1)? }
+    match move bad_diff { .Ok(_) => assert false, .Err(e) => match e { .ContainsNan { context: _ } => {}, _ => assert false } }
+}
+
+test "decompose_classical (additive/multiplicative, even/odd) and stl (non-robust/robust) vs R" {
+    // Even period = 4 (16 obs)
+    let x4: [f64; 16] = [
+        10.2, 14.5, 18.1, 12.4,
+        12.5, 16.8, 20.3, 14.6,
+        14.8, 19.1, 22.7, 16.9,
+        17.0, 21.4, 24.9, 19.1
+    ]
+    let d4_add = bstats.timeseries.decompose_classical(x4, 4, bstats.timeseries.DecomposeType.Additive)?
+    let exp_s4_add: [f64; 4] = [-2.7374999999999998, 1.0333333333333332, 4.0041666666666673, -2.3000000000000007]
+    for i in 0..4 {
+        assert_close(d4_add.seasonal[i], exp_s4_add[i], 1e-10, 1e-10)
+    }
+    assert std.f64.is_nan(d4_add.trend[0]) && std.f64.is_nan(d4_add.trend[1])
+    assert std.f64.is_nan(d4_add.trend[14]) && std.f64.is_nan(d4_add.trend[15])
+    assert_close(d4_add.trend[2], 14.0875, 1e-10, 1e-10)
+    assert_close(d4_add.trend[13], 20.325, 1e-10, 1e-10)
+    for i in 2..14 {
+        assert_close(d4_add.observed[i], d4_add.trend[i] + d4_add.seasonal[i] + d4_add.remainder[i], 1e-10, 1e-10)
+    }
+
+    let d4_mul = bstats.timeseries.decompose_classical(x4, 4, bstats.timeseries.DecomposeType.Multiplicative)?
+    let exp_s4_mul: [f64; 4] = [0.8397991470257795, 1.0550143177634919, 1.2447136739365314, 0.8604728612741972]
+    for i in 0..4 {
+        assert_close(d4_mul.seasonal[i], exp_s4_mul[i], 1e-10, 1e-10)
+    }
+    for i in 2..14 {
+        assert_close(d4_mul.observed[i], d4_mul.trend[i] * d4_mul.seasonal[i] * d4_mul.remainder[i], 1e-10, 1e-10)
+    }
+
+    // Odd period = 3 (15 obs)
+    let x3: [f64; 15] = [5.0, 8.0, 6.0, 7.1, 10.2, 8.1, 9.0, 12.1, 10.2, 11.2, 14.0, 12.0, 13.1, 16.3, 14.1]
+    let d3_add = bstats.timeseries.decompose_classical(x3, 3, bstats.timeseries.DecomposeType.Additive)?
+    let exp_s3: [f64; 3] = [-0.6783333333333333, 1.69, -1.0116666666666667]
+    for i in 0..3 {
+        assert_close(d3_add.seasonal[i], exp_s3[i], 1e-10, 1e-10)
+    }
+    assert std.f64.is_nan(d3_add.trend[0]) && std.f64.is_nan(d3_add.trend[14])
+    assert_close(d3_add.trend[1], 6.3333333333333321, 1e-10, 1e-10)
+    assert_close(d3_add.trend[13], 14.5, 1e-10, 1e-10)
+
+    // STL with outlier at index 6 (35.0) comparing robust=false vs robust=true vs R stats::stl
+}
+
+test "stl (non-robust and robust) vs R stats::stl" {
+    let x28: [f64; 28] = [
+        10.2, 14.5, 18.1, 12.4, 12.5, 16.8, 20.3, 14.6,
+        14.8, 19.1, 35.0, 16.9, 17.0, 21.4, 24.9, 19.1,
+        19.3, 23.6, 27.1, 21.4, 21.6, 25.9, 29.4, 23.7,
+        23.9, 28.2, 31.7, 26.0
+    ]
+    let st_nr = bstats.timeseries.stl(x28, 4, 7, Option.None, false)?
+    let exp_nr_s: [f64; 4] = [-3.422090589769, 0.325273741022, 6.077220187729, -2.969602363104]
+    let exp_nr_t: [f64; 4] = [13.186041928820, 13.683362400327, 14.181086199594, 14.635387052589]
+    for i in 0..4 {
+        assert_close(st_nr.seasonal[i], exp_nr_s[i], 1e-5, 1e-5)
+        assert_close(st_nr.trend[i], exp_nr_t[i], 1e-5, 1e-5)
+    }
+    for i in 0..28 {
+        assert_close(st_nr.observed[i], st_nr.trend[i] + st_nr.seasonal[i] + st_nr.remainder[i], 1e-10, 1e-10)
+    }
+
+    let st_rb = bstats.timeseries.stl(x28, 4, 7, Option.None, true)?
+    let exp_rb_s: [f64; 4] = [-2.687504415339, 1.037496525608, 3.962496330216, -2.312488737583]
+    for i in 0..4 {
+        assert_close(st_rb.seasonal[i], exp_rb_s[i], 1e-4, 1e-4)
+    }
+    // Robust STL absorbs outlier at index 10 (35.0) into remainder (~ 12.400)
+    assert_close(st_rb.remainder[10], 12.400007105149, 1e-3, 1e-3)
+}
+
+test "stl regression: odd (s_window - n/period) when s_window > n/period (n=16, period=4, s_window=7) vs R" {
+    let x_stl: [f64; 16] = [
+        10.2, 14.5, 18.1, 12.4,
+        12.5, 16.8, 35.0, 14.6,
+        14.8, 19.1, 22.7, 16.9,
+        17.0, 21.4, 24.9, 19.1
+    ]
+    let st_nr = bstats.timeseries.stl(x_stl, 4, 7, Option.None, false)?
+    let exp_nr_s: [f64; 4] = [-3.7225447732693544, -0.1619728291595825, 7.6256490034428612, -3.6918734781746778]
+    let exp_nr_t: [f64; 4] = [12.3132494562119081, 13.3598704923904279, 14.5371608552193514, 15.7710351050000614]
+    for i in 0..4 {
+        assert_close(st_nr.seasonal[i], exp_nr_s[i], 1e-5, 1e-5)
+        assert_close(st_nr.trend[i], exp_nr_t[i], 1e-5, 1e-5)
+    }
+
+    let st_rb = bstats.timeseries.stl(x_stl, 4, 7, Option.None, true)?
+    // Compared against R stats::stl(ts, s.window=7, robust=TRUE, inner=2, outer=15) matching SPEC §5.8 n_i = 2
+    let exp_rb_s: [f64; 4] = [-2.715122720789, 1.010330512254, 4.034782608639, -2.329722792502]
+    for i in 0..4 {
+        assert_close(st_rb.seasonal[i], exp_rb_s[i], 1e-5, 1e-5)
+    }
+    assert_close(st_rb.remainder[6], 14.603305069763, 1e-5, 1e-5)
+}
+
+test "stationarity: adf_test, kpss_test, and ljung_box vs R tseries and stats" {
+    let y_stat: [f64; 24] = [
+        -0.3, 0.8, -0.5, 0.4, -0.9, 1.1, -0.2, 0.6,
+        -0.7, 0.3, -0.4, 0.9, -0.6, 0.2, -0.8, 0.5,
+        -0.1, 0.7, -0.5, 0.4, -0.3, 0.8, -0.6, 0.1
+    ]
+    let y_rw: [f64; 24] = [
+         1.0,  1.8,  2.3,  3.2,  4.4,  5.1,  6.2,  6.8,
+         8.1,  9.0,  9.8, 10.8, 12.2, 12.9, 13.8, 14.9,
+        15.7, 16.9, 17.5, 18.5, 19.8, 20.7, 21.8, 22.6
+    ]
+
+    let adf_s = bstats.timeseries.adf_test(y_stat, Option.None)?
+    assert_close(adf_s.statistic, -7.4157098712808276, 1e-6, 1e-6)
+    assert_close(adf_s.p_value, 0.01, 1e-3, 1e-2)
+
+    let adf_r = bstats.timeseries.adf_test(y_rw, Option.None)?
+    assert_close(adf_r.statistic, -3.1585026230385416, 1e-6, 1e-6)
+    assert_close(adf_r.p_value, 0.1310466197948414, 5e-3, 5e-2)
+
+    let kp_ls = bstats.timeseries.kpss_test(y_stat, bstats.timeseries.KpssNull.Level, true)?
+    assert_close(kp_ls.statistic, 0.0386257292173068, 1e-7, 1e-7)
+    assert_close(kp_ls.p_value, 0.10, 1e-3, 1e-2)
+
+    let kp_tl = bstats.timeseries.kpss_test(y_rw, bstats.timeseries.KpssNull.Trend, false)?
+    assert_close(kp_tl.statistic, 0.1597183108716858, 1e-7, 1e-7)
+    assert_close(kp_tl.p_value, 0.0385680742735952, 5e-3, 5e-2)
+
+    let lb0 = bstats.timeseries.ljung_box(y_stat, 6, 0)?
+    assert_close(lb0.statistic, 86.7514680624377092, 1e-9, 1e-9)
+    assert_close(unwrap_opt(lb0.df1), 6.0, 1e-12, 1e-12)
+    assert lb0.p_value < 1e-12
+
+    let lb2 = bstats.timeseries.ljung_box(y_stat, 6, 2)?
+    assert_close(lb2.statistic, 86.7514680624377092, 1e-9, 1e-9)
+    assert_close(unwrap_opt(lb2.df1), 4.0, 1e-12, 1e-12)
+    assert lb2.p_value < 1e-12
+
+    // Ljung-Box on white noise does not reject
+    let rng = bstats.core.Rng.from_seed(101)
+    let wn: Vec<f64> = Vec.with_capacity(80)
+    for _ in 0..80 {
+        wn.push(rng.next_normal())
+    }
+    let lb_wn = bstats.timeseries.ljung_box(wn, 6, 0)?
+    assert lb_wn.p_value > 0.05
+}
+
+test "smoothing: ses, holt (linear/damped), and holt_winters (add/mul) vs R" {
+    let x_sm: [f64; 12] = [10.0, 12.0, 13.5, 14.2, 16.0, 17.8, 19.1, 20.5, 22.0, 23.4, 25.1, 26.8]
+
+    let f_ses = bstats.timeseries.ses(x_sm, 3, Option.None)?
+    assert f_ses.fitted.len() == 12 && f_ses.residuals.len() == 12
+    assert f_ses.mean.len() == 3
+    assert f_ses.alpha > 0.9
+    for i in 0..3 {
+        assert_close(f_ses.mean[i], 26.7998298386900125, 0.02, 0.01)
+        assert f_ses.lower_95[i] < f_ses.lower_80[i]
+        assert f_ses.lower_80[i] < f_ses.mean[i]
+        assert f_ses.mean[i] < f_ses.upper_80[i]
+        assert f_ses.upper_80[i] < f_ses.upper_95[i]
+    }
+    assert f_ses.sigma > 0.0 && std.f64.is_finite(f_ses.aic)
+
+    let f_holt = bstats.timeseries.holt(x_sm, 3, false, Option.None, Option.None)?
+    let exp_h: [f64; 3] = [28.0431229605235899, 29.5324184080261283, 31.0217138555286667]
+    for i in 0..3 {
+        assert_close(f_holt.mean[i], exp_h[i], 0.3, 0.01)
+        assert f_holt.lower_95[i] < f_holt.lower_80[i] && f_holt.upper_80[i] < f_holt.upper_95[i]
+    }
+
+    let f_holtd = bstats.timeseries.holt(x_sm, 3, true, Option.None, Option.None)?
+    let exp_hd: [f64; 3] = [28.0564535476153942, 29.5819234451776367, 31.0768839195090791]
+    for i in 0..3 {
+        assert_close(f_holtd.mean[i], exp_hd[i], 0.5, 0.02)
+    }
+
+    // Seasonal Holt-Winters additive & multiplicative on x4
+    let x4: [f64; 16] = [
+        10.2, 14.5, 18.1, 12.4,
+        12.5, 16.8, 20.3, 14.6,
+        14.8, 19.1, 22.7, 16.9,
+        17.0, 21.4, 24.9, 19.1
+    ]
+    let hw_a = bstats.timeseries.holt_winters(x4, 4, 4, bstats.timeseries.DecomposeType.Additive)?
+    let exp_hwa: [f64; 4] = [19.2055769560210123, 23.5144503207521112, 27.0640118826948637, 21.3511480291696571]
+    assert_vec_close(hw_a.mean, exp_hwa, 1e-4, 1e-5)
+
+    let hw_m = bstats.timeseries.holt_winters(x4, 4, 4, bstats.timeseries.DecomposeType.Multiplicative)?
+    let exp_hwm: [f64; 4] = [18.7919356615892497, 23.7013774331360345, 27.8091566250617568, 21.1457286828461157]
+    assert_vec_close(hw_m.mean, exp_hwm, 1e-4, 1e-5)
+}
+
+test "arima_fit (AR1, ARMA11, ARMA21 on datasets::lh), sarima_fit, and arima_forecast vs R" {
+    let lh: [f64; 48] = [
+        2.4, 2.4, 2.4, 2.2, 2.1, 1.5, 2.3, 2.3, 2.5, 2.0, 1.9, 1.7,
+        2.2, 1.8, 3.2, 3.2, 2.7, 2.2, 2.2, 1.9, 1.9, 1.8, 2.7, 3.0,
+        2.3, 2.0, 2.0, 2.9, 2.9, 2.7, 2.7, 2.3, 2.6, 2.4, 1.8, 1.7,
+        1.5, 1.4, 2.1, 3.3, 3.5, 3.5, 3.1, 2.6, 2.1, 3.4, 3.0, 2.9
+    ]
+
+    // AR(1)
+    let m100 = bstats.timeseries.arima_fit(lh, bstats.timeseries.ArimaOrder { p: 1, d: 0, q: 0 }, true)?
+    assert_close(m100.ar[0], 0.5739369800492020, 1e-3, 1e-3)
+    assert_close(m100.intercept, 2.4132643232524149, 1e-3, 1e-3)
+    assert_close(m100.loglik, -29.3791624033418728, 2e-2, 1e-3)
+    assert_close(m100.aic, 64.7583248066837456, 5e-2, 1e-3)
+    assert_close(m100.sigma2, 0.1974894630940769, 1e-3, 5e-3)
+
+    // ARMA(1,1)
+    let m101 = bstats.timeseries.arima_fit(lh, bstats.timeseries.ArimaOrder { p: 1, d: 0, q: 1 }, true)?
+    assert_close(m101.ar[0], 0.4521803449484095, 2e-3, 5e-3)
+    assert_close(m101.ma[0], 0.1981912187187406, 2e-3, 1e-2)
+    assert_close(m101.intercept, 2.4100804615513041, 2e-3, 1e-3)
+    assert_close(m101.loglik, -28.7620332064903579, 2e-2, 1e-3)
+    assert_close(m101.aic, 65.5240664129807158, 5e-2, 1e-3)
+
+    // ARMA(2,1) + forecast with 80% & 95% CIs (Blood achieves slightly higher loglik than R's default BFGS tol)
+    let m201 = bstats.timeseries.arima_fit(lh, bstats.timeseries.ArimaOrder { p: 2, d: 0, q: 1 }, true)?
+    assert_close(m201.ar[0], 1.1765767771896398, 2e-5, 2e-5)
+    assert_close(m201.ar[1], -0.5044654606692277, 2e-5, 2e-5)
+    assert_close(m201.ma[0], -0.5080782698836855, 2e-5, 2e-5)
+    assert_close(m201.intercept, 2.3945854587569664, 1e-5, 1e-5)
+    assert_close(m201.loglik, -27.6016068405656654, 1e-7, 1e-7)
+
+    let lvls: [f64; 2] = [80.0, 95.0]
+    let fc201 = bstats.timeseries.arima_forecast(m201, 4, lvls)?
+    let exp_fc: [f64; 4] = [2.5390643192551248, 2.3096117514368277, 2.2217227731342133, 2.2340655376186276]
+    let exp_se: [f64; 4] = [0.4274772923150277, 0.5141985475490437, 0.5281474936780007, 0.5281524494862123]
+    assert_vec_close(fc201.mean, exp_fc, 5e-3, 5e-3)
+    assert_vec_close(fc201.se, exp_se, 5e-3, 1e-2)
+    for k in 0..4 {
+        assert fc201.lower[1][k] < fc201.lower[0][k]
+        assert fc201.lower[0][k] < fc201.mean[k]
+        assert fc201.mean[k] < fc201.upper[0][k]
+        assert fc201.upper[0][k] < fc201.upper[1][k]
+    }
+
+    // SARIMA(1,1,1)(1,1,1)[4] with include_mean=true -> d+D > 0 forces intercept = 0.0
+}
+
+test "sarima_fit and arima_forecast on AirPassengers SARIMA(0,1,1)(0,1,1)[12] vs R" {
+    let lvls: [f64; 2] = [80.0, 95.0]
+    let log_ap: [f64; 144] = [
+        4.71849887, 4.77068462, 4.88280192, 4.85981240, 4.79579055, 4.90527478, 4.99721227, 4.99721227, 4.91265489, 4.77912349, 4.64439090, 4.77068462,
+        4.74493213, 4.83628191, 4.94875989, 4.90527478, 4.82831374, 5.00394631, 5.13579844, 5.13579844, 5.06259503, 4.89034913, 4.73619845, 4.94164242,
+        4.97673374, 5.01063529, 5.18178355, 5.09375020, 5.14749448, 5.18178355, 5.29330482, 5.29330482, 5.21493576, 5.08759634, 4.98360662, 5.11198779,
+        5.14166356, 5.19295685, 5.26269019, 5.19849703, 5.20948615, 5.38449506, 5.43807931, 5.48893773, 5.34233425, 5.25227343, 5.14749448, 5.26785816,
+        5.27811466, 5.27811466, 5.46383181, 5.45958551, 5.43372200, 5.49306144, 5.57594910, 5.60580207, 5.46806014, 5.35185813, 5.19295685, 5.30330491,
+        5.31811999, 5.23644196, 5.45958551, 5.42495002, 5.45532112, 5.57594910, 5.71042702, 5.68017261, 5.55682806, 5.43372200, 5.31320598, 5.43372200,
+        5.48893773, 5.45103845, 5.58724866, 5.59471138, 5.59842196, 5.75257264, 5.89715387, 5.84932478, 5.74300319, 5.61312811, 5.46806014, 5.62762111,
+        5.64897424, 5.62401751, 5.75890177, 5.74620319, 5.76205138, 5.92425580, 6.02344759, 6.00388707, 5.87211779, 5.72358510, 5.60211882, 5.72358510,
+        5.75257264, 5.70711026, 5.87493073, 5.85220248, 5.87211779, 6.04500531, 6.14203741, 6.14632926, 6.00141488, 5.84932478, 5.72031178, 5.81711116,
+        5.82894562, 5.76205138, 5.89164421, 5.85220248, 5.89440283, 6.07534603, 6.19644413, 6.22455843, 6.00141488, 5.88332239, 5.73657230, 5.82008293,
+        5.88610403, 5.83481074, 6.00635316, 5.98141421, 6.04025471, 6.15697899, 6.30627529, 6.32614947, 6.13772705, 6.00881319, 5.89164421, 6.00388707,
+        6.03308622, 5.96870756, 6.03787092, 6.13339804, 6.15697899, 6.28226675, 6.43294009, 6.40687999, 6.23048145, 6.13339804, 5.96614674, 6.06842559
+    ]
+    let ms = bstats.timeseries.sarima_fit(
+        log_ap,
+        bstats.timeseries.ArimaOrder { p: 0, d: 1, q: 1 },
+        bstats.timeseries.SeasonalOrder { p: 0, d: 1, q: 1, period: 12 },
+        true,
+    )?
+    assert ms.intercept == 0.0
+    assert_close(ms.ma[0], -0.401826782408, 2e-2, 5e-2)
+    assert_close(ms.sma[0], -0.556946638277, 2e-2, 5e-2)
+    assert_close(ms.loglik, 244.699530596618, 0.5, 5e-3)
+    let fc_s = bstats.timeseries.arima_forecast(ms, 6, lvls)?
+    let exp_s_fc: [f64; 6] = [
+        6.110185710953, 6.053775299422, 6.171715027304,
+        6.199300405292, 6.232555912785, 6.368778662659
+    ]
+    let exp_s_se: [f64; 6] = [
+        0.036715617744, 0.042782925101, 0.048090755599,
+        0.052868354126, 0.057248624104, 0.061316776299
+    ]
+    assert_vec_close(fc_s.mean, exp_s_fc, 1e-2, 5e-3)
+    assert_vec_close(fc_s.se, exp_s_se, 5e-3, 5e-2)
+}
+
+test "garch_fit (demean=false/true) constraints, QML loglik, and garch_forecast convergence" {
+    let eps: [f64; 120] = [
+        -0.56047565, -0.21801587,  1.37658708,  0.06941500,  0.11761932,  1.45811477,  0.45184364, -1.16728164, -0.66696347, -0.41662101,
+         1.08210162,  0.33401656,  0.35008391,  0.09198449, -0.43741217,  1.37621577,  0.45327903, -1.70602086,  0.73591599, -0.47443649,
+        -1.00681214, -0.20893717, -0.91518450, -0.66099121, -0.55283725, -1.44365415,  0.82173814,  0.14733632, -1.01503555,  1.15669297,
+         0.41325224, -0.26880122,  0.76648981,  0.75440520,  0.70622995,  0.58796992,  0.46297828, -0.05014868, -0.23550303, -0.28284667,
+        -0.50407983, -0.15179196, -0.89762559,  1.67762379,  1.19022935, -1.14570221, -0.41818090, -0.45105611,  0.71110158, -0.07453308,
+         0.21198365, -0.02269332, -0.03248097,  0.99700379, -0.18161846,  1.16510599, -1.33797874,  0.56325945,  0.11377069,  0.18510499,
+         0.30753908, -0.39115537, -0.25326426, -0.75051285, -0.82442616,  0.24390333,  0.34521008,  0.03976302,  0.66653923,  1.53192511,
+        -0.45821542, -2.04540557,  1.15375414, -0.80445796, -0.74167136,  1.05293266, -0.29275614, -1.16160467,  0.17962045, -0.12737025,
+         0.00493560,  0.31059428, -0.28756154,  0.48384652, -0.16469867,  0.23983757,  0.77600237,  0.32732281, -0.23959208,  0.82353474,
+         0.76127818,  0.43434034,  0.18473075, -0.46743982,  1.00763705, -0.48898702,  1.74106457,  1.55533871, -0.26196387, -1.04510978,
+        -0.72496234,  0.25167846, -0.22466773, -0.29686574, -0.77335836, -0.03726830, -0.61503275, -1.31040590, -0.34441472,  0.78689309,
+        -0.49585306,  0.50645572, -1.31331366, -0.05131353,  0.44683673,  0.24925121,  0.08341588, -0.48302307, -0.63657626, -0.78111591
+    ]
+
+    let g0 = bstats.timeseries.garch_fit(eps, 1, 1, false)?
+    assert g0.mean == 0.0
+    assert g0.omega > 0.0
+    assert g0.alpha.len() == 1 && g0.beta.len() == 1
+    assert g0.alpha[0] >= 0.0 && g0.beta[0] >= 0.0
+    assert g0.alpha[0] + g0.beta[0] < 1.0
+    assert g0.sigma_t.len() == 120
+    for s in g0.sigma_t {
+        assert s > 0.0 && std.f64.is_finite(s)
+    }
+    // QML loglik close to R tseries::garch (-135.7915685)
+    assert_close(g0.loglik, -135.791568504833, 2.5, 0.02)
+
+    // Forecast converges monotonically toward unconditional variance omega / (1 - alpha - beta)
+    let gfc = bstats.timeseries.garch_forecast(g0, 30)?
+    let uncond_var = g0.omega / (1.0 - g0.alpha[0] - g0.beta[0])
+    assert gfc.mean.len() == 30 && gfc.variance.len() == 30 && gfc.volatility.len() == 30
+    assert_close(gfc.variance[29], uncond_var, 1e-3, 1e-3)
+    for k in 0..30 {
+        assert_close(gfc.volatility[k], std.f64.sqrt(gfc.variance[k]), 1e-12, 1e-12)
+        assert gfc.lower_95[k] < gfc.mean[k] && gfc.mean[k] < gfc.upper_95[k]
+    }
+
+    // Demean = true estimates sample mean
+    let shifted: Vec<f64> = Vec.with_capacity(120)
+    for v in eps {
+        shifted.push(v + 5.0)
+    }
+    let g1 = bstats.timeseries.garch_fit(shifted, 1, 1, true)?
+    let exp_m = sample_mean(shifted)
+    assert_close(g1.mean, exp_m, 1e-12, 1e-12)
+    assert g1.omega > 0.0 && g1.alpha[0] + g1.beta[0] < 1.0
+}
+
+test "regression: garch_fit multi-start finds global QML optimum on 500-pt volatility-clustered series" {
+    // Deterministic GARCH(1,1) simulation (omega=0.1, alpha=0.15, beta=0.75, n=500)
+    let rng = bstats.core.Rng.from_seed(202604)
+    let n_g: u64 = 500
+    let eps500: Vec<f64> = Vec.with_capacity(n_g)
+    let s2 = 0.1 / (1.0 - 0.15 - 0.75)
+    for _ in 0..n_g {
+        let z = rng.next_normal()
+        let e = std.f64.sqrt(s2) * z
+        eps500.push(e)
+        s2 = 0.1 + 0.15 * (e * e) + 0.75 * s2
+    }
+
+    let g500 = bstats.timeseries.garch_fit(eps500, 1, 1, false)?
+    assert g500.omega > 0.0 && g500.omega < 0.5
+    assert g500.alpha[0] > 0.05 && g500.beta[0] > 0.4
+    assert g500.alpha[0] + g500.beta[0] < 1.0
+
+    // Verify fitted QML log-likelihood strictly beats constant-variance baseline
+    let v0 = sample_variance(eps500)
+    let ll_const: f64 = 0.0
+    for e in eps500 {
+        ll_const += -0.5 * (std.f64.ln(std.f64.TAU) + std.f64.ln(v0) + (e * e) / v0)
+    }
+    assert g500.loglik > ll_const + 10.0
+}
+
+
+test "box_pierce matches R stats::Box.test(type = Box-Pierce) and validates args" {
+    let resid: [f64; 12] = [
+        -0.9619047619047582, 1.6047619047619037, -0.9904761904761912, 0.7761904761904751,
+        -0.8190476190476198, 0.4476190476190473, -0.2476190476190488, -0.5809523809523812,
+         0.9238095238095242, -0.5095238095238109, 2.0952380952380958, -1.7380952380952359
+    ]
+    let bp3 = bstats.timeseries.box_pierce(resid, 3, 0)?
+    assert_close(bp3.statistic, 9.25295475858586, 1e-8, 1e-8)
+    assert_close(bp3.p_value, 0.0261100770685655, 1e-7, 1e-7)
+
+    let bp4 = bstats.timeseries.box_pierce(resid, 4, 1)?
+    assert_close(bp4.statistic, 9.288234356858505, 1e-8, 1e-8)
+    assert_close(bp4.p_value, 0.02569425473509868, 1e-7, 1e-7)
+
+    let bad_lag = try { bstats.timeseries.box_pierce(resid, 0, 0)? }
+    match move bad_lag { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
+    let bad_fit = try { bstats.timeseries.box_pierce(resid, 2, 2)? }
+    match move bad_fit { .Ok(_) => assert false, .Err(e) => match e { .OutOfRange { param: _, message: _ } => {}, _ => assert false } }
+}

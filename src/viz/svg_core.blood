@@ -1,0 +1,630 @@
+namespace bstats.viz
+
+@derive(Show)
+pub struct PlotConfig {
+    pub width: f64 = 800.0
+    pub height: f64 = 500.0
+    pub title: str = ""
+    pub x_label: str = ""
+    pub y_label: str = ""
+    pub show_grid: bool = true
+    pub show_legend: bool = true
+    pub x_min: Option<f64> = .None
+    pub x_max: Option<f64> = .None
+    pub x_step: Option<f64> = .None
+    pub y_min: Option<f64> = .None
+    pub y_max: Option<f64> = .None
+    pub y_step: Option<f64> = .None
+}
+
+pub fn escape_xml(s: str) -> str {
+    let out = s.replace("&", "&amp;")
+    out = out.replace("<", "&lt;")
+    out = out.replace(">", "&gt;")
+    out = out.replace("\"", "&quot;")
+    out.replace("'", "&apos;")
+}
+
+pub fn write_svg(path: str, svg: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(svg))?
+}
+
+@derive(Copy)
+priv struct PlotBounds {
+    x: f64
+    y: f64
+    w: f64
+    h: f64
+}
+
+priv struct NiceScale {
+    min: f64
+    max: f64
+    step: f64
+    ticks: Vec<f64>
+}
+
+priv struct LegendEntry {
+    label: str
+    color: str
+    kind: u64 // 0 = fill box, 1 = line, 2 = dashed line, 3 = dot, 4 = diamond
+}
+
+priv fn validate_plot_config(cfg: PlotConfig) fails { bstats.core.StatsError } {
+    if !std.f64.is_finite(cfg.width) || cfg.width <= 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "cfg.width",
+            message: "plot width must be positive and finite",
+        }
+    }
+    if !std.f64.is_finite(cfg.height) || cfg.height <= 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "cfg.height",
+            message: "plot height must be positive and finite",
+        }
+    }
+}
+
+priv fn compute_plot_bounds(cfg: PlotConfig) -> PlotBounds {
+    let m_left = std.f64.min(72.0, cfg.width * 0.18)
+    let m_right = std.f64.min(28.0, cfg.width * 0.08)
+    let m_top = if cfg.title.is_empty() {
+        std.f64.min(24.0, cfg.height * 0.08)
+    } else {
+        std.f64.min(46.0, cfg.height * 0.14)
+    }
+    let m_bottom = if cfg.x_label.is_empty() {
+        std.f64.min(42.0, cfg.height * 0.14)
+    } else {
+        std.f64.min(58.0, cfg.height * 0.18)
+    }
+    let w = std.f64.max(1.0, cfg.width - m_left - m_right)
+    let h = std.f64.max(1.0, cfg.height - m_top - m_bottom)
+    PlotBounds { x: m_left, y: m_top, w, h }
+}
+
+priv fn palette_color(idx: u64) -> str {
+    let m = idx % 10
+    if m == 0 { "#2563eb" }
+    else if m == 1 { "#dc2626" }
+    else if m == 2 { "#16a34a" }
+    else if m == 3 { "#ea580c" }
+    else if m == 4 { "#9333ea" }
+    else if m == 5 { "#0891b2" }
+    else if m == 6 { "#ca8a04" }
+    else if m == 7 { "#db2777" }
+    else if m == 8 { "#4f46e5" }
+    else { "#475569" }
+}
+
+priv fn fmt_fixed(x: f64, decimals: u64, strip_trailing: bool) -> str {
+    if !std.f64.is_finite(x) {
+        return "0"
+    }
+    let ax = std.f64.abs(x)
+    if ax >= 1e11 {
+        return std.text.show(x)
+    }
+    let pow10: u64 = 1
+    for _ in 0..decimals {
+        pow10 *= 10
+    }
+    let scaled_f = std.f64.round(ax * pow10.to_f64())
+    if !std.f64.is_finite(scaled_f) || scaled_f >= 1e18 {
+        return std.text.show(x)
+    }
+    let scaled = scaled_f.to_u64()
+    if scaled == 0 {
+        return "0"
+    }
+    let int_part = scaled / pow10
+    let frac_part = scaled % pow10
+
+    let b = std.text.Builder.new()
+    if x < 0.0 {
+        b.push_str("-")
+    }
+    b.push_u64(int_part)
+
+    if decimals > 0 && (!strip_trailing || frac_part > 0) {
+        let digits: Vec<u64> = Vec.filled(decimals, 0)
+        let rem = frac_part
+        loop (idx: u64 = decimals) {
+            if idx == 0 {
+                break
+            }
+            let pos = idx - 1
+            digits[pos] = rem % 10
+            rem /= 10
+            continue(pos)
+        }
+        let end_len = decimals
+        if strip_trailing {
+            loop (k: u64 = end_len) {
+                if k == 0 || digits[k - 1] != 0 {
+                    end_len = k
+                    break
+                }
+                continue(k - 1)
+            }
+        }
+        if end_len > 0 {
+            b.push_str(".")
+            for i in 0..end_len {
+                b.push_u64(digits[i])
+            }
+        }
+    }
+    b.finish()
+}
+
+priv fn fmt_coord(x: f64) -> str {
+    fmt_fixed(x, 2, true)
+}
+
+priv fn fmt_tick(x: f64) -> str {
+    if !std.f64.is_finite(x) {
+        return "0"
+    }
+    let ax = std.f64.abs(x)
+    if ax < 1e-12 {
+        return "0"
+    }
+    if ax >= 1e7 || ax < 1e-4 {
+        let exp_f = std.f64.floor(std.f64.log10(ax))
+        let exp_i = exp_f.to_i64()
+        let mant = ax / std.f64.pow(10.0, exp_f)
+        if std.f64.round(mant * 1000.0) >= 10000.0 {
+            mant /= 10.0
+            exp_i += 1
+        }
+        let b = std.text.Builder.new()
+        if x < 0.0 {
+            b.push_str("-")
+        }
+        b.push_str(fmt_fixed(mant, 3, true))
+        b.push_str("e")
+        b.push_i64(exp_i)
+        return b.finish()
+    }
+    if ax >= 1000.0 {
+        fmt_fixed(x, 1, true)
+    } else if ax >= 10.0 {
+        fmt_fixed(x, 2, true)
+    } else if ax >= 0.1 {
+        fmt_fixed(x, 3, true)
+    } else {
+        fmt_fixed(x, 4, true)
+    }
+}
+
+priv fn nice_num(range: f64, round_val: bool) -> f64 {
+    let exp = std.f64.floor(std.f64.log10(range))
+    let p10 = std.f64.pow(10.0, exp)
+    let f = range / p10
+    let nf = if round_val {
+        if f < 1.5 { 1.0 }
+        else if f < 3.0 { 2.0 }
+        else if f < 7.0 { 5.0 }
+        else { 10.0 }
+    } else {
+        if f <= 1.0 { 1.0 }
+        else if f <= 2.0 { 2.0 }
+        else if f <= 5.0 { 5.0 }
+        else { 10.0 }
+    }
+    nf * p10
+}
+
+priv fn nice_range(min_v: f64, max_v: f64, max_ticks: u64) -> NiceScale {
+    let lo = min_v
+    let hi = max_v
+    if lo > hi {
+        lo = max_v
+        hi = min_v
+    }
+    let scale_ref = std.f64.max(1.0, std.f64.max(std.f64.abs(lo), std.f64.abs(hi)))
+    if (hi - lo) <= 1e-12 * scale_ref {
+        let pad = if std.f64.abs(lo) > 1.0 { 0.1 * std.f64.abs(lo) } else { 1.0 }
+        lo -= pad
+        hi += pad
+    }
+    let mt = if max_ticks < 2 { 2 } else { max_ticks }
+    let n_range = nice_num(hi - lo, false)
+    let step = nice_num(n_range / (mt - 1).to_f64(), true)
+    if step <= 0.0 || !std.f64.is_finite(step) {
+        let ticks: Vec<f64> = [lo, hi]
+        return NiceScale { min: lo, max: hi, step: hi - lo, ticks }
+    }
+    let t_min = std.f64.floor(lo / step) * step
+    let t_max = std.f64.ceil(hi / step) * step
+    let ticks: Vec<f64> = Vec.new()
+    let cap = mt * 3 + 4
+    for k in 0..cap {
+        let val = t_min + k.to_f64() * step
+        if val > t_max + 0.5 * step {
+            break
+        }
+        let snapped = if std.f64.abs(val) < 1e-11 * step { 0.0 } else { val }
+        ticks.push(snapped)
+    }
+    if ticks.len() < 2 {
+        ticks.clear()
+        ticks.push(t_min)
+        ticks.push(t_max)
+    }
+    NiceScale { min: t_min, max: t_max, step, ticks }
+}
+
+priv fn build_axis_scale(
+    data_min: f64,
+    data_max: f64,
+    default_ticks: u64,
+    opt_min: Option<f64>,
+    opt_max: Option<f64>,
+    opt_step: Option<f64>,
+) -> NiceScale {
+    let has_custom = (opt_min is .Some(_)) || (opt_max is .Some(_)) || (opt_step is .Some(_))
+    if !has_custom {
+        return nice_range(data_min, data_max, default_ticks)
+    }
+    let lo = match opt_min { .Some(v) => v, .None => data_min }
+    let hi = match opt_max { .Some(v) => v, .None => data_max }
+    if lo > hi {
+        let tmp = lo
+        lo = hi
+        hi = tmp
+    }
+    let auto_s = nice_range(lo, hi, default_ticks)
+    let t_min = match opt_min { .Some(v) => v, .None => auto_s.min }
+    let t_max = match opt_max { .Some(v) => v, .None => auto_s.max }
+    let step = match opt_step {
+        .Some(s) => if s > 0.0 && std.f64.is_finite(s) { s } else { auto_s.step },
+        .None => auto_s.step,
+    }
+    let ticks: Vec<f64> = Vec.new()
+    for k in 0..64 {
+        let val = t_min + k.to_f64() * step
+        if val > t_max + 1e-9 * step {
+            break
+        }
+        let snapped = if std.f64.abs(val) < 1e-11 * step { 0.0 } else { val }
+        ticks.push(snapped)
+    }
+    if ticks.len() < 2 {
+        ticks.clear()
+        ticks.push(t_min)
+        ticks.push(t_max)
+    }
+    NiceScale { min: t_min, max: t_max, step, ticks }
+}
+
+priv fn map_x(val: f64, x_min: f64, x_max: f64, b: PlotBounds) -> f64 {
+    let span = x_max - x_min
+    if span <= 0.0 || !std.f64.is_finite(span) {
+        return b.x + 0.5 * b.w
+    }
+    b.x + ((val - x_min) / span) * b.w
+}
+
+priv fn map_y(val: f64, y_min: f64, y_max: f64, b: PlotBounds) -> f64 {
+    let span = y_max - y_min
+    if span <= 0.0 || !std.f64.is_finite(span) {
+        return b.y + 0.5 * b.h
+    }
+    b.y + b.h - ((val - y_min) / span) * b.h
+}
+
+priv fn push_svg_header(mut sb: std.text.Builder, cfg: PlotConfig) {
+    let ws = fmt_coord(cfg.width)
+    let hs = fmt_coord(cfg.height)
+    sb.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+    sb.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"")
+    sb.push_str(ws)
+    sb.push_str("\" height=\"")
+    sb.push_str(hs)
+    sb.push_str("\" viewBox=\"0 0 ")
+    sb.push_str(ws)
+    sb.push_str(" ")
+    sb.push_str(hs)
+    sb.push_str("\">\n")
+    sb.push_str("<rect width=\"")
+    sb.push_str(ws)
+    sb.push_str("\" height=\"")
+    sb.push_str(hs)
+    sb.push_str("\" fill=\"#ffffff\"/>\n")
+}
+
+priv fn push_svg_title_and_labels(mut sb: std.text.Builder, cfg: PlotConfig, b: PlotBounds) {
+    if !cfg.title.is_empty() {
+        let tx = fmt_coord(cfg.width * 0.5)
+        let ty = fmt_coord(std.f64.max(16.0, b.y * 0.62))
+        sb.push_str("<text x=\"")
+        sb.push_str(tx)
+        sb.push_str("\" y=\"")
+        sb.push_str(ty)
+        sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"16\" font-weight=\"600\" fill=\"#0f172a\">")
+        sb.push_str(escape_xml(cfg.title))
+        sb.push_str("</text>\n")
+    }
+    if !cfg.x_label.is_empty() {
+        let lx = fmt_coord(b.x + 0.5 * b.w)
+        let ly = fmt_coord(cfg.height - 10.0)
+        sb.push_str("<text x=\"")
+        sb.push_str(lx)
+        sb.push_str("\" y=\"")
+        sb.push_str(ly)
+        sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"12\" fill=\"#334155\">")
+        sb.push_str(escape_xml(cfg.x_label))
+        sb.push_str("</text>\n")
+    }
+    if !cfg.y_label.is_empty() {
+        let yx = fmt_coord(16.0)
+        let yy = fmt_coord(b.y + 0.5 * b.h)
+        sb.push_str("<text x=\"")
+        sb.push_str(yx)
+        sb.push_str("\" y=\"")
+        sb.push_str(yy)
+        sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"12\" fill=\"#334155\" transform=\"rotate(-90 ")
+        sb.push_str(yx)
+        sb.push_str(" ")
+        sb.push_str(yy)
+        sb.push_str(")\">")
+        sb.push_str(escape_xml(cfg.y_label))
+        sb.push_str("</text>\n")
+    }
+}
+
+priv fn push_xy_grid_and_axes(
+    mut sb: std.text.Builder,
+    b: PlotBounds,
+    xs: NiceScale,
+    ys: NiceScale,
+    show_grid: bool,
+    draw_x_ticks: bool,
+) {
+    let x0 = fmt_coord(b.x)
+    let x1 = fmt_coord(b.x + b.w)
+    let y0 = fmt_coord(b.y)
+    let y1 = fmt_coord(b.y + b.h)
+
+    if show_grid {
+        sb.push_str("<g class=\"grid\" stroke=\"#e2e8f0\" stroke-width=\"1\">\n")
+        for tv in ys.ticks {
+            let py = fmt_coord(map_y(tv, ys.min, ys.max, b))
+            sb.push_str("<line x1=\"")
+            sb.push_str(x0)
+            sb.push_str("\" y1=\"")
+            sb.push_str(py)
+            sb.push_str("\" x2=\"")
+            sb.push_str(x1)
+            sb.push_str("\" y2=\"")
+            sb.push_str(py)
+            sb.push_str("\"/>\n")
+        }
+        if draw_x_ticks {
+            for tv in xs.ticks {
+                let px = fmt_coord(map_x(tv, xs.min, xs.max, b))
+                sb.push_str("<line x1=\"")
+                sb.push_str(px)
+                sb.push_str("\" y1=\"")
+                sb.push_str(y0)
+                sb.push_str("\" x2=\"")
+                sb.push_str(px)
+                sb.push_str("\" y2=\"")
+                sb.push_str(y1)
+                sb.push_str("\"/>\n")
+            }
+        }
+        sb.push_str("</g>\n")
+    }
+
+    sb.push_str("<g class=\"axes\">\n")
+    sb.push_str("<line x1=\"")
+    sb.push_str(x0)
+    sb.push_str("\" y1=\"")
+    sb.push_str(y1)
+    sb.push_str("\" x2=\"")
+    sb.push_str(x1)
+    sb.push_str("\" y2=\"")
+    sb.push_str(y1)
+    sb.push_str("\" stroke=\"#475569\" stroke-width=\"1.2\"/>\n")
+    sb.push_str("<line x1=\"")
+    sb.push_str(x0)
+    sb.push_str("\" y1=\"")
+    sb.push_str(y0)
+    sb.push_str("\" x2=\"")
+    sb.push_str(x0)
+    sb.push_str("\" y2=\"")
+    sb.push_str(y1)
+    sb.push_str("\" stroke=\"#475569\" stroke-width=\"1.2\"/>\n")
+
+    let tick_x_left = fmt_coord(b.x - 4.0)
+    let label_x = fmt_coord(b.x - 8.0)
+    for tv in ys.ticks {
+        let py = map_y(tv, ys.min, ys.max, b)
+        let pys = fmt_coord(py)
+        let ty = fmt_coord(py + 3.5)
+        sb.push_str("<line x1=\"")
+        sb.push_str(tick_x_left)
+        sb.push_str("\" y1=\"")
+        sb.push_str(pys)
+        sb.push_str("\" x2=\"")
+        sb.push_str(x0)
+        sb.push_str("\" y2=\"")
+        sb.push_str(pys)
+        sb.push_str("\" stroke=\"#475569\" stroke-width=\"1\"/>\n")
+        sb.push_str("<text x=\"")
+        sb.push_str(label_x)
+        sb.push_str("\" y=\"")
+        sb.push_str(ty)
+        sb.push_str("\" text-anchor=\"end\" font-family=\"sans-serif\" font-size=\"10\" fill=\"#475569\">")
+        sb.push_str(fmt_tick(tv))
+        sb.push_str("</text>\n")
+    }
+
+    if draw_x_ticks {
+        let tick_y_bot = fmt_coord(b.y + b.h + 4.0)
+        let label_y = fmt_coord(b.y + b.h + 15.0)
+        for tv in xs.ticks {
+            let px = fmt_coord(map_x(tv, xs.min, xs.max, b))
+            sb.push_str("<line x1=\"")
+            sb.push_str(px)
+            sb.push_str("\" y1=\"")
+            sb.push_str(y1)
+            sb.push_str("\" x2=\"")
+            sb.push_str(px)
+            sb.push_str("\" y2=\"")
+            sb.push_str(tick_y_bot)
+            sb.push_str("\" stroke=\"#475569\" stroke-width=\"1\"/>\n")
+            sb.push_str("<text x=\"")
+            sb.push_str(px)
+            sb.push_str("\" y=\"")
+            sb.push_str(label_y)
+            sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"10\" fill=\"#475569\">")
+            sb.push_str(fmt_tick(tv))
+            sb.push_str("</text>\n")
+        }
+    }
+    sb.push_str("</g>\n")
+}
+
+priv fn push_legend(mut sb: std.text.Builder, b: PlotBounds, entries: [LegendEntry]) {
+    if entries.len() == 0 {
+        return
+    }
+    let max_chars: u64 = 0
+    for e in entries {
+        if e.label.len() > max_chars {
+            max_chars = e.label.len()
+        }
+    }
+    let box_w = std.f64.clamp(38.0 + max_chars.to_f64() * 6.5, 96.0, std.f64.max(96.0, b.w * 0.45))
+    let row_h: f64 = 18.0
+    let box_h = 10.0 + entries.len().to_f64() * row_h
+    let lx = std.f64.max(b.x + 6.0, b.x + b.w - box_w - 8.0)
+    let ly = b.y + 8.0
+
+    sb.push_str("<g class=\"legend\">\n")
+    sb.push_str("<rect x=\"")
+    sb.push_str(fmt_coord(lx))
+    sb.push_str("\" y=\"")
+    sb.push_str(fmt_coord(ly))
+    sb.push_str("\" width=\"")
+    sb.push_str(fmt_coord(box_w))
+    sb.push_str("\" height=\"")
+    sb.push_str(fmt_coord(box_h))
+    sb.push_str("\" rx=\"4\" fill=\"#ffffff\" fill-opacity=\"0.9\" stroke=\"#cbd5e1\" stroke-width=\"1\"/>\n")
+
+    for i in 0..entries.len() {
+        let ry = ly + 14.0 + i.to_f64() * row_h
+        let sw_x = lx + 10.0
+        let kind = entries[i].kind
+        if kind == 0 {
+            sb.push_str("<rect x=\"")
+            sb.push_str(fmt_coord(sw_x))
+            sb.push_str("\" y=\"")
+            sb.push_str(fmt_coord(ry - 8.0))
+            sb.push_str("\" width=\"12\" height=\"10\" fill=\"")
+            sb.push_str(entries[i].color)
+            sb.push_str("\" fill-opacity=\"0.65\" stroke=\"")
+            sb.push_str(entries[i].color)
+            sb.push_str("\" stroke-width=\"1\"/>\n")
+        } else if kind == 1 {
+            sb.push_str("<line x1=\"")
+            sb.push_str(fmt_coord(sw_x))
+            sb.push_str("\" y1=\"")
+            sb.push_str(fmt_coord(ry - 3.0))
+            sb.push_str("\" x2=\"")
+            sb.push_str(fmt_coord(sw_x + 14.0))
+            sb.push_str("\" y2=\"")
+            sb.push_str(fmt_coord(ry - 3.0))
+            sb.push_str("\" stroke=\"")
+            sb.push_str(entries[i].color)
+            sb.push_str("\" stroke-width=\"2.2\"/>\n")
+        } else if kind == 2 {
+            sb.push_str("<line x1=\"")
+            sb.push_str(fmt_coord(sw_x))
+            sb.push_str("\" y1=\"")
+            sb.push_str(fmt_coord(ry - 3.0))
+            sb.push_str("\" x2=\"")
+            sb.push_str(fmt_coord(sw_x + 14.0))
+            sb.push_str("\" y2=\"")
+            sb.push_str(fmt_coord(ry - 3.0))
+            sb.push_str("\" stroke=\"")
+            sb.push_str(entries[i].color)
+            sb.push_str("\" stroke-width=\"1.8\" stroke-dasharray=\"4,2\"/>\n")
+        } else if kind == 3 {
+            sb.push_str("<circle cx=\"")
+            sb.push_str(fmt_coord(sw_x + 7.0))
+            sb.push_str("\" cy=\"")
+            sb.push_str(fmt_coord(ry - 3.0))
+            sb.push_str("\" r=\"3.5\" fill=\"")
+            sb.push_str(entries[i].color)
+            sb.push_str("\"/>\n")
+        } else {
+            let cx = sw_x + 7.0
+            let cy = ry - 3.0
+            sb.push_str("<polygon points=\"")
+            sb.push_str(fmt_coord(cx))
+            sb.push_str(",")
+            sb.push_str(fmt_coord(cy - 4.5))
+            sb.push_str(" ")
+            sb.push_str(fmt_coord(cx + 4.5))
+            sb.push_str(",")
+            sb.push_str(fmt_coord(cy))
+            sb.push_str(" ")
+            sb.push_str(fmt_coord(cx))
+            sb.push_str(",")
+            sb.push_str(fmt_coord(cy + 4.5))
+            sb.push_str(" ")
+            sb.push_str(fmt_coord(cx - 4.5))
+            sb.push_str(",")
+            sb.push_str(fmt_coord(cy))
+            sb.push_str("\" fill=\"")
+            sb.push_str(entries[i].color)
+            sb.push_str("\" stroke=\"#0f172a\" stroke-width=\"1\"/>\n")
+        }
+        sb.push_str("<text x=\"")
+        sb.push_str(fmt_coord(sw_x + 20.0))
+        sb.push_str("\" y=\"")
+        sb.push_str(fmt_coord(ry))
+        sb.push_str("\" font-family=\"sans-serif\" font-size=\"11\" fill=\"#1e293b\">")
+        sb.push_str(escape_xml(entries[i].label))
+        sb.push_str("</text>\n")
+    }
+    sb.push_str("</g>\n")
+}
+
+priv fn compute_silverman_bw(data: [f64], fallback_span: f64) -> f64 fails { bstats.core.StatsError } {
+    let n = data.len()
+    if n < 2 {
+        return std.f64.max(0.1, fallback_span * 0.25)
+    }
+    let s = bstats.descriptive.sd(data)?
+    let q_iqr = bstats.descriptive.iqr(data)?
+    let sigma_hat = if q_iqr > 0.0 && s > 0.0 {
+        std.f64.min(s, q_iqr / 1.34)
+    } else {
+        s
+    }
+    if sigma_hat <= 0.0 {
+        return std.f64.max(0.05, fallback_span * 0.2)
+    }
+    0.9 * sigma_hat * std.f64.pow(n.to_f64(), -0.2)
+}
+
+priv fn evaluate_gaussian_kde(data: [f64], xs: [f64], bw: f64) -> Vec<f64> {
+    let n = data.len()
+    let norm = 1.0 / (n.to_f64() * bw * std.f64.sqrt(2.0 * std.f64.PI))
+    let ys: Vec<f64> = Vec.with_capacity(xs.len())
+    for x in xs {
+        let acc: f64 = 0.0
+        for d in data {
+            let z = (x - d) / bw
+            acc += std.f64.exp(-0.5 * z * z)
+        }
+        ys.push(norm * acc)
+    }
+    ys
+}

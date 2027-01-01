@@ -1,0 +1,68 @@
+# Blood build artifacts
+build/
+target/
+out/
+dist/
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dll
+*.dylib
+*.exe
+*.pdb
+
+# Test & benchmark generated outputs
+tests/compare/tmp/
+tests/compare/__pycache__/
+*.svg.tmp
+*.log
+
+# Python (comparative tests only)
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# R (comparative tests only)
+.Rhistory
+.RData
+.Rproj.user/
+*.Rout
+
+# C (comparative tests only)
+*.out
+
+# IDE / Editors
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Private / internal / local-only files
+GEMINI.md
+ROADMAP.md
+graphify-out/
+benchmarks/bin/
+examples/laboratorio2/
+examples/tarea3/
+.env
+.env.*
+*.local
+*.secret
+*.key
+*.pem
+notes/
+scratch/
+drafts/
+tmp/
+.agents/
+.gemini/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini

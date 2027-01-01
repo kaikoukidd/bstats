@@ -1,0 +1,538 @@
+namespace bstats.regression
+
+@derive(Show)
+pub struct ConditionResult {
+    pub kappa: f64
+    pub singular_values: Vec<f64>
+    pub condition_indices: Vec<f64>
+}
+
+@derive(Copy, Eq, Show)
+pub enum IntervalKind {
+    Confidence
+    Prediction
+}
+
+@derive(Show)
+pub struct PredictIntervalResult {
+    pub fit: Vec<f64>
+    pub lower: Vec<f64>
+    pub upper: Vec<f64>
+    pub se: Vec<f64>
+    pub level: f64
+    pub kind: IntervalKind
+}
+
+@derive(Show)
+pub struct WaldTestResult {
+    pub chi2: f64
+    pub p_value_chi2: f64
+    pub f_stat: Option<f64>
+    pub p_value_f: Option<f64>
+    pub df1: u64
+    pub df2: Option<u64>
+}
+
+@derive(Copy, Show)
+pub struct AnovaModelsResult {
+    pub rss_restricted: f64
+    pub rss_full: f64
+    pub df_restricted: u64
+    pub df_full: u64
+    pub df_diff: u64
+    pub sum_of_sq: f64
+    pub f_stat: f64
+    pub p_value: f64
+}
+
+/// Exact 2-norm condition number (matching base::kappa(X, exact = TRUE))
+/// and Belsley condition indices on column-unit-norm-scaled design matrix.
+pub fn condition_number(
+    x: bstats.core.Matrix,
+    add_intercept: bool,
+) -> ConditionResult fails { bstats.core.StatsError } {
+    if x.rows == 0 || x.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "condition_number" }
+    }
+    bstats.core.check_matrix_finite(x, "condition_number")?
+
+    let xd = build_design_matrix(x, add_intercept)
+    let svd_raw = bstats.linalg.svd(xd)?
+    let sv = svd_raw.s
+    if sv.len() == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "condition_number: no singular values" }
+    }
+    let s_max = sv[0]
+    let s_min = sv[sv.len() - 1]
+    let kappa = if s_min <= 0.0 {
+        std.f64.INFINITY
+    } else {
+        s_max / s_min
+    }
+
+    // Belsley condition indices: scale each column to unit Euclidean norm
+    let n = xd.rows
+    let p = xd.cols
+    let scaled_data: Vec<f64> = Vec.filled(n * p, 0.0)
+    for j in 0..p {
+        let ssq: f64 = 0.0
+        for i in 0..n {
+            let v = xd.data[i * p + j]
+            ssq += v * v
+        }
+        let nrm = std.f64.sqrt(ssq)
+        if nrm <= 0.0 {
+            fail bstats.core.StatsError.ZeroVariance { context: "condition_number: zero column norm" }
+        }
+        for i in 0..n {
+            scaled_data[i * p + j] = xd.data[i * p + j] / nrm
+        }
+    }
+    let xs = bstats.core.Matrix { rows: n, cols: p, data: scaled_data }
+    let svd_s = bstats.linalg.svd(xs)?
+    let s_top = svd_s.s[0]
+    let ci: Vec<f64> = Vec.with_capacity(svd_s.s.len())
+    for v in svd_s.s {
+        if v <= 0.0 {
+            ci.push(std.f64.INFINITY)
+        } else {
+            ci.push(s_top / v)
+        }
+    }
+
+    ConditionResult {
+        kappa,
+        singular_values: sv,
+        condition_indices: ci,
+    }
+}
+
+/// Diagonal entries of the hat/projection matrix H = X (X^T X)^{-1} X^T (matching stats::hatvalues).
+pub fn hatvalues(
+    x: bstats.core.Matrix,
+    add_intercept: bool,
+) -> Vec<f64> fails { bstats.core.StatsError } {
+    if x.rows == 0 || x.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "hatvalues" }
+    }
+    bstats.core.check_matrix_finite(x, "hatvalues")?
+    let xd = build_design_matrix(x, add_intercept)
+    let n = xd.rows
+    let p = xd.cols
+    if n < p {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: p,
+            got: n,
+            context: "hatvalues",
+        }
+    }
+    let qr_res = bstats.linalg.qr(xd)?
+    let max_d: f64 = 0.0
+    let min_d: f64 = std.f64.INFINITY
+    for i in 0..p {
+        let d = std.f64.abs(qr_res.r.data[i * p + i])
+        if d > max_d { max_d = d }
+        if d < min_d { min_d = d }
+    }
+    if max_d == 0.0 || min_d <= 1e-12 * max_d {
+        fail bstats.core.StatsError.SingularMatrix { context: "hatvalues: rank-deficient design matrix" }
+    }
+
+    let h: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let off = i * p
+        let ssq: f64 = 0.0
+        for j in 0..p {
+            let qij = qr_res.q.data[off + j]
+            ssq += qij * qij
+        }
+        h.push(std.f64.clamp(ssq, 0.0, 1.0))
+    }
+    h
+}
+
+priv fn validate_influence_inputs(
+    x: bstats.core.Matrix,
+    model: OlsResult,
+    context: str,
+) -> (Vec<f64>, f64) fails { bstats.core.StatsError } {
+    if x.rows == 0 || x.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: context.clone() }
+    }
+    let p_eff = if model.has_intercept { x.cols + 1 } else { x.cols }
+    if model.coefficients.len() != p_eff {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: p_eff,
+            got: model.coefficients.len(),
+            context: context.clone(),
+        }
+    }
+    if model.residuals.len() != x.rows {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: x.rows,
+            got: model.residuals.len(),
+            context: context.clone(),
+        }
+    }
+    if model.sigma <= 0.0 || !std.f64.is_finite(model.sigma) {
+        fail bstats.core.StatsError.ZeroVariance { context: context.clone() }
+    }
+    let h = hatvalues(x, model.has_intercept)?
+    (h, p_eff.to_f64())
+}
+
+/// Internally studentized (standardized) residuals matching stats::rstandard.
+pub fn rstandard(
+    x: bstats.core.Matrix,
+    model: OlsResult,
+) -> Vec<f64> fails { bstats.core.StatsError } {
+    let (h, _) = validate_influence_inputs(x, model, "rstandard")?
+    let n = x.rows
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let omh = 1.0 - h[i]
+        if omh <= 1e-14 {
+            out.push(std.f64.NAN)
+        } else {
+            out.push(model.residuals[i] / (model.sigma * std.f64.sqrt(omh)))
+        }
+    }
+    out
+}
+
+/// Externally studentized (deleted) residuals matching stats::rstudent.
+pub fn rstudent(
+    x: bstats.core.Matrix,
+    model: OlsResult,
+) -> Vec<f64> fails { bstats.core.StatsError } {
+    if model.df_resid < 2 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 2,
+            got: model.df_resid,
+            context: "rstudent: df_resid must be >= 2",
+        }
+    }
+    let (h, _) = validate_influence_inputs(x, model, "rstudent")?
+    let n = x.rows
+    let rss = model.sigma * model.sigma * model.df_resid.to_f64()
+    let df_m1 = (model.df_resid - 1).to_f64()
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let e = model.residuals[i]
+        let omh = 1.0 - h[i]
+        let denom = rss * omh - e * e
+        if omh <= 1e-14 || denom <= 0.0 {
+            out.push(std.f64.NAN)
+        } else {
+            out.push(e * std.f64.sqrt(df_m1 / denom))
+        }
+    }
+    out
+}
+
+/// Cook's distance matching stats::cooks.distance.
+pub fn cooks_distance(
+    x: bstats.core.Matrix,
+    model: OlsResult,
+) -> Vec<f64> fails { bstats.core.StatsError } {
+    let (h, p_f) = validate_influence_inputs(x, model, "cooks_distance")?
+    let n = x.rows
+    let denom_const = p_f * model.sigma * model.sigma
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let e = model.residuals[i]
+        let omh = 1.0 - h[i]
+        if omh <= 1e-14 {
+            out.push(std.f64.NAN)
+        } else {
+            out.push((e * e / denom_const) * (h[i] / (omh * omh)))
+        }
+    }
+    out
+}
+
+/// DFFITS influence measure matching stats::dffits.
+pub fn dffits(
+    x: bstats.core.Matrix,
+    model: OlsResult,
+) -> Vec<f64> fails { bstats.core.StatsError } {
+    if model.df_resid < 2 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 2,
+            got: model.df_resid,
+            context: "dffits: df_resid must be >= 2",
+        }
+    }
+    let (h, _) = validate_influence_inputs(x, model, "dffits")?
+    let rss = model.sigma * model.sigma * model.df_resid.to_f64()
+    let df_m1 = (model.df_resid - 1).to_f64()
+    let n = x.rows
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let e = model.residuals[i]
+        let hi = h[i]
+        let omh = 1.0 - hi
+        let denom = rss * omh - e * e
+        if omh <= 1e-14 || denom <= 0.0 {
+            out.push(std.f64.NAN)
+        } else {
+            let t_i = e * std.f64.sqrt(df_m1 / denom)
+            out.push(t_i * std.f64.sqrt(hi / omh))
+        }
+    }
+    out
+}
+
+/// Confidence or prediction intervals for OLS predictions matching stats::predict.lm(interval = ...).
+pub fn ols_predict_interval(
+    model: OlsResult,
+    x_new: bstats.core.Matrix,
+    level: f64,
+    kind: IntervalKind,
+) -> PredictIntervalResult fails { bstats.core.StatsError } {
+    if x_new.rows == 0 || x_new.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "ols_predict_interval" }
+    }
+    if !std.f64.is_finite(level) || level <= 0.0 || level >= 1.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "level",
+            message: "level must be strictly inside (0, 1)",
+        }
+    }
+    if model.df_resid == 0 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 1,
+            got: 0,
+            context: "ols_predict_interval: df_resid must be >= 1",
+        }
+    }
+    let p_eff = model.coefficients.len()
+    if !model.xtx_inv.is_square() || model.xtx_inv.rows != p_eff {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: model.xtx_inv.rows,
+            cols_a: model.xtx_inv.cols,
+            rows_b: p_eff,
+            cols_b: p_eff,
+        }
+    }
+
+    let fit = ols_predict(model, x_new)?
+    let xd_new = build_design_matrix(x_new, model.has_intercept)
+    let t_crit = bstats.distributions.qt(0.5 + 0.5 * level, model.df_resid.to_f64())?
+    let sigma2 = model.sigma * model.sigma
+    let extra: f64 = match kind {
+        .Confidence => 0.0,
+        .Prediction => 1.0,
+    }
+
+    let n_new = xd_new.rows
+    let se_vec: Vec<f64> = Vec.with_capacity(n_new)
+    let lower: Vec<f64> = Vec.with_capacity(n_new)
+    let upper: Vec<f64> = Vec.with_capacity(n_new)
+    for r in 0..n_new {
+        let off = r * p_eff
+        let v0: f64 = 0.0
+        for i in 0..p_eff {
+            let xi = xd_new.data[off + i]
+            let row_inv = i * p_eff
+            for j in 0..p_eff {
+                v0 += xi * model.xtx_inv.data[row_inv + j] * xd_new.data[off + j]
+            }
+        }
+        if v0 < 0.0 {
+            v0 = 0.0
+        }
+        let sei = std.f64.sqrt(sigma2 * (extra + v0))
+        let margin = t_crit * sei
+        se_vec.push(sei)
+        lower.push(fit[r] - margin)
+        upper.push(fit[r] + margin)
+    }
+
+    PredictIntervalResult {
+        fit,
+        lower,
+        upper,
+        se: se_vec,
+        level,
+        kind,
+    }
+}
+
+/// General Wald test for linear restrictions R * beta = q given covariance matrix V.
+/// Computes chi2 = (R*b - q)' (R V R')^{-1} (R*b - q) and optional F = chi2 / m.
+pub fn wald_test(
+    coefficients: [f64],
+    vcov: bstats.core.Matrix,
+    r_mat: bstats.core.Matrix,
+    q: [f64],
+    df_resid: Option<u64>,
+) -> WaldTestResult fails { bstats.core.StatsError } {
+    let p = coefficients.len()
+    if p == 0 || r_mat.rows == 0 || r_mat.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "wald_test" }
+    }
+    if !vcov.is_square() || vcov.rows != p {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: vcov.rows,
+            cols_a: vcov.cols,
+            rows_b: p,
+            cols_b: p,
+        }
+    }
+    if r_mat.cols != p {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: r_mat.rows,
+            cols_a: r_mat.cols,
+            rows_b: p,
+            cols_b: 1,
+        }
+    }
+    let m = r_mat.rows
+    if q.len() != m {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: m,
+            got: q.len(),
+            context: "wald_test: q length must match rows of r_mat",
+        }
+    }
+    bstats.core.check_finite(coefficients, "wald_test: coefficients")?
+    bstats.core.check_matrix_finite(vcov, "wald_test: vcov")?
+    bstats.core.check_matrix_finite(r_mat, "wald_test: r_mat")?
+    bstats.core.check_finite(q, "wald_test: q")?
+
+    let rb = bstats.linalg.matvec(r_mat, coefficients)?
+    let d: Vec<f64> = Vec.with_capacity(m)
+    for i in 0..m {
+        d.push(rb[i] - q[i])
+    }
+    let rv = bstats.linalg.matmul(r_mat, vcov)?
+    let rvr = bstats.linalg.matmul(rv, bstats.linalg.transpose(r_mat))?
+    let sol = bstats.linalg.solve(rvr, d)?
+    let chi2: f64 = 0.0
+    for i in 0..m {
+        chi2 += d[i] * sol[i]
+    }
+    if chi2 < 0.0 {
+        chi2 = 0.0
+    }
+    let df1_f = m.to_f64()
+    let p_chi2 = std.f64.clamp(
+        bstats.distributions.gammainc_upper(0.5 * df1_f, 0.5 * chi2)?,
+        0.0,
+        1.0,
+    )
+
+    let f_stat_opt: Option<f64> = .None
+    let p_f_opt: Option<f64> = .None
+    if df_resid is .Some(df2) {
+        if df2 == 0 {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "df_resid",
+                message: "df_resid must be >= 1",
+            }
+        }
+        let f_val = chi2 / df1_f
+        let df2_f = df2.to_f64()
+        let p_f = if f_val <= 0.0 {
+            1.0
+        } else {
+            std.f64.clamp(bstats.distributions.pf(1.0 / f_val, df2_f, df1_f)?, 0.0, 1.0)
+        }
+        f_stat_opt = .Some(f_val)
+        p_f_opt = .Some(p_f)
+    }
+
+    WaldTestResult {
+        chi2,
+        p_value_chi2: p_chi2,
+        f_stat: f_stat_opt,
+        p_value_f: p_f_opt,
+        df1: m,
+        df2: df_resid,
+    }
+}
+
+/// Linear hypothesis F-test and chi2-test on an OLS model (matching car::linearHypothesis).
+pub fn linear_hypothesis(
+    model: OlsResult,
+    r_mat: bstats.core.Matrix,
+    q: [f64],
+) -> WaldTestResult fails { bstats.core.StatsError } {
+    let vcov = bstats.linalg.mat_scale(model.xtx_inv, model.sigma * model.sigma)
+    wald_test(model.coefficients, vcov, r_mat, q, .Some(model.df_resid))?
+}
+
+/// Nested OLS model comparison F-test matching stats::anova(m_restricted, m_full).
+pub fn anova_models(
+    m_restricted: OlsResult,
+    m_full: OlsResult,
+) -> AnovaModelsResult fails { bstats.core.StatsError } {
+    let n_r = m_restricted.residuals.len()
+    let n_f = m_full.residuals.len()
+    if n_r == 0 || n_f == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "anova_models" }
+    }
+    if n_r != n_f {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: n_r,
+            got: n_f,
+            context: "anova_models: models must be fitted on same number of observations",
+        }
+    }
+    if m_restricted.df_resid <= m_full.df_resid {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "df_resid",
+            message: "restricted model must have strictly greater df_resid than full model",
+        }
+    }
+    if m_full.df_resid == 0 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 1,
+            got: 0,
+            context: "anova_models: full model df_resid must be >= 1",
+        }
+    }
+
+    let rss_r: f64 = 0.0
+    for e in m_restricted.residuals { rss_r += e * e }
+    let rss_f: f64 = 0.0
+    for e in m_full.residuals { rss_f += e * e }
+    let df_diff = m_restricted.df_resid - m_full.df_resid
+    let sum_of_sq = rss_r - rss_f
+    if sum_of_sq < -1e-10 * std.f64.max(1.0, rss_r) {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "m_restricted",
+            message: "restricted model RSS is smaller than full model RSS (models may not be nested)",
+        }
+    }
+    if sum_of_sq < 0.0 {
+        sum_of_sq = 0.0
+    }
+    let df1 = df_diff.to_f64()
+    let df2 = m_full.df_resid.to_f64()
+    let f_stat: f64 = 0.0
+    let p_val: f64 = 1.0
+    if rss_f <= 0.0 {
+        if sum_of_sq > 0.0 {
+            f_stat = std.f64.INFINITY
+            p_val = 0.0
+        }
+    } else {
+        f_stat = (sum_of_sq / df1) / (rss_f / df2)
+        if f_stat > 0.0 {
+            p_val = std.f64.clamp(bstats.distributions.pf(1.0 / f_stat, df2, df1)?, 0.0, 1.0)
+        }
+    }
+
+    AnovaModelsResult {
+        rss_restricted: rss_r,
+        rss_full: rss_f,
+        df_restricted: m_restricted.df_resid,
+        df_full: m_full.df_resid,
+        df_diff,
+        sum_of_sq,
+        f_stat,
+        p_value: p_val,
+    }
+}

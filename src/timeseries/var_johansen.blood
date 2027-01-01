@@ -1,0 +1,554 @@
+namespace bstats.timeseries
+
+@derive(Show)
+pub struct VarModel {
+    pub lags: u64
+    pub k: u64
+    pub n_eff: u64
+    pub include_const: bool
+    pub a_mats: Vec<bstats.core.Matrix>
+    pub intercept: Vec<f64>
+    pub sigma: bstats.core.Matrix
+    pub sigma_mle: bstats.core.Matrix
+    pub residuals: bstats.core.Matrix
+    pub fitted: bstats.core.Matrix
+    pub aic: f64
+    pub bic: f64
+    pub hq: f64
+    pub is_stable: bool
+    pub y_tail: bstats.core.Matrix
+}
+
+@derive(Show)
+pub struct IrfResult {
+    pub horizon: u64
+    pub k: u64
+    pub orthogonalized: bool
+    pub responses: Vec<bstats.core.Matrix>
+}
+
+@derive(Show)
+pub struct FevdResult {
+    pub horizon: u64
+    pub k: u64
+    pub decomp: Vec<bstats.core.Matrix>
+}
+
+@derive(Copy, Eq, Show)
+pub enum JohansenDet {
+    None
+    Const
+    Trend
+}
+
+@derive(Show)
+pub struct JohansenResult {
+    pub k: u64
+    pub lags: u64
+    pub det: JohansenDet
+    pub eigenvalues: Vec<f64>
+    pub eigenvectors: bstats.core.Matrix
+    pub trace_stats: Vec<f64>
+    pub max_eigen_stats: Vec<f64>
+    pub trace_crit_10: Vec<f64>
+    pub trace_crit_5: Vec<f64>
+    pub trace_crit_1: Vec<f64>
+    pub max_eigen_crit_10: Vec<f64>
+    pub max_eigen_crit_5: Vec<f64>
+    pub max_eigen_crit_1: Vec<f64>
+}
+
+/// Vector Autoregression VAR(p) fitted by multivariate OLS via single thin QR.
+pub fn var_fit(
+    y: bstats.core.Matrix,
+    lags: u64,
+    include_const: bool,
+) -> VarModel fails { bstats.core.StatsError } {
+    if y.rows == 0 || y.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "var_fit" }
+    }
+    bstats.core.check_matrix_finite(y, "var_fit")?
+    if lags == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "lags",
+            message: "VAR lag order must be >= 1",
+        }
+    }
+    let n_obs = y.rows
+    let k = y.cols
+    let m_cols = lags * k + (if include_const { 1 } else { 0 })
+    if n_obs <= lags + m_cols {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: lags + m_cols + 1,
+            got: n_obs,
+            context: "var_fit",
+        }
+    }
+
+    let n_eff = n_obs - lags
+    let z_data: Vec<f64> = Vec.with_capacity(n_eff * m_cols)
+    for t in lags..n_obs {
+        for lg in 1..=lags {
+            let off = (t - lg) * k
+            for j in 0..k {
+                z_data.push(y.data[off + j])
+            }
+        }
+        if include_const {
+            z_data.push(1.0)
+        }
+    }
+    let z_mat = bstats.core.Matrix { rows: n_eff, cols: m_cols, data: z_data }
+    let qr_z = bstats.linalg.qr(z_mat)?
+    let max_d: f64 = 0.0
+    let min_d: f64 = std.f64.INFINITY
+    for i in 0..m_cols {
+        let d = std.f64.abs(qr_z.r.data[i * m_cols + i])
+        if d > max_d { max_d = d }
+        if d < min_d { min_d = d }
+    }
+    if max_d == 0.0 || min_d <= 1e-12 * max_d {
+        fail bstats.core.StatsError.SingularMatrix { context: "var_fit: lagged design matrix is rank-deficient" }
+    }
+
+    // Solve R B = Q^T Y_dep for all k equations
+    let b_mat = bstats.core.Matrix.zeros(m_cols, k)
+    let fitted = bstats.core.Matrix.zeros(n_eff, k)
+    let resid = bstats.core.Matrix.zeros(n_eff, k)
+    for eq in 0..k {
+        let y_eq: Vec<f64> = Vec.with_capacity(n_eff)
+        for t in lags..n_obs {
+            y_eq.push(y.data[t * k + eq])
+        }
+        let qty: Vec<f64> = Vec.with_capacity(m_cols)
+        for j in 0..m_cols {
+            let acc: f64 = 0.0
+            for i in 0..n_eff {
+                acc += qr_z.q.data[i * m_cols + j] * y_eq[i]
+            }
+            qty.push(acc)
+        }
+        let beta_eq = back_sub_upper(qr_z.r, qty)?
+        for j in 0..m_cols {
+            b_mat.set(j, eq, beta_eq[j])
+        }
+        let fit_eq = bstats.linalg.matvec(z_mat, beta_eq)?
+        for i in 0..n_eff {
+            fitted.set(i, eq, fit_eq[i])
+            resid.set(i, eq, y_eq[i] - fit_eq[i])
+        }
+    }
+
+    let a_mats: Vec<bstats.core.Matrix> = Vec.with_capacity(lags)
+    for lg in 0..lags {
+        let a_l = bstats.core.Matrix.zeros(k, k)
+        for eq in 0..k {
+            for j in 0..k {
+                // Row eq, col j = effect of y_{j, t-lg-1} on y_{eq, t}
+                a_l.set(eq, j, b_mat.get(lg * k + j, eq))
+            }
+        }
+        a_mats.push(move a_l)
+    }
+
+    let intercept: Vec<f64> = Vec.filled(k, 0.0)
+    if include_const {
+        for eq in 0..k {
+            intercept[eq] = b_mat.get(lags * k, eq)
+        }
+    }
+
+    let utu = bstats.linalg.xtx(resid)
+    let sigma = bstats.linalg.mat_scale(utu, 1.0 / (n_eff - m_cols).to_f64())
+    let sigma_mle = bstats.linalg.mat_scale(utu, 1.0 / n_eff.to_f64())
+
+    let log_det_s = bstats.linalg.log_det_spd(sigma_mle)?
+    let tf = n_eff.to_f64()
+    let n_params = (lags * k * k).to_f64()
+    let aic = log_det_s + 2.0 * n_params / tf
+    let bic = log_det_s + std.f64.ln(tf) * n_params / tf
+    let hq = log_det_s + 2.0 * std.f64.ln(std.f64.ln(tf)) * n_params / tf
+
+    // Companion matrix stability check: all eigenvalues |lambda| < 1
+    let kp = k * lags
+    let comp = bstats.core.Matrix.zeros(kp, kp)
+    for lg in 0..lags {
+        for r in 0..k {
+            for c in 0..k {
+                comp.set(r, lg * k + c, a_mats[lg].get(r, c))
+            }
+        }
+    }
+    for r in k..kp {
+        comp.set(r, r - k, 1.0)
+    }
+    let eigs = bstats.linalg.eigenvalues_general(comp)?
+    let is_stable = for z in eigs {
+        let mod_sq = z.re * z.re + z.im * z.im
+        if mod_sq >= 1.0 - 1e-12 {
+            break false
+        }
+    } else {
+        true
+    }
+
+    let tail_data: Vec<f64> = Vec.with_capacity(lags * k)
+    for r in (n_obs - lags)..n_obs {
+        let off = r * k
+        for c in 0..k { tail_data.push(y.data[off + c]) }
+    }
+    let y_tail = bstats.core.Matrix { rows: lags, cols: k, data: tail_data }
+
+    VarModel {
+        lags,
+        k,
+        n_eff,
+        include_const,
+        a_mats,
+        intercept,
+        sigma,
+        sigma_mle,
+        residuals: resid,
+        fitted,
+        aic,
+        bic,
+        hq,
+        is_stable,
+        y_tail,
+    }
+}
+
+/// Multi-step point forecasts from a fitted VAR(p) model (returns h x k matrix).
+pub fn var_forecast(
+    model: VarModel,
+    h: u64,
+) -> bstats.core.Matrix fails { bstats.core.StatsError } {
+    if h == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "h",
+            message: "forecast horizon h must be >= 1",
+        }
+    }
+    let k = model.k
+    let p = model.lags
+    let hist: Vec<Vec<f64>> = Vec.with_capacity(p + h)
+    for r in 0..p {
+        hist.push(model.y_tail.row(r)?)
+    }
+    let out = bstats.core.Matrix.zeros(h, k)
+    for step in 0..h {
+        let y_next: Vec<f64> = model.intercept.clone()
+        for lg in 0..p {
+            let y_lag = hist[p + step - lg - 1]
+            let a_l = model.a_mats[lg]
+            for r in 0..k {
+                let acc: f64 = 0.0
+                for c in 0..k {
+                    acc += a_l.get(r, c) * y_lag[c]
+                }
+                y_next[r] += acc
+            }
+        }
+        for c in 0..k {
+            out.set(step, c, y_next[c])
+        }
+        hist.push(move y_next)
+    }
+    out
+}
+
+/// Impulse Response Functions (MA(infinity) coefficients) for horizons 0..=horizon.
+pub fn irf(
+    model: VarModel,
+    horizon: u64,
+    orthogonalized: bool,
+) -> IrfResult fails { bstats.core.StatsError } {
+    let k = model.k
+    let p = model.lags
+    let phi: Vec<bstats.core.Matrix> = Vec.with_capacity(horizon + 1)
+    phi.push(bstats.core.Matrix.identity(k))
+    for s in 1..=horizon {
+        let acc = bstats.core.Matrix.zeros(k, k)
+        let lim = if s < p { s } else { p }
+        for j in 1..=lim {
+            let prod = bstats.linalg.matmul(phi[s - j], model.a_mats[j - 1])?
+            acc = bstats.linalg.mat_add(acc, prod)?
+        }
+        phi.push(move acc)
+    }
+
+    let responses: Vec<bstats.core.Matrix> = Vec.with_capacity(horizon + 1)
+    if orthogonalized {
+        let chol = bstats.linalg.cholesky(model.sigma)?
+        for s in 0..=horizon {
+            responses.push(bstats.linalg.matmul(phi[s], chol.l)?)
+        }
+    } else {
+        for s in 0..=horizon {
+            responses.push(phi[s].clone())
+        }
+    }
+
+    IrfResult {
+        horizon,
+        k,
+        orthogonalized,
+        responses,
+    }
+}
+
+/// Forecast Error Variance Decomposition (FEVD) for horizons 1..=horizon (each row sums to 1).
+pub fn fevd(
+    model: VarModel,
+    horizon: u64,
+) -> FevdResult fails { bstats.core.StatsError } {
+    if horizon == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "horizon",
+            message: "FEVD horizon must be >= 1",
+        }
+    }
+    let k = model.k
+    let irf_res = irf(model, horizon - 1, true)?
+    let cum_sq = bstats.core.Matrix.zeros(k, k)
+    let decomp: Vec<bstats.core.Matrix> = Vec.with_capacity(horizon)
+    for h_idx in 0..horizon {
+        let theta = irf_res.responses[h_idx]
+        let out = bstats.core.Matrix.zeros(k, k)
+        for i in 0..k {
+            let row_tot: f64 = 0.0
+            for j in 0..k {
+                let v = theta.get(i, j)
+                let cur = cum_sq.get(i, j) + v * v
+                cum_sq.set(i, j, cur)
+                row_tot += cur
+            }
+            if row_tot > 0.0 {
+                for j in 0..k {
+                    out.set(i, j, cum_sq.get(i, j) / row_tot)
+                }
+            }
+        }
+        decomp.push(move out)
+    }
+    FevdResult { horizon, k, decomp }
+}
+
+priv fn residualize_against(
+    y: bstats.core.Matrix,
+    z: bstats.core.Matrix,
+) -> bstats.core.Matrix fails { bstats.core.StatsError } {
+    if z.cols == 0 {
+        return y.clone()
+    }
+    let qr_z = bstats.linalg.qr(z)?
+    let q_t = bstats.linalg.transpose(qr_z.q)
+    let proj = bstats.linalg.matmul(qr_z.q, bstats.linalg.matmul(q_t, y)?)?
+    bstats.linalg.mat_sub(y, proj)?
+}
+
+/// Johansen cointegration test matching urca::ca.jo(..., spec = "longrun").
+pub fn johansen_test(
+    y: bstats.core.Matrix,
+    lags: u64,
+    det: JohansenDet,
+) -> JohansenResult fails { bstats.core.StatsError } {
+    if y.rows == 0 || y.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "johansen_test" }
+    }
+    bstats.core.check_matrix_finite(y, "johansen_test")?
+    let p_orig = y.cols
+    if p_orig < 2 || p_orig > 11 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "y.cols",
+            message: "johansen_test supports 2..=11 variables",
+        }
+    }
+    if lags < 2 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "lags",
+            message: "johansen_test requires K (lags) >= 2",
+        }
+    }
+    let n_all = y.rows
+    if n_all <= lags + p_orig + 4 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: lags + p_orig + 5,
+            got: n_all,
+            context: "johansen_test",
+        }
+    }
+
+    let n_eff = n_all - lags
+    let z0 = bstats.core.Matrix.zeros(n_eff, p_orig)
+    for r in 0..n_eff {
+        let t = r + lags
+        for j in 0..p_orig {
+            z0.set(r, j, y.get(t, j) - y.get(t - 1, j))
+        }
+    }
+
+    let pk = match det {
+        .None => p_orig,
+        .Const => p_orig + 1,
+        .Trend => p_orig + 1,
+    }
+    let zk = bstats.core.Matrix.zeros(n_eff, pk)
+    for r in 0..n_eff {
+        let lag_idx = r // x[-c((N-K+1):N), ] -> rows 0..n_eff
+        for j in 0..p_orig {
+            zk.set(r, j, y.get(lag_idx, j))
+        }
+        match det {
+            .None => {},
+            .Const => zk.set(r, p_orig, 1.0),
+            .Trend => zk.set(r, p_orig, (r + 1).to_f64()),
+        }
+    }
+
+    let n_dl = (lags - 1) * p_orig
+    let z1_cols = n_dl + (match det { .Const => 0, _ => 1 })
+    let z1 = bstats.core.Matrix.zeros(n_eff, z1_cols)
+    for r in 0..n_eff {
+        let t = r + lags
+        let col_off: u64 = 0
+        if det != .Const {
+            z1.set(r, 0, 1.0)
+            col_off = 1
+        }
+        for lg in 1..lags {
+            let td = t - lg
+            for j in 0..p_orig {
+                z1.set(r, col_off + (lg - 1) * p_orig + j, y.get(td, j) - y.get(td - 1, j))
+            }
+        }
+    }
+
+    let r0 = residualize_against(z0, z1)?
+    let rk = residualize_against(zk, z1)?
+    let inv_n = 1.0 / n_eff.to_f64()
+
+    let m00 = bstats.linalg.mat_scale(bstats.linalg.xtx(r0), inv_n)
+    let mkk = bstats.linalg.mat_scale(bstats.linalg.xtx(rk), inv_n)
+    let m0k = bstats.linalg.mat_scale(bstats.linalg.matmul(bstats.linalg.transpose(r0), rk)?, inv_n)
+    let mk0 = bstats.linalg.transpose(m0k)
+
+    let m00_inv = bstats.linalg.inv(m00)?
+    let chol_kk = bstats.linalg.cholesky(mkk)?
+    let l_kk_inv = bstats.linalg.inv(chol_kk.l)?
+
+    // Generalized eigenproblem: solve (M_k0 M_00^{-1} M_0k) v = lambda M_kk v
+    // Transform via L_kk^{-1} (M_k0 M_00^{-1} M_0k) L_kk^{-T}
+    let inner = bstats.linalg.matmul(bstats.linalg.matmul(mk0, m00_inv)?, m0k)?
+    let sym = bstats.linalg.matmul(
+        bstats.linalg.matmul(l_kk_inv, inner)?,
+        bstats.linalg.transpose(l_kk_inv),
+    )?
+    // Enforce exact symmetry before eigen_sym
+    for i in 0..pk {
+        for j in (i + 1)..pk {
+            let avg = 0.5 * (sym.get(i, j) + sym.get(j, i))
+            sym.set(i, j, avg)
+            sym.set(j, i, avg)
+        }
+    }
+    let eig = bstats.linalg.eigen_sym(sym)?
+    // eigen_sym returns descending eigenvalues; keep first p_orig
+    let ev: Vec<f64> = Vec.with_capacity(p_orig)
+    for i in 0..p_orig {
+        ev.push(std.f64.clamp(eig.values[i], 0.0, 1.0 - 1e-15))
+    }
+    // Transform eigenvectors back: V = L_kk^{-T} * U
+    let v_raw = bstats.linalg.matmul(bstats.linalg.transpose(l_kk_inv), eig.vectors)?
+    let v_out = bstats.core.Matrix.zeros(pk, p_orig)
+    for c in 0..p_orig {
+        let lead = v_raw.get(0, c)
+        let denom = if std.f64.abs(lead) > 1e-12 { lead } else { 1.0 }
+        for r in 0..pk {
+            v_out.set(r, c, v_raw.get(r, c) / denom)
+        }
+    }
+
+    // LR statistics (ordered r = p-1 .. 0 matching urca::ca.jo)
+    let nf = n_eff.to_f64()
+    let max_stats: Vec<f64> = Vec.with_capacity(p_orig)
+    let trace_stats: Vec<f64> = Vec.with_capacity(p_orig)
+    for i in 0..p_orig {
+        let li = ev[i]
+        max_stats.push(-nf * std.f64.log1p(-li))
+    }
+    let cum: f64 = 0.0
+    loop (step: u64 = p_orig) {
+        if step == 0 { break }
+        let i = step - 1
+        cum += max_stats[i]
+        trace_stats.push(cum)
+        continue(i)
+    }
+    let trace_rev: Vec<f64> = Vec.with_capacity(p_orig)
+    for i in 0..p_orig {
+        trace_rev.push(trace_stats[p_orig - 1 - i])
+    }
+
+    // Osterwald-Lenum (1992) critical value tables from urca::ca.jo (rows 1..=11 -> index p-r-1)
+    let me_none_10: Vec<f64> = [6.50, 12.91, 18.90, 24.78, 30.84, 36.25, 42.06, 48.43, 54.01, 59.00, 65.07]
+    let me_none_5: Vec<f64>  = [8.18, 14.90, 21.07, 27.14, 33.32, 39.43, 44.91, 51.07, 57.00, 62.42, 68.27]
+    let me_none_1: Vec<f64>  = [11.65, 19.19, 25.75, 32.14, 38.78, 44.59, 51.30, 57.07, 63.37, 68.61, 74.36]
+    let tr_none_10: Vec<f64> = [6.50, 15.66, 28.71, 45.23, 66.49, 85.18, 118.99, 151.38, 186.54, 226.34, 269.53]
+    let tr_none_5: Vec<f64>  = [8.18, 17.95, 31.52, 48.28, 70.60, 90.39, 124.25, 157.11, 192.84, 232.49, 277.39]
+    let tr_none_1: Vec<f64>  = [11.65, 23.52, 37.22, 55.43, 78.87, 104.20, 136.06, 168.92, 204.79, 246.27, 292.65]
+
+    let me_const_10: Vec<f64> = [7.52, 13.75, 19.77, 25.56, 31.66, 37.45, 43.25, 48.91, 54.35, 60.25, 66.02]
+    let me_const_5: Vec<f64>  = [9.24, 15.67, 22.00, 28.14, 34.40, 40.30, 46.45, 52.00, 57.42, 63.57, 69.74]
+    let me_const_1: Vec<f64>  = [12.97, 20.20, 26.81, 33.24, 39.79, 46.82, 51.91, 57.95, 63.71, 69.94, 76.63]
+    let tr_const_10: Vec<f64> = [7.52, 17.85, 32.00, 49.65, 71.86, 97.18, 126.58, 159.48, 196.37, 236.54, 282.45]
+    let tr_const_5: Vec<f64>  = [9.24, 19.96, 34.91, 53.12, 76.07, 102.14, 131.70, 165.58, 202.92, 244.15, 291.40]
+    let tr_const_1: Vec<f64>  = [12.97, 24.60, 41.07, 60.16, 84.45, 111.01, 143.09, 177.20, 215.74, 257.68, 307.64]
+
+    let me_trend_10: Vec<f64> = [10.49, 16.85, 23.11, 29.12, 34.75, 40.91, 46.32, 52.16, 57.87, 63.18, 69.26]
+    let me_trend_5: Vec<f64>  = [12.25, 18.96, 25.54, 31.46, 37.52, 43.97, 49.42, 55.50, 61.29, 66.23, 72.72]
+    let me_trend_1: Vec<f64>  = [16.26, 23.65, 30.34, 36.65, 42.36, 49.51, 54.71, 62.46, 67.88, 73.73, 79.23]
+    let tr_trend_10: Vec<f64> = [10.49, 22.76, 39.06, 59.14, 83.20, 110.42, 141.01, 176.67, 215.17, 256.72, 303.13]
+    let tr_trend_5: Vec<f64>  = [12.25, 25.32, 42.44, 62.99, 87.31, 114.90, 146.76, 182.82, 222.21, 263.42, 310.81]
+    let tr_trend_1: Vec<f64>  = [16.26, 30.45, 48.45, 70.05, 96.58, 124.75, 158.49, 196.08, 234.41, 279.07, 327.45]
+
+    let tc10: Vec<f64> = Vec.with_capacity(p_orig)
+    let tc5: Vec<f64> = Vec.with_capacity(p_orig)
+    let tc1: Vec<f64> = Vec.with_capacity(p_orig)
+    let mc10: Vec<f64> = Vec.with_capacity(p_orig)
+    let mc5: Vec<f64> = Vec.with_capacity(p_orig)
+    let mc1: Vec<f64> = Vec.with_capacity(p_orig)
+    for r in 0..p_orig {
+        let idx = p_orig - r - 1
+        match det {
+            .None => {
+                tc10.push(tr_none_10[idx]); tc5.push(tr_none_5[idx]); tc1.push(tr_none_1[idx])
+                mc10.push(me_none_10[idx]); mc5.push(me_none_5[idx]); mc1.push(me_none_1[idx])
+            },
+            .Const => {
+                tc10.push(tr_const_10[idx]); tc5.push(tr_const_5[idx]); tc1.push(tr_const_1[idx])
+                mc10.push(me_const_10[idx]); mc5.push(me_const_5[idx]); mc1.push(me_const_1[idx])
+            },
+            .Trend => {
+                tc10.push(tr_trend_10[idx]); tc5.push(tr_trend_5[idx]); tc1.push(tr_trend_1[idx])
+                mc10.push(me_trend_10[idx]); mc5.push(me_trend_5[idx]); mc1.push(me_trend_1[idx])
+            },
+        }
+    }
+
+    JohansenResult {
+        k: p_orig,
+        lags,
+        det,
+        eigenvalues: ev,
+        eigenvectors: v_out,
+        trace_stats: trace_rev,
+        max_eigen_stats: max_stats,
+        trace_crit_10: tc10,
+        trace_crit_5: tc5,
+        trace_crit_1: tc1,
+        max_eigen_crit_10: mc10,
+        max_eigen_crit_5: mc5,
+        max_eigen_crit_1: mc1,
+    }
+}

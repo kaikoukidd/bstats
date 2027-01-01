@@ -1,0 +1,10 @@
+Package {
+    name: "bstats"
+    version: "0.0.1"
+    caps: [.Clock, .Fs, .Random, .Stdio]
+    batches: [
+        Batch { name: "lib", include: ["src/*"] },
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["tests/unit/*"] },
+    ]
+    deps: [Dep { name: "csv", source: .Blood }, Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }]
+}

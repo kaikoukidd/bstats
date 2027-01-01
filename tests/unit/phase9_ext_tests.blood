@@ -1,0 +1,216 @@
+namespace bstats.phase9_ext_tests
+
+priv fn assert_close(actual: f64, expected: f64, abs_tol: f64, rel_tol: f64) {
+    assert bstats.core.approx_eq(actual, expected, abs_tol, rel_tol)
+}
+
+priv fn make_mat(rows: u64, cols: u64, data: [f64]) -> bstats.core.Matrix {
+    let v: Vec<f64> = data.to_vec()
+    let res = try { bstats.core.Matrix.from_vec(rows, cols, move v)? }
+    match move res {
+        .Ok(m) => m
+        .Err(_) => {
+            assert false
+            bstats.core.Matrix.zeros(0, 0)
+        }
+    }
+}
+
+test "phase9 distributions: ptukey and qtukey roundtrip and edge cases" {
+    let p = bstats.distributions.ptukey(3.96, 4.0, 18.0)?
+    assert p > 0.90 && p < 0.99
+    let q = bstats.distributions.qtukey(p, 4.0, 18.0)?
+    assert_close(q, 3.96, 1e-4, 1e-4)
+    assert bstats.distributions.ptukey(0.0, 3.0, 10.0)? == 0.0
+    assert bstats.distributions.qtukey(0.0, 3.0, 10.0)? == 0.0
+    match try { bstats.distributions.ptukey(2.0, 1.5, 10.0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+}
+
+test "phase9 regression: wls, gls, condition, influence, intervals, wald, anova, 2sls, poisson, rlm" {
+    let x = make_mat(12, 3, [
+         1.0,  2.0,  1.5,
+         2.0,  1.0,  4.2,
+         3.0,  4.0,  2.1,
+         4.0,  3.0,  6.3,
+         5.0,  6.0,  3.8,
+         6.0,  5.0,  8.0,
+         7.0,  8.0,  5.2,
+         8.0,  7.0,  9.1,
+         9.0, 10.0,  7.4,
+        10.0,  9.0,  6.0,
+        11.0, 12.0, 10.2,
+        12.0, 11.0,  8.8
+    ])
+    let y: [f64; 12] = [3.1, 4.8, 7.2, 8.1, 11.5, 11.9, 16.2, 15.0, 21.5, 19.2, 26.8, 22.1]
+    let w_ones: Vec<f64> = Vec.filled(12, 1.0)
+
+    let m = bstats.regression.ols(x, y, true)?
+    let mw = bstats.regression.wls(x, y, w_ones, true)?
+    let mg = bstats.regression.gls(x, y, bstats.core.Matrix.identity(12), true)?
+    for j in 0..4 {
+        assert_close(mw.coefficients[j], m.coefficients[j], 1e-10, 1e-10)
+        assert_close(mg.coefficients[j], m.coefficients[j], 1e-10, 1e-10)
+    }
+
+    let cond = bstats.regression.condition_number(x, true)?
+    assert cond.kappa > 1.0 && cond.condition_indices.len() == 4
+
+    let h = bstats.regression.hatvalues(x, true)?
+    let h_sum: f64 = 0.0
+    for hv in h { h_sum += hv }
+    assert_close(h_sum, 4.0, 1e-10, 1e-10)
+
+    let rstd = bstats.regression.rstandard(x, m)?
+    let rstu = bstats.regression.rstudent(x, m)?
+    let cd = bstats.regression.cooks_distance(x, m)?
+    let dfi = bstats.regression.dffits(x, m)?
+    assert rstd.len() == 12 && rstu.len() == 12 && cd.len() == 12 && dfi.len() == 12
+
+    let xn = make_mat(2, 3, [5.0, 6.0, 3.8, 10.0, 9.0, 6.0])
+    let ci = bstats.regression.ols_predict_interval(m, xn, 0.95, .Confidence)?
+    let pi = bstats.regression.ols_predict_interval(m, xn, 0.95, .Prediction)?
+    assert ci.lower[0] < ci.fit[0] && ci.fit[0] < ci.upper[0]
+    assert pi.lower[0] < ci.lower[0] && pi.upper[0] > ci.upper[0]
+
+    let x_sub = make_mat(12, 2, [
+         1.0,  2.0,  2.0,  1.0,  3.0,  4.0,  4.0,  3.0,
+         5.0,  6.0,  6.0,  5.0,  7.0,  8.0,  8.0,  7.0,
+         9.0, 10.0, 10.0,  9.0, 11.0, 12.0, 12.0, 11.0
+    ])
+    let m_sub = bstats.regression.ols(x_sub, y, true)?
+    let an = bstats.regression.anova_models(m_sub, m)?
+    let r_mat = make_mat(1, 4, [0.0, 0.0, 0.0, 1.0])
+    let lh = bstats.regression.linear_hypothesis(m, r_mat, [0.0])?
+    assert_close(an.f_stat, match lh.f_stat { .Some(v) => v, .None => -1.0 }, 1e-8, 1e-8)
+
+    // Exact identification 2SLS with Z = X reproduces OLS
+    let iv = bstats.regression.iv_2sls(x, x, y, true)?
+    assert iv.sargan_stat is .None
+    for j in 0..4 {
+        assert_close(iv.coefficients[j], m.coefficients[j], 1e-8, 1e-8)
+    }
+
+    let y_pois: [f64; 12] = [1.0, 2.0, 3.0, 2.0, 5.0, 4.0, 7.0, 6.0, 10.0, 8.0, 14.0, 12.0]
+    let gp = bstats.regression.glm_poisson(x, y_pois, true, 100, 1e-10)?
+    assert gp.converged
+    let gpp = bstats.regression.glm_poisson_predict(gp, xn)?
+    assert gpp.len() == 2 && gpp[0] > 0.0
+
+    let y_rlm: [f64; 12] = [3.1, 4.8, 7.2, 8.1, 11.5, 28.0, 16.2, 15.0, 21.5, 19.2, 26.8, 22.1]
+    let rl = bstats.regression.rlm(x, y_rlm, true, 1.345, 100, 1e-8)?
+    assert rl.converged && rl.weights[5] < 1.0
+}
+
+test "phase9 tests: bg, reset, arch, gq, chow, cusum, cor_test, var_test, p_adjust, prop, binom, mcnemar, tukey" {
+    let x = make_mat(12, 2, [
+         1.0,  2.0,  2.0,  1.0,  3.0,  4.0,  4.0,  3.0,
+         5.0,  6.0,  6.0,  5.0,  7.0,  8.0,  8.0,  7.0,
+         9.0, 10.0, 10.0,  9.0, 11.0, 12.0, 12.0, 11.0
+    ])
+    let y: [f64; 12] = [3.1, 4.8, 7.2, 8.1, 11.5, 11.9, 16.2, 15.0, 21.5, 19.2, 26.8, 22.1]
+    let m = bstats.regression.ols(x, y, true)?
+
+    let bg = bstats.tests.breusch_godfrey(x, m.residuals, 2, true)?
+    let rst = bstats.tests.reset_test(x, y, 3, true)?
+    let arch = bstats.tests.arch_lm_test(m.residuals, 2)?
+    let gq = bstats.tests.goldfeld_quandt(x, y, 0.0, true, .Greater)?
+    let ch = bstats.tests.chow_test(x, y, 6, true)?
+    let cus = bstats.tests.cusum_test(x, y, true)?
+    assert bg.statistic >= 0.0 && rst.statistic >= 0.0 && arch.statistic >= 0.0
+    assert gq.statistic > 0.0 && ch.statistic >= 0.0 && cus.cusum.len() == 9
+
+    let cp = bstats.tests.cor_test([1.0, 2.0, 3.0, 4.0, 5.0], [2.0, 3.9, 6.2, 7.8, 10.1], .Pearson, .TwoSided, 0.95)?
+    assert cp.p_value < 0.001
+    let vt = bstats.tests.var_test([1.0, 2.0, 3.0, 4.0, 5.0], [1.0, 3.0, 5.0, 7.0, 9.0], 1.0, .TwoSided, 0.95)?
+    assert_close(vt.statistic, 0.25, 1e-10, 1e-10)
+    let pa = bstats.tests.p_adjust([0.01, 0.04, 0.03, 0.2], .Bonferroni)?
+    assert_close(pa[0], 0.04, 1e-12, 1e-12)
+    assert_close(pa[3], 0.80, 1e-12, 1e-12)
+
+    let p1 = bstats.tests.prop_test_one(18, 30, 0.5, .TwoSided, 0.95, true)?
+    let p2 = bstats.tests.prop_test_two(18, 30, 12, 30, .TwoSided, 0.95, true)?
+    let bn = bstats.tests.binom_test(18, 30, 0.5, .TwoSided, 0.95)?
+    let mc = bstats.tests.mcnemar_test(20, 15, 5, 10, true)?
+    assert p1.statistic > 0.0 && p2.statistic > 0.0 && bn.p_value > 0.0 && mc.statistic > 0.0
+
+    let tk = bstats.tests.tukey_hsd([[5.1, 5.5, 4.9, 5.8], [6.2, 6.5, 5.9, 6.8], [7.0, 7.2, 6.8, 7.5]], 0.95)?
+    assert tk.pairs.len() == 3 && tk.pairs[1].p_adj < 0.05
+}
+
+test "phase9 timeseries, viz, and report: ccf, pp, granger, po, arimax, auto_arima, var, irf, fevd, johansen, plot.lm, auto_regression_report" {
+    let ts_x: Vec<f64> = Vec.with_capacity(30)
+    let ts_y: Vec<f64> = Vec.with_capacity(30)
+    let vy_data: Vec<f64> = Vec.with_capacity(60)
+    for i in 0..30 {
+        let fi = i.to_f64()
+        let xv = std.f64.sin(fi * 0.6)
+        let yv = std.f64.cos(fi * 0.5) + 0.3 * xv
+        ts_x.push(xv)
+        ts_y.push(yv)
+        vy_data.push(1.0 + 0.5 * std.f64.sin(fi * 0.7))
+        vy_data.push(2.0 + 0.4 * std.f64.cos(fi * 0.5) + 0.2 * std.f64.sin(fi * 0.9))
+    }
+    let cc = bstats.timeseries.ccf(ts_x, ts_y, 4)?
+    assert cc.lags.len() == 9 && cc.values.len() == 9
+    let pp = bstats.timeseries.pp_test(ts_y, .ZAlpha, true)?
+    let gr = bstats.timeseries.granger_test(ts_x, ts_y, 2)?
+    assert bstats.core.is_finite(pp.statistic) && gr.statistic >= 0.0
+
+    let x_eg = make_mat(30, 1, ts_x)
+    let eg = bstats.timeseries.engle_granger(ts_y, x_eg, bstats.timeseries.EngleGrangerOptions { demean: true, lshort: true, adf_lag: .None })?
+    assert bstats.core.is_finite(eg.statistic)
+
+    let axm = bstats.timeseries.arimax_fit(
+        ts_y,
+        x_eg,
+        bstats.timeseries.ArimaOrder { p: 1, d: 0, q: 0 },
+        bstats.timeseries.SeasonalOrder { p: 0, d: 0, q: 0, period: 1 },
+        true,
+    )?
+    let x_new = make_mat(2, 1, [0.1, -0.2])
+    let axfc = bstats.timeseries.arimax_forecast(axm, x_new, 2, [95.0])?
+    assert axfc.mean.len() == 2
+
+    let aa = bstats.timeseries.auto_arima(
+        ts_y,
+        bstats.timeseries.AutoArimaConfig {
+            max_p: 2, max_q: 2, max_d: 1, max_sp: 0, max_sq: 0, max_sd: 0, period: 1, max_order: 3, stepwise: true,
+        },
+    )?
+    assert bstats.core.is_finite(aa.aicc)
+
+    let vy = make_mat(30, 2, vy_data)
+    let vm = bstats.timeseries.var_fit(vy, 1, true)?
+    let vf = bstats.timeseries.var_forecast(vm, 3)?
+    let ir = bstats.timeseries.irf(vm, 3, true)?
+    let fv = bstats.timeseries.fevd(vm, 3)?
+    let jo = bstats.timeseries.johansen_test(vy, 2, .Const)?
+    assert vf.rows == 3 && vf.cols == 2 && ir.responses.len() == 4
+    // Each row of FEVD sums to 1.0
+    for r in 0..2 {
+        assert_close(fv.decomp[2].get(r, 0) + fv.decomp[2].get(r, 1), 1.0, 1e-10, 1e-10)
+    }
+    assert jo.trace_stats.len() == 2 && jo.max_eigen_stats.len() == 2
+
+    // auto_regression_report + svg_lm_diagnostics
+    let ds = bstats.report.TabularDataset.from_columns("eco_test", ["y", "x1", "x2"], [
+        [3.1, 4.8, 7.2, 8.1, 11.5, 11.9, 16.2, 15.0, 21.5, 19.2, 26.8, 22.1],
+        [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0],
+        [1.5, 4.2, 2.1, 6.3, 3.8, 8.0, 5.2, 9.1, 7.4, 6.0, 10.2, 8.8],
+    ])?
+    let rep = bstats.report.auto_regression_report(
+        ds,
+        bstats.report.AutoRegressionConfig {
+            target_col: 0,
+            predictor_cols: Vec.new(),
+            add_intercept: true,
+            alpha: 0.05,
+            bg_order: 2,
+            nw_lag: .None,
+            include_white_cross: true,
+        },
+    )?
+    assert rep.artifacts.lm_diagnostics_svg.contains("<svg")
+    assert rep.artifacts.lm_diagnostics_svg.contains("Residuals vs Leverage")
+    assert rep.artifacts.markdown.contains("Diagnóstico Econométrico")
+}

@@ -1,0 +1,3 @@
+Workspace {
+    members: [".", "tests/compare/runner", "examples", "tests/qa/runner", "benchmarks/blood_bench"]
+}

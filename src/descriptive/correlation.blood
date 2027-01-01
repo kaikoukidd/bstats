@@ -1,0 +1,332 @@
+namespace bstats.descriptive
+
+@derive(Copy, Eq, Show)
+pub enum CorMethod {
+    Pearson
+    Spearman
+    Kendall
+}
+
+priv fn check_pair(x: [f64], y: [f64], context: str) fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x, context)?
+    if x.len() != y.len() {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: x.len(),
+            got: y.len(),
+            context: context.clone(),
+        }
+    }
+    bstats.core.check_finite(x, context)?
+    bstats.core.check_finite(y, context)?
+    bstats.core.check_min_len(x, 2, context)?
+}
+
+priv fn cov_unchecked(x: [f64], y: [f64]) -> f64 {
+    let n = x.len()
+    let nf = n.to_f64()
+    let mx = mean_unchecked(x)
+    let my = mean_unchecked(y)
+    let sxy: f64 = 0.0
+    let sx: f64 = 0.0
+    let sy: f64 = 0.0
+    for i in 0..n {
+        let dx = x[i] - mx
+        let dy = y[i] - my
+        sxy += dx * dy
+        sx += dx
+        sy += dy
+    }
+    (sxy - (sx * sy) / nf) / (nf - 1.0)
+}
+
+priv fn pearson_unchecked(x: [f64], y: [f64], context: str) -> f64 fails { bstats.core.StatsError } {
+    if all_equal(x) || all_equal(y) {
+        fail bstats.core.StatsError.ZeroVariance { context: context.clone() }
+    }
+    let n = x.len()
+    let nf = n.to_f64()
+    let mx = mean_unchecked(x)
+    let my = mean_unchecked(y)
+    let sxx: f64 = 0.0
+    let syy: f64 = 0.0
+    let sxy: f64 = 0.0
+    let sx: f64 = 0.0
+    let sy: f64 = 0.0
+    for i in 0..n {
+        let dx = x[i] - mx
+        let dy = y[i] - my
+        sxx += dx * dx
+        syy += dy * dy
+        sxy += dx * dy
+        sx += dx
+        sy += dy
+    }
+    let vx = sxx - (sx * sx) / nf
+    let vy = syy - (sy * sy) / nf
+    let cxy = sxy - (sx * sy) / nf
+    if vx <= 0.0 || vy <= 0.0 {
+        fail bstats.core.StatsError.ZeroVariance { context: context.clone() }
+    }
+    let r = (cxy / std.f64.sqrt(vx)) / std.f64.sqrt(vy)
+    std.f64.clamp(r, -1.0, 1.0)
+}
+
+priv fn average_ranks(xs: [f64]) -> Vec<f64> {
+    let n = xs.len()
+    let order: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n {
+        order.push(i)
+    }
+    order.sort_by { a, b =>
+        let va = xs[a]
+        let vb = xs[b]
+        if va < vb { .Less } else if va > vb { .Greater } else { .Equal }
+    }
+    let ranks: Vec<f64> = Vec.filled(n, 0.0)
+    loop (start: u64 = 0) {
+        if start >= n {
+            break
+        }
+        let val = xs[order[start]]
+        let end = loop (j: u64 = start + 1) {
+            if j >= n || xs[order[j]] != val {
+                break j
+            }
+            continue(j + 1)
+        }
+        let avg = 0.5 * ((start + 1).to_f64() + end.to_f64())
+        for k in start..end {
+            ranks[order[k]] = avg
+        }
+        continue(end)
+    }
+    ranks
+}
+
+priv fn count_inversions(mut arr: [f64]) -> u64 {
+    let n = arr.len()
+    if n <= 1 {
+        return 0
+    }
+    let tmp: Vec<f64> = Vec.filled(n, 0.0)
+    let inv: u64 = 0
+    loop (width: u64 = 1) {
+        if width >= n {
+            break
+        }
+        loop (lo: u64 = 0) {
+            if lo >= n {
+                break
+            }
+            let mid_raw = lo + width
+            let mid = if mid_raw < n { mid_raw } else { n }
+            let hi_raw = lo + 2 * width
+            let hi = if hi_raw < n { hi_raw } else { n }
+            if mid < hi {
+                let i = lo
+                let j = mid
+                let k = lo
+                while i < mid && j < hi {
+                    if arr[i] <= arr[j] {
+                        tmp[k] = arr[i]
+                        i += 1
+                    } else {
+                        tmp[k] = arr[j]
+                        inv += mid - i
+                        j += 1
+                    }
+                    k += 1
+                }
+                while i < mid {
+                    tmp[k] = arr[i]
+                    i += 1
+                    k += 1
+                }
+                while j < hi {
+                    tmp[k] = arr[j]
+                    j += 1
+                    k += 1
+                }
+                for t in lo..hi {
+                    arr[t] = tmp[t]
+                }
+            }
+            continue(lo + 2 * width)
+        }
+        continue(width * 2)
+    }
+    inv
+}
+
+priv fn kendall_unchecked(x: [f64], y: [f64], context: str) -> f64 fails { bstats.core.StatsError } {
+    let n = x.len()
+    let total_pairs = (n * (n - 1)) / 2
+
+    let order: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n {
+        order.push(i)
+    }
+    order.sort_by { a, b =>
+        let xa = x[a]
+        let xb = x[b]
+        if xa < xb {
+            .Less
+        } else if xa > xb {
+            .Greater
+        } else {
+            let ya = y[a]
+            let yb = y[b]
+            if ya < yb { .Less } else if ya > yb { .Greater } else { .Equal }
+        }
+    }
+
+    let tx: u64 = 0
+    let txy: u64 = 0
+    let run_x: u64 = 1
+    let run_xy: u64 = 1
+    let y_ordered: Vec<f64> = Vec.with_capacity(n)
+    y_ordered.push(y[order[0]])
+
+    for i in 1..n {
+        let prev = order[i - 1]
+        let cur = order[i]
+        y_ordered.push(y[cur])
+        if x[cur] == x[prev] {
+            run_x += 1
+            if y[cur] == y[prev] {
+                run_xy += 1
+            } else {
+                txy += (run_xy * (run_xy - 1)) / 2
+                run_xy = 1
+            }
+        } else {
+            tx += (run_x * (run_x - 1)) / 2
+            txy += (run_xy * (run_xy - 1)) / 2
+            run_x = 1
+            run_xy = 1
+        }
+    }
+    tx += (run_x * (run_x - 1)) / 2
+    txy += (run_xy * (run_xy - 1)) / 2
+
+    let ys_sorted: Vec<f64> = y.to_vec()
+    std.slice.sort_f64(mut ys_sorted.view_of_mut())
+    let ty: u64 = 0
+    let run_y: u64 = 1
+    for i in 1..n {
+        if ys_sorted[i] == ys_sorted[i - 1] {
+            run_y += 1
+        } else {
+            ty += (run_y * (run_y - 1)) / 2
+            run_y = 1
+        }
+    }
+    ty += (run_y * (run_y - 1)) / 2
+
+    if tx >= total_pairs || ty >= total_pairs {
+        fail bstats.core.StatsError.ZeroVariance { context: context.clone() }
+    }
+
+    let inv = count_inversions(mut y_ordered.view_of_mut())
+    let denom_x = (total_pairs - tx).to_f64()
+    let denom_y = (total_pairs - ty).to_f64()
+    let s = ((total_pairs - tx) + txy - ty).to_f64() - 2.0 * inv.to_f64()
+    let tau = (s / std.f64.sqrt(denom_x)) / std.f64.sqrt(denom_y)
+    std.f64.clamp(tau, -1.0, 1.0)
+}
+
+pub fn cov(x: [f64], y: [f64]) -> f64 fails { bstats.core.StatsError } {
+    check_pair(x, y, "cov")?
+    cov_unchecked(x, y)
+}
+
+pub fn cov_matrix(x: bstats.core.Matrix) -> bstats.core.Matrix fails { bstats.core.StatsError } {
+    if x.cols == 0 || x.rows == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "cov_matrix" }
+    }
+    if x.rows < 2 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 2,
+            got: x.rows,
+            context: "cov_matrix",
+        }
+    }
+    bstats.core.check_matrix_finite(x, "cov_matrix")?
+
+    let p = x.cols
+    let cols: Vec<Vec<f64>> = Vec.with_capacity(p)
+    for c in 0..p {
+        cols.push(x.col(c)?)
+    }
+
+    let out = bstats.core.Matrix.zeros(p, p)
+    for i in 0..p {
+        let v = cov_unchecked(cols[i], cols[i])
+        out.set(i, i, if v < 0.0 { 0.0 } else { v })
+        for j in (i + 1)..p {
+            let c_ij = cov_unchecked(cols[i], cols[j])
+            out.set(i, j, c_ij)
+            out.set(j, i, c_ij)
+        }
+    }
+    out
+}
+
+pub fn cor_pearson(x: [f64], y: [f64]) -> f64 fails { bstats.core.StatsError } {
+    check_pair(x, y, "cor_pearson")?
+    pearson_unchecked(x, y, "cor_pearson")?
+}
+
+pub fn cor_spearman(x: [f64], y: [f64]) -> f64 fails { bstats.core.StatsError } {
+    check_pair(x, y, "cor_spearman")?
+    let rx = average_ranks(x)
+    let ry = average_ranks(y)
+    pearson_unchecked(rx, ry, "cor_spearman")?
+}
+
+pub fn cor_kendall(x: [f64], y: [f64]) -> f64 fails { bstats.core.StatsError } {
+    check_pair(x, y, "cor_kendall")?
+    kendall_unchecked(x, y, "cor_kendall")?
+}
+
+pub fn cor_matrix(x: bstats.core.Matrix, method: CorMethod) -> bstats.core.Matrix fails { bstats.core.StatsError } {
+    if x.cols == 0 || x.rows == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "cor_matrix" }
+    }
+    if x.rows < 2 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 2,
+            got: x.rows,
+            context: "cor_matrix",
+        }
+    }
+    bstats.core.check_matrix_finite(x, "cor_matrix")?
+
+    let p = x.cols
+    let cols: Vec<Vec<f64>> = Vec.with_capacity(p)
+    for c in 0..p {
+        let col_vec = x.col(c)?
+        if all_equal(col_vec) {
+            fail bstats.core.StatsError.ZeroVariance { context: "cor_matrix" }
+        }
+        cols.push(move col_vec)
+    }
+
+    let out = bstats.core.Matrix.identity(p)
+    for i in 0..p {
+        for j in (i + 1)..p {
+            let r = match method {
+                .Pearson => pearson_unchecked(cols[i], cols[j], "cor_matrix")?,
+                .Spearman => {
+                    let rx = average_ranks(cols[i])
+                    let ry = average_ranks(cols[j])
+                    pearson_unchecked(rx, ry, "cor_matrix")?
+                },
+                .Kendall => kendall_unchecked(cols[i], cols[j], "cor_matrix")?,
+            }
+            out.set(i, j, r)
+            out.set(j, i, r)
+        }
+    }
+    out
+}

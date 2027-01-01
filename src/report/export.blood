@@ -1,0 +1,76 @@
+namespace bstats.report
+
+pub fn export_report(
+    report: AutoEdaReport,
+    output_dir: str,
+) -> ExportedReport needs { std.sys.Fs } fails { std.sys.IoError } {
+    let charts_dir = "${output_dir}/charts"
+    std.sys.Fs.make_dir_all(charts_dir)?
+
+    let svg_paths: Vec<str> = Vec.new()
+
+    let hist_path = "${charts_dir}/histograma_kde.svg"
+    bstats.viz.write_svg(hist_path, report.artifacts.histogram_svg)?
+    svg_paths.push(hist_path)
+
+    let qq_path = "${charts_dir}/qq_plot.svg"
+    bstats.viz.write_svg(qq_path, report.artifacts.qq_svg)?
+    svg_paths.push(qq_path)
+
+    if report.artifacts.correlation_svg is .Some(corr_svg) {
+        let corr_path = "${charts_dir}/correlacion.svg"
+        bstats.viz.write_svg(corr_path, corr_svg)?
+        svg_paths.push(corr_path)
+    }
+
+    if report.artifacts.decomposition_svg is .Some(dec_svg) {
+        let dec_path = "${charts_dir}/descomposicion.svg"
+        bstats.viz.write_svg(dec_path, dec_svg)?
+        svg_paths.push(dec_path)
+    }
+
+    let fc_path = "${charts_dir}/pronostico.svg"
+    bstats.viz.write_svg(fc_path, report.artifacts.forecast_svg)?
+    svg_paths.push(fc_path)
+
+    let md = render_markdown(report, "charts")
+    let md_path = "${output_dir}/REPORT.md"
+    std.sys.Fs.write_atomic(md_path, std.bytes.of_str(md))?
+
+    ExportedReport {
+        markdown_path: md_path,
+        svg_paths,
+    }
+}
+
+pub fn run_auto_eda_csv(
+    csv_path: str,
+    dataset_name: str,
+    csv_opts: CsvLoadOptions,
+    cfg: AutoEdaConfig,
+    output_dir: str,
+) -> ExportedReport needs { std.sys.Fs } fails { ReportError } {
+    let ds = load_csv_file(csv_path, dataset_name, csv_opts)?
+    let report = auto_eda(ds, cfg) catch {
+        err => fail ReportError.Stats(err)
+    }
+    export_report(report, output_dir) catch {
+        err => fail ReportError.Io(err)
+    }
+}
+
+pub fn run_auto_eda_sqlite(
+    db_path: str,
+    query: str,
+    dataset_name: str,
+    cfg: AutoEdaConfig,
+    output_dir: str,
+) -> ExportedReport needs { std.sys.Fs } fails { ReportError } {
+    let ds = load_sqlite_query(db_path, query, dataset_name)?
+    let report = auto_eda(ds, cfg) catch {
+        err => fail ReportError.Stats(err)
+    }
+    export_report(report, output_dir) catch {
+        err => fail ReportError.Io(err)
+    }
+}

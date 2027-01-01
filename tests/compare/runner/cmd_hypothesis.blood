@@ -1,0 +1,125 @@
+namespace blood_stats_compare
+
+priv fn parse_alt(s: str) -> bstats.tests.Alternative fails { bstats.core.StatsError } {
+    match s {
+        "two_sided" | "two.sided" => .TwoSided,
+        "less" => .Less,
+        "greater" => .Greater,
+        _ => fail fail_param("alt", "expected two_sided, less, or greater, got: ${s}"),
+    }
+}
+
+priv fn handle_test_eval(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let name = c.field("name")?.as_str()?
+    let alt_str = c.str_or("alt", "two_sided")?
+    let alt = parse_alt(alt_str)?
+    let conf_level = c.f64_or("conf_level", 0.95)?
+
+    let res = match name {
+        "shapiro_wilk" => {
+            let x = read_f64_vec(c, "x")?
+            bstats.tests.shapiro_wilk(x)?
+        }
+        "jarque_bera" => {
+            let x = read_f64_vec(c, "x")?
+            bstats.tests.jarque_bera(x)?
+        }
+        "ks_test_normal" => {
+            let x = read_f64_vec(c, "x")?
+            let mu = c.f64_or("mean", 0.0)?
+            let sd = c.f64_or("sd", 1.0)?
+            bstats.tests.ks_test_normal(x, mu, sd)?
+        }
+        "ks_test_two_sample" => {
+            let x = read_f64_vec(c, "x")?
+            let y = read_f64_vec(c, "y")?
+            bstats.tests.ks_test_two_sample(x, y)?
+        }
+        "anderson_darling" => {
+            let x = read_f64_vec(c, "x")?
+            bstats.tests.anderson_darling(x)?
+        }
+        "t_test_one_sample" => {
+            let x = read_f64_vec(c, "x")?
+            let mu = c.f64_or("mu", 0.0)?
+            bstats.tests.t_test_one_sample(x, mu, alt, conf_level)?
+        }
+        "t_test_two_sample" => {
+            let x = read_f64_vec(c, "x")?
+            let y = read_f64_vec(c, "y")?
+            let var_equal = c.bool_or("var_equal", false)?
+            bstats.tests.t_test_two_sample(x, y, var_equal, alt, conf_level)?
+        }
+        "t_test_paired" => {
+            let x = read_f64_vec(c, "x")?
+            let y = read_f64_vec(c, "y")?
+            bstats.tests.t_test_paired(x, y, alt, conf_level)?
+        }
+        "anova_one_way" => {
+            let groups = read_groups(c, "groups")?
+            bstats.tests.anova_one_way(groups)?
+        }
+        "mann_whitney_u" => {
+            let x = read_f64_vec(c, "x")?
+            let y = read_f64_vec(c, "y")?
+            let exact = c.bool_or("exact", false)?
+            bstats.tests.mann_whitney_u(x, y, alt, exact)?
+        }
+        "wilcoxon_signed_rank" => {
+            let x = read_f64_vec(c, "x")?
+            let y = read_f64_vec(c, "y")?
+            let exact = c.bool_or("exact", false)?
+            bstats.tests.wilcoxon_signed_rank(x, y, alt, exact)?
+        }
+        "kruskal_wallis" => {
+            let groups = read_groups(c, "groups")?
+            bstats.tests.kruskal_wallis(groups)?
+        }
+        "chisq_gof" => {
+            let obs = read_f64_vec(c, "observed")?
+            let probs = read_f64_vec(c, "expected_probs")?
+            bstats.tests.chisq_gof(obs, probs)?
+        }
+        "chisq_independence" => {
+            let tbl = read_matrix(c, "table")?
+            let yates = c.bool_or("yates", false)?
+            bstats.tests.chisq_independence(tbl, yates)?
+        }
+        "fisher_exact" => {
+            let a = c.field("a")?.as_u64()?
+            let b = c.field("b")?.as_u64()?
+            let cv = c.field("c")?.as_u64()?
+            let d = c.field("d")?.as_u64()?
+            bstats.tests.fisher_exact(a, b, cv, d, alt)?
+        }
+        "levene_test" => {
+            let groups = read_groups(c, "groups")?
+            let use_median = c.bool_or("use_median", true)?
+            bstats.tests.levene_test(groups, use_median)?
+        }
+        "bartlett_test" => {
+            let groups = read_groups(c, "groups")?
+            bstats.tests.bartlett_test(groups)?
+        }
+        "breusch_pagan" => {
+            let x_mat = read_matrix(c, "x_mat")?
+            let resids = read_f64_vec(c, "residuals")?
+            let studentize = c.bool_or("studentize", true)?
+            bstats.tests.breusch_pagan(x_mat, resids, studentize)?
+        }
+        "durbin_watson" => {
+            let x_mat = read_matrix(c, "x_mat")?
+            let resids = read_f64_vec(c, "residuals")?
+            bstats.tests.durbin_watson(x_mat, resids, alt)?
+        }
+        "white_test" => {
+            let x_mat = read_matrix(c, "x_mat")?
+            let resids = read_f64_vec(c, "residuals")?
+            let include_cross = c.bool_or("include_cross_products", true)?
+            bstats.tests.white_test(x_mat, resids, include_cross)?
+        }
+        _ => fail fail_param("name", "unknown test name: ${name}"),
+    }
+
+    write_test_result(res)
+}

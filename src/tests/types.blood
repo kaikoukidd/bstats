@@ -1,0 +1,117 @@
+namespace bstats.tests
+
+@derive(Copy, Eq, Show)
+pub enum Alternative {
+    TwoSided
+    Less
+    Greater
+}
+
+@derive(Show)
+pub struct TestResult {
+    pub statistic: f64
+    pub p_value: f64
+    pub df1: Option<f64>
+    pub df2: Option<f64>
+    pub estimate: Option<f64>
+    pub ci_lower: Option<f64>
+    pub ci_upper: Option<f64>
+    pub method: str
+}
+
+priv fn all_equal(xs: [f64]) -> bool {
+    if xs.len() <= 1 {
+        return true
+    }
+    let first = xs[0]
+    for i in 1..xs.len() {
+        if xs[i] != first {
+            return false
+        }
+    }
+    true
+}
+
+priv fn mean_raw(xs: [f64]) -> f64 {
+    let n = xs.len()
+    let nf = n.to_f64()
+    let sum: f64 = 0.0
+    for x in xs {
+        sum += x
+    }
+    let m0 = sum / nf
+    let corr: f64 = 0.0
+    for x in xs {
+        corr += x - m0
+    }
+    m0 + corr / nf
+}
+
+priv fn sum_sq_dev_raw(xs: [f64], m: f64) -> f64 {
+    let s2: f64 = 0.0
+    let s1: f64 = 0.0
+    for x in xs {
+        let d = x - m
+        s2 += d * d
+        s1 += d
+    }
+    let nf = xs.len().to_f64()
+    let ss = s2 - (s1 * s1) / nf
+    if ss < 0.0 { 0.0 } else { ss }
+}
+
+priv fn check_conf_level(conf_level: f64, context: str) fails { bstats.core.StatsError } {
+    if std.f64.is_nan(conf_level) || !std.f64.is_finite(conf_level) {
+        fail bstats.core.StatsError.NonFinite { context: context.clone() }
+    }
+    if conf_level <= 0.0 || conf_level >= 1.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "conf_level",
+            message: "conf_level must be strictly in (0, 1)",
+        }
+    }
+}
+
+priv fn clamp_pval(p: f64) -> f64 {
+    std.f64.clamp(p, 0.0, 1.0)
+}
+
+priv fn average_ranks_with_ties(xs: [f64]) -> (Vec<f64>, f64, bool) {
+    let n = xs.len()
+    let order: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n {
+        order.push(i)
+    }
+    order.sort_by { a, b =>
+        let va = xs[a]
+        let vb = xs[b]
+        if va < vb { .Less } else if va > vb { .Greater } else { .Equal }
+    }
+    let ranks: Vec<f64> = Vec.filled(n, 0.0)
+    let tie_sum: f64 = 0.0
+    let has_ties = false
+    loop (start: u64 = 0) {
+        if start >= n {
+            break
+        }
+        let val = xs[order[start]]
+        let end = loop (j: u64 = start + 1) {
+            if j >= n || xs[order[j]] != val {
+                break j
+            }
+            continue(j + 1)
+        }
+        let count = end - start
+        if count > 1 {
+            has_ties = true
+            let t = count.to_f64()
+            tie_sum += t * t * t - t
+        }
+        let avg = 0.5 * ((start + 1).to_f64() + end.to_f64())
+        for k in start..end {
+            ranks[order[k]] = avg
+        }
+        continue(end)
+    }
+    (ranks, tie_sum, has_ties)
+}

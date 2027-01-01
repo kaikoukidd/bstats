@@ -1,0 +1,359 @@
+namespace bstats.regression
+
+@derive(Copy, Eq, Show)
+pub struct RegularizedOptions {
+    pub standardize: bool = true
+    pub add_intercept: bool = true
+}
+
+@derive(Show)
+pub struct RegularizedResult {
+    pub intercept: f64
+    pub coefficients: Vec<f64>
+    pub lambda: f64
+    pub iterations: u64
+}
+
+priv fn prepare_design(
+    x: bstats.core.Matrix,
+    y: [f64],
+    standardize: bool,
+    add_intercept: bool,
+) -> (bstats.core.Matrix, Vec<f64>, Vec<f64>, Vec<f64>, f64) fails { bstats.core.StatsError } {
+    let n = x.rows
+    let p = x.cols
+    let nf = n.to_f64()
+
+    let y_mean = if add_intercept {
+        bstats.descriptive.mean(y)?
+    } else {
+        0.0
+    }
+    let y_c: Vec<f64> = Vec.with_capacity(n)
+    for yi in y {
+        y_c.push(yi - y_mean)
+    }
+
+    let x_mean: Vec<f64> = Vec.filled(p, 0.0)
+    if add_intercept {
+        for j in 0..p {
+            let s: f64 = 0.0
+            for i in 0..n {
+                s += x.data[i * p + j]
+            }
+            let m0 = s / nf
+            let corr: f64 = 0.0
+            for i in 0..n {
+                corr += x.data[i * p + j] - m0
+            }
+            x_mean[j] = m0 + corr / nf
+        }
+    }
+
+    let x_scale: Vec<f64> = Vec.filled(p, 1.0)
+    if standardize {
+        for j in 0..p {
+            let mj = x_mean[j]
+            let ssq: f64 = 0.0
+            for i in 0..n {
+                let d = x.data[i * p + j] - mj
+                ssq += d * d
+            }
+            let sd_pop = std.f64.sqrt(ssq / nf)
+            x_scale[j] = if sd_pop > 0.0 { sd_pop } else { 1.0 }
+        }
+    }
+
+    let z_data: Vec<f64> = Vec.with_capacity(n * p)
+    for i in 0..n {
+        let row_off = i * p
+        for j in 0..p {
+            z_data.push((x.data[row_off + j] - x_mean[j]) / x_scale[j])
+        }
+    }
+    let z = bstats.core.Matrix { rows: n, cols: p, data: z_data }
+    (z, y_c, x_mean, x_scale, y_mean)
+}
+
+priv fn unscale_coefficients(
+    beta_scaled: [f64],
+    x_mean: [f64],
+    x_scale: [f64],
+    y_mean: f64,
+    add_intercept: bool,
+) -> (f64, Vec<f64>) {
+    let p = beta_scaled.len()
+    let beta: Vec<f64> = Vec.with_capacity(p)
+    let dot_xm: f64 = 0.0
+    for j in 0..p {
+        let b = beta_scaled[j] / x_scale[j]
+        beta.push(b)
+        if add_intercept {
+            dot_xm += x_mean[j] * b
+        }
+    }
+    let intercept = if add_intercept { y_mean - dot_xm } else { 0.0 }
+    (intercept, beta)
+}
+
+pub fn ridge_fit(
+    x: bstats.core.Matrix,
+    y: [f64],
+    lambda: f64,
+    opts: RegularizedOptions,
+) -> RegularizedResult fails { bstats.core.StatsError } {
+    let standardize = opts.standardize
+    let add_intercept = opts.add_intercept
+    if x.rows == 0 || x.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "ridge_fit" }
+    }
+    if x.rows != y.len() {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: x.rows,
+            cols_a: x.cols,
+            rows_b: y.len(),
+            cols_b: 1,
+        }
+    }
+    bstats.core.check_matrix_finite(x, "ridge_fit")?
+    bstats.core.check_finite(y, "ridge_fit")?
+    if !std.f64.is_finite(lambda) || lambda < 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "lambda",
+            message: "lambda must be finite and >= 0",
+        }
+    }
+
+    let n = x.rows
+    let p = x.cols
+    let nf = n.to_f64()
+    let (z, y_c, x_mean, x_scale, y_mean) = prepare_design(x, y, standardize, add_intercept)?
+
+    let svd_res = bstats.linalg.svd(z)?
+    let k = svd_res.s.len()
+    let n_lam = nf * lambda
+
+    // uty = U^T * y_c (length k)
+    let uty: Vec<f64> = Vec.with_capacity(k)
+    for j in 0..k {
+        let acc: f64 = 0.0
+        for i in 0..n {
+            acc += svd_res.u.data[i * k + j] * y_c[i]
+        }
+        uty.push(acc)
+    }
+
+    // d_filt[j] = d_j / (d_j^2 + n * lambda)
+    let w: Vec<f64> = Vec.with_capacity(k)
+    let d_max = if k > 0 { svd_res.s[0] } else { 0.0 }
+    let cutoff = 1e-14 * d_max
+    for j in 0..k {
+        let dj = svd_res.s[j]
+        let denom = dj * dj + n_lam
+        if denom > 0.0 && dj > cutoff {
+            w.push((dj / denom) * uty[j])
+        } else {
+            w.push(0.0)
+        }
+    }
+
+    // beta_scaled = V * w = Vt^T * w (length p)
+    let beta_scaled: Vec<f64> = Vec.with_capacity(p)
+    for r in 0..p {
+        let acc: f64 = 0.0
+        for j in 0..k {
+            acc += svd_res.vt.data[j * p + r] * w[j]
+        }
+        beta_scaled.push(acc)
+    }
+
+    let (intercept, coefficients) = unscale_coefficients(beta_scaled, x_mean, x_scale, y_mean, add_intercept)
+    RegularizedResult {
+        intercept,
+        coefficients,
+        lambda,
+        iterations: 1,
+    }
+}
+
+priv fn soft_threshold(z: f64, gamma: f64) -> f64 {
+    if z > gamma {
+        z - gamma
+    } else if z < -gamma {
+        z + gamma
+    } else {
+        0.0
+    }
+}
+
+pub fn lasso_fit(
+    x: bstats.core.Matrix,
+    y: [f64],
+    lambda: f64,
+    opts: RegularizedOptions,
+    max_iter: u64,
+    tol: f64,
+) -> RegularizedResult fails { bstats.core.StatsError } {
+    let standardize = opts.standardize
+    let add_intercept = opts.add_intercept
+    if x.rows == 0 || x.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "lasso_fit" }
+    }
+    if x.rows != y.len() {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: x.rows,
+            cols_a: x.cols,
+            rows_b: y.len(),
+            cols_b: 1,
+        }
+    }
+    bstats.core.check_matrix_finite(x, "lasso_fit")?
+    bstats.core.check_finite(y, "lasso_fit")?
+    if !std.f64.is_finite(lambda) || lambda < 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "lambda",
+            message: "lambda must be finite and >= 0",
+        }
+    }
+    if max_iter == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "max_iter",
+            message: "max_iter must be >= 1",
+        }
+    }
+    if !std.f64.is_finite(tol) || tol <= 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "tol",
+            message: "tol must be finite and > 0",
+        }
+    }
+
+    let n = x.rows
+    let p = x.cols
+    let nf = n.to_f64()
+    let (z, y_c, x_mean, x_scale, y_mean) = prepare_design(x, y, standardize, add_intercept)?
+
+    // Store column-major copy of Z for cache-friendly coordinate updates
+    let z_cols: Vec<Vec<f64>> = Vec.with_capacity(p)
+    let col_sq: Vec<f64> = Vec.with_capacity(p)
+    for j in 0..p {
+        let col: Vec<f64> = Vec.with_capacity(n)
+        let ssq: f64 = 0.0
+        for i in 0..n {
+            let v = z.data[i * p + j]
+            col.push(v)
+            ssq += v * v
+        }
+        z_cols.push(move col)
+        col_sq.push(ssq / nf)
+    }
+
+    let beta: Vec<f64> = Vec.filled(p, 0.0)
+    let resid: Vec<f64> = y_c.clone()
+    let iters: u64 = 0
+
+    loop (outer: u64 = 0) {
+        if outer >= max_iter {
+            iters = outer
+            break
+        }
+
+        // Full pass over all coordinates
+        let max_change: f64 = 0.0
+        let active: Vec<u64> = Vec.new()
+        for j in 0..p {
+            let csq = col_sq[j]
+            if csq <= 0.0 {
+                continue
+            }
+            let zj = z_cols[j]
+            let dot_zr: f64 = 0.0
+            for i in 0..n {
+                dot_zr += zj[i] * resid[i]
+            }
+            let old_b = beta[j]
+            let rho = dot_zr / nf + csq * old_b
+            let new_b = soft_threshold(rho, lambda) / csq
+            let diff = new_b - old_b
+            if diff != 0.0 {
+                for i in 0..n {
+                    resid[i] -= diff * zj[i]
+                }
+                beta[j] = new_b
+                let ch = std.f64.abs(diff) * std.f64.sqrt(csq)
+                if ch > max_change {
+                    max_change = ch
+                }
+            }
+            if beta[j] != 0.0 {
+                active.push(j)
+            }
+        }
+        iters = outer + 1
+        if max_change < tol {
+            break
+        }
+
+        // Inner active-set sweeps until convergence on active coordinates
+        if active.len() > 0 && active.len() < p {
+            loop (inner: u64 = 0) {
+                if iters >= max_iter || inner >= 50 {
+                    break
+                }
+                let act_change: f64 = 0.0
+                for j in active {
+                    let csq = col_sq[j]
+                    if csq <= 0.0 {
+                        continue
+                    }
+                    let zj = z_cols[j]
+                    let dot_zr: f64 = 0.0
+                    for i in 0..n {
+                        dot_zr += zj[i] * resid[i]
+                    }
+                    let old_b = beta[j]
+                    let rho = dot_zr / nf + csq * old_b
+                    let new_b = soft_threshold(rho, lambda) / csq
+                    let diff = new_b - old_b
+                    if diff != 0.0 {
+                        for i in 0..n {
+                            resid[i] -= diff * zj[i]
+                        }
+                        beta[j] = new_b
+                        let ch = std.f64.abs(diff) * std.f64.sqrt(csq)
+                        if ch > act_change {
+                            act_change = ch
+                        }
+                    }
+                }
+                iters += 1
+                if act_change < tol {
+                    break
+                }
+                continue(inner + 1)
+            }
+        }
+
+        // Refresh residuals to eliminate floating-point drift
+        for i in 0..n {
+            let acc = y_c[i]
+            let row_off = i * p
+            for j in 0..p {
+                if beta[j] != 0.0 {
+                    acc -= z.data[row_off + j] * beta[j]
+                }
+            }
+            resid[i] = acc
+        }
+
+        continue(iters)
+    }
+
+    let (intercept, coefficients) = unscale_coefficients(beta, x_mean, x_scale, y_mean, add_intercept)
+    RegularizedResult {
+        intercept,
+        coefficients,
+        lambda,
+        iterations: iters,
+    }
+}

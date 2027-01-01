@@ -1,0 +1,120 @@
+namespace bstats.metrics
+
+priv fn check_pair_inputs(actual: [f64], predicted: [f64], context: str) fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(actual, context)?
+    if actual.len() != predicted.len() {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: actual.len(),
+            got: predicted.len(),
+            context: context.clone(),
+        }
+    }
+    bstats.core.check_finite(actual, context)?
+    bstats.core.check_finite(predicted, context)?
+}
+
+pub fn rmse(actual: [f64], predicted: [f64]) -> f64 fails { bstats.core.StatsError } {
+    check_pair_inputs(actual, predicted, "rmse")?
+    let n = actual.len()
+    let ssq: f64 = 0.0
+    for i in 0..n {
+        let e = actual[i] - predicted[i]
+        ssq += e * e
+    }
+    std.f64.sqrt(ssq / n.to_f64())
+}
+
+pub fn mae(actual: [f64], predicted: [f64]) -> f64 fails { bstats.core.StatsError } {
+    check_pair_inputs(actual, predicted, "mae")?
+    let n = actual.len()
+    let acc: f64 = 0.0
+    for i in 0..n {
+        acc += std.f64.abs(actual[i] - predicted[i])
+    }
+    acc / n.to_f64()
+}
+
+pub fn mape(actual: [f64], predicted: [f64]) -> f64 fails { bstats.core.StatsError } {
+    check_pair_inputs(actual, predicted, "mape")?
+    let n = actual.len()
+    let acc: f64 = 0.0
+    for i in 0..n {
+        let y = actual[i]
+        if y == 0.0 {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "actual",
+                message: "mape is undefined when actual contains zero",
+            }
+        }
+        acc += std.f64.abs((y - predicted[i]) / y)
+    }
+    100.0 * (acc / n.to_f64())
+}
+
+pub fn smape(actual: [f64], predicted: [f64]) -> f64 fails { bstats.core.StatsError } {
+    check_pair_inputs(actual, predicted, "smape")?
+    let n = actual.len()
+    let acc: f64 = 0.0
+    for i in 0..n {
+        let y = actual[i]
+        let yh = predicted[i]
+        let denom = std.f64.abs(y) + std.f64.abs(yh)
+        if denom > 0.0 {
+            acc += (2.0 * std.f64.abs(y - yh)) / denom
+        }
+    }
+    100.0 * (acc / n.to_f64())
+}
+
+pub fn aic(loglik: f64, k: u64) -> f64 {
+    -2.0 * loglik + 2.0 * k.to_f64()
+}
+
+pub fn aicc(loglik: f64, k: u64, n: u64) -> f64 fails { bstats.core.StatsError } {
+    if !std.f64.is_finite(loglik) {
+        fail bstats.core.StatsError.NonFinite { context: "aicc" }
+    }
+    if n == 0 || n - 1 <= k {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: k + 2,
+            got: n,
+            context: "aicc",
+        }
+    }
+    let kf = k.to_f64()
+    let nf = n.to_f64()
+    aic(loglik, k) + (2.0 * kf * (kf + 1.0)) / (nf - kf - 1.0)
+}
+
+pub fn bic(loglik: f64, k: u64, n: u64) -> f64 fails { bstats.core.StatsError } {
+    if !std.f64.is_finite(loglik) {
+        fail bstats.core.StatsError.NonFinite { context: "bic" }
+    }
+    if n == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "n",
+            message: "n must be >= 1",
+        }
+    }
+    -2.0 * loglik + k.to_f64() * std.f64.ln(n.to_f64())
+}
+
+pub fn aic_rss(rss: f64, n: u64, k: u64) -> f64 fails { bstats.core.StatsError } {
+    if n == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "n",
+            message: "n must be >= 1",
+        }
+    }
+    if !std.f64.is_finite(rss) {
+        fail bstats.core.StatsError.NonFinite { context: "aic_rss" }
+    }
+    if rss <= 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "rss",
+            message: "rss must be > 0",
+        }
+    }
+    let nf = n.to_f64()
+    nf * std.f64.ln(rss / nf) + nf * (1.0 + std.f64.ln(2.0 * std.f64.PI)) + 2.0 * k.to_f64()
+}

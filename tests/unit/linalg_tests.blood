@@ -1,0 +1,618 @@
+namespace bstats.linalg_tests
+
+// Tolerance policy for linalg tests (validated against numpy.linalg & scipy.linalg):
+// - Vector/matrix arithmetic & decompositions (LU, Cholesky, QR, inv, det, solve): abs_tol = 1e-10, rel_tol = 1e-10
+// - Eigenvalues (eigen_sym, eigenvalues_general) & SVD / pinv / rank-deficient lstsq: abs_tol = 1e-9, rel_tol = 1e-9
+
+priv fn make_mat(rows: u64, cols: u64, data: [f64]) -> bstats.core.Matrix {
+    let v: Vec<f64> = data.to_vec()
+    let res = try { bstats.core.Matrix.from_vec(rows, cols, move v)? }
+    match move res {
+        .Ok(m) => m
+        .Err(_) => {
+            assert false
+            bstats.core.Matrix.zeros(0, 0)
+        }
+    }
+}
+
+priv fn assert_close(actual: f64, expected: f64, abs_tol: f64, rel_tol: f64) {
+    assert bstats.core.approx_eq(actual, expected, abs_tol, rel_tol)
+}
+
+priv fn assert_mat_close(a: bstats.core.Matrix, b: bstats.core.Matrix, abs_tol: f64, rel_tol: f64) {
+    assert a.rows == b.rows
+    assert a.cols == b.cols
+    for i in 0..a.data.len() {
+        assert bstats.core.approx_eq(a.data[i], b.data[i], abs_tol, rel_tol)
+    }
+}
+
+priv fn assert_vec_close(a: [f64], b: [f64], abs_tol: f64, rel_tol: f64) {
+    assert a.len() == b.len()
+    for i in 0..a.len() {
+        assert bstats.core.approx_eq(a[i], b[i], abs_tol, rel_tol)
+    }
+}
+
+test "vec_ops dot, norms, add/sub/scale, outer, and error handling" {
+    let a: [f64; 3] = [1.0, -2.0, 3.0]
+    let b: [f64; 3] = [4.0, 5.0, -6.0]
+
+    let d_res = try { bstats.linalg.dot(a, b)? }
+    match move d_res {
+        .Ok(d) => assert_close(d, -24.0, 1e-12, 1e-12)
+        .Err(_) => assert false
+    }
+
+    let n2_res = try { bstats.linalg.norm2(a)? }
+    match move n2_res {
+        .Ok(n2) => assert_close(n2, std.f64.sqrt(14.0), 1e-12, 1e-12)
+        .Err(_) => assert false
+    }
+
+    // Overflow-safe scaled Euclidean norm: sqrt((1e154)^2 + (1e154)^2) = sqrt(2) * 1e154
+    let big: [f64; 2] = [1.0e154, 1.0e154]
+    let big_res = try { bstats.linalg.norm2(big)? }
+    match move big_res {
+        .Ok(n) => assert_close(n, std.f64.sqrt(2.0) * 1.0e154, 1e140, 1e-12)
+        .Err(_) => assert false
+    }
+
+    let n1_res = try { bstats.linalg.norm1(a)? }
+    match move n1_res {
+        .Ok(n1) => assert_close(n1, 6.0, 1e-12, 1e-12)
+        .Err(_) => assert false
+    }
+
+    let add_res = try { bstats.linalg.vec_add(a, b)? }
+    match move add_res {
+        .Ok(v) => {
+            let exp: [f64; 3] = [5.0, 3.0, -3.0]
+            assert_vec_close(v, exp, 1e-12, 1e-12)
+        }
+        .Err(_) => assert false
+    }
+
+    let sub_res = try { bstats.linalg.vec_sub(a, b)? }
+    match move sub_res {
+        .Ok(v) => {
+            let exp: [f64; 3] = [-3.0, -7.0, 9.0]
+            assert_vec_close(v, exp, 1e-12, 1e-12)
+        }
+        .Err(_) => assert false
+    }
+
+    let scaled = bstats.linalg.vec_scale(a, 2.5)
+    let exp_sc: [f64; 3] = [2.5, -5.0, 7.5]
+    assert_vec_close(scaled, exp_sc, 1e-12, 1e-12)
+
+    let u: [f64; 2] = [2.0, 3.0]
+    let v: [f64; 3] = [4.0, -1.0, 5.0]
+    let out_m = bstats.linalg.outer(u, v)
+    let exp_out = make_mat(2, 3, [8.0, -2.0, 10.0, 12.0, -3.0, 15.0])
+    assert_mat_close(out_m, exp_out, 1e-12, 1e-12)
+
+    // Mismatched lengths -> InvalidLength
+    let c: [f64; 2] = [1.0, 2.0]
+    let bad_dot = try { bstats.linalg.dot(a, c)? }
+    match move bad_dot {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .InvalidLength { expected: _, got: _, context: _ } => {}
+            _ => assert false
+        }
+    }
+}
+
+test "mat_ops transpose, matmul, matvec, add/sub/scale, trace, frobenius_norm, xtx" {
+    let a = make_mat(2, 3, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+    let b = make_mat(3, 2, [7.0, 8.0, 9.0, 10.0, 11.0, 12.0])
+
+    let at = bstats.linalg.transpose(a)
+    let exp_at = make_mat(3, 2, [1.0, 4.0, 2.0, 5.0, 3.0, 6.0])
+    assert_mat_close(at, exp_at, 1e-12, 1e-12)
+
+    let ab_res = try { bstats.linalg.matmul(a, b)? }
+    match move ab_res {
+        .Ok(ab) => {
+            let exp_ab = make_mat(2, 2, [58.0, 64.0, 139.0, 154.0])
+            assert_mat_close(ab, exp_ab, 1e-12, 1e-12)
+        }
+        .Err(_) => assert false
+    }
+
+    let x: [f64; 3] = [1.0, -1.0, 2.0]
+    let ax_res = try { bstats.linalg.matvec(a, x)? }
+    match move ax_res {
+        .Ok(ax) => {
+            let exp_ax: [f64; 2] = [5.0, 11.0]
+            assert_vec_close(ax, exp_ax, 1e-12, 1e-12)
+        }
+        .Err(_) => assert false
+    }
+
+    let m1 = make_mat(2, 2, [1.0, 2.0, 3.0, 4.0])
+    let m2 = make_mat(2, 2, [5.0, -1.0, 2.0, 6.0])
+    let madd = try { bstats.linalg.mat_add(m1, m2)? }
+    match move madd {
+        .Ok(m) => assert_mat_close(m, make_mat(2, 2, [6.0, 1.0, 5.0, 10.0]), 1e-12, 1e-12)
+        .Err(_) => assert false
+    }
+    let msub = try { bstats.linalg.mat_sub(m1, m2)? }
+    match move msub {
+        .Ok(m) => assert_mat_close(m, make_mat(2, 2, [-4.0, 3.0, 1.0, -2.0]), 1e-12, 1e-12)
+        .Err(_) => assert false
+    }
+    assert_mat_close(bstats.linalg.mat_scale(m1, 3.0), make_mat(2, 2, [3.0, 6.0, 9.0, 12.0]), 1e-12, 1e-12)
+
+    let tr_res = try { bstats.linalg.trace(m1)? }
+    match move tr_res {
+        .Ok(tr) => assert_close(tr, 5.0, 1e-12, 1e-12)
+        .Err(_) => assert false
+    }
+    assert_close(bstats.linalg.frobenius_norm(m1), std.f64.sqrt(30.0), 1e-12, 1e-12)
+
+    let xtx_m = bstats.linalg.xtx(a)
+    let exp_xtx = make_mat(3, 3, [17.0, 22.0, 27.0, 22.0, 29.0, 36.0, 27.0, 36.0, 45.0])
+    assert_mat_close(xtx_m, exp_xtx, 1e-12, 1e-12)
+
+    // Non-square trace fails DimensionMismatch, mismatched matmul fails DimensionMismatch
+    let bad_tr = try { bstats.linalg.trace(a)? }
+    match move bad_tr {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .DimensionMismatch { rows_a: _, cols_a: _, rows_b: _, cols_b: _ } => {}
+            _ => assert false
+        }
+    }
+    let bad_mm = try { bstats.linalg.matmul(a, a)? }
+    match move bad_mm {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .DimensionMismatch { rows_a: _, cols_a: _, rows_b: _, cols_b: _ } => {}
+            _ => assert false
+        }
+    }
+}
+
+test "lu reconstruction A[perm] = L*U, det, inv, and singular matrix rejection" {
+    let a = make_mat(3, 3, [
+        2.0, 1.0, 1.0,
+        4.0, -6.0, 0.0,
+        -2.0, 7.0, 2.0
+    ])
+    let lu_res = try { bstats.linalg.lu(a)? }
+    match move lu_res {
+        .Ok(lu) => {
+            assert lu.l.rows == 3 && lu.u.rows == 3
+            assert lu.perm.len() == 3
+            assert lu.sign == 1 || lu.sign == -1
+            let prod_res = try { bstats.linalg.matmul(lu.l, lu.u)? }
+            match move prod_res {
+                .Ok(prod) => {
+                    for r in 0..3 {
+                        for c in 0..3 {
+                            assert_close(prod.get(r, c), a.get(lu.perm[r], c), 1e-11, 1e-11)
+                        }
+                    }
+                }
+                .Err(_) => assert false
+            }
+        }
+        .Err(_) => assert false
+    }
+
+    // Check SPD matrix A3 vs numpy.linalg.det / inv
+    let a3 = make_mat(3, 3, [
+        4.0, 12.0, -16.0,
+        12.0, 37.0, -43.0,
+        -16.0, -43.0, 98.0
+    ])
+    let det_res = try { bstats.linalg.det(a3)? }
+    match move det_res {
+        .Ok(d) => assert_close(d, 36.0, 1e-10, 1e-10)
+        .Err(_) => assert false
+    }
+
+    let inv_res = try { bstats.linalg.inv(a3)? }
+    match move inv_res {
+        .Ok(ai) => {
+            let exp_inv = make_mat(3, 3, [
+                49.361111111111185, -13.555555555555573, 2.111111111111115,
+                -13.555555555555575, 3.7777777777777826, -0.5555555555555567,
+                2.1111111111111143, -0.5555555555555564, 0.1111111111111113
+            ])
+            assert_mat_close(ai, exp_inv, 1e-10, 1e-10)
+            let id_res = try { bstats.linalg.matmul(a3, ai)? }
+            match move id_res {
+                .Ok(prod) => assert_mat_close(prod, bstats.core.Matrix.identity(3), 1e-10, 1e-10)
+                .Err(_) => assert false
+            }
+        }
+        .Err(_) => assert false
+    }
+
+    // Singular matrix -> SingularMatrix
+    let sing = make_mat(3, 3, [
+        1.0, 2.0, 3.0,
+        2.0, 4.0, 6.0,
+        1.0, 1.0, 1.0
+    ])
+    let bad_lu = try { bstats.linalg.lu(sing)? }
+    match move bad_lu {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .SingularMatrix { context: _ } => {}
+            _ => assert false
+        }
+    }
+}
+
+test "cholesky LL^T, log_det_spd, and non-PD rejection" {
+    let a3 = make_mat(3, 3, [
+        4.0, 12.0, -16.0,
+        12.0, 37.0, -43.0,
+        -16.0, -43.0, 98.0
+    ])
+    let ch_res = try { bstats.linalg.cholesky(a3)? }
+    match move ch_res {
+        .Ok(ch) => {
+            let exp_l = make_mat(3, 3, [
+                2.0, 0.0, 0.0,
+                6.0, 1.0, 0.0,
+                -8.0, 5.0, 3.0
+            ])
+            assert_mat_close(ch.l, exp_l, 1e-11, 1e-11)
+            let lt = bstats.linalg.transpose(ch.l)
+            let recon_res = try { bstats.linalg.matmul(ch.l, lt)? }
+            match move recon_res {
+                .Ok(recon) => assert_mat_close(recon, a3, 1e-10, 1e-10)
+                .Err(_) => assert false
+            }
+        }
+        .Err(_) => assert false
+    }
+
+    let ld_res = try { bstats.linalg.log_det_spd(a3)? }
+    match move ld_res {
+        .Ok(ld) => assert_close(ld, 3.583518938456108, 1e-10, 1e-10)
+        .Err(_) => assert false
+    }
+
+    // Indefinite symmetric matrix -> NotPositiveDefinite
+    let indef = make_mat(2, 2, [1.0, 2.0, 2.0, 1.0])
+    let bad_ch = try { bstats.linalg.cholesky(indef)? }
+    match move bad_ch {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .NotPositiveDefinite { context: _ } => {}
+            _ => assert false
+        }
+    }
+}
+
+test "qr decomposition QR = A, Q^T Q = I, and R upper triangular" {
+    let a = make_mat(4, 3, [
+        1.0, 2.0, 3.0,
+        4.0, 5.0, 6.0,
+        7.0, 8.0, 10.0,
+        2.0, 1.0, 3.0
+    ])
+    let qr_res = try { bstats.linalg.qr(a)? }
+    match move qr_res {
+        .Ok(qr) => {
+            assert qr.q.rows == 4 && qr.q.cols == 3
+            assert qr.r.rows == 3 && qr.r.cols == 3
+            // R strictly lower entries are 0
+            for r in 0..3 {
+                for c in 0..r {
+                    assert_close(qr.r.get(r, c), 0.0, 1e-12, 1e-12)
+                }
+            }
+            // Q^T Q = I_3
+            let qt = bstats.linalg.transpose(qr.q)
+            let qtq_res = try { bstats.linalg.matmul(qt, qr.q)? }
+            match move qtq_res {
+                .Ok(qtq) => assert_mat_close(qtq, bstats.core.Matrix.identity(3), 1e-11, 1e-11)
+                .Err(_) => assert false
+            }
+            // Q R = A
+            let rec_res = try { bstats.linalg.matmul(qr.q, qr.r)? }
+            match move rec_res {
+                .Ok(rec) => assert_mat_close(rec, a, 1e-11, 1e-11)
+                .Err(_) => assert false
+            }
+        }
+        .Err(_) => assert false
+    }
+}
+
+test "solve, solve_mat, solve_cholesky, and lstsq (full-rank & rank-deficient)" {
+    let a3 = make_mat(3, 3, [
+        4.0, 12.0, -16.0,
+        12.0, 37.0, -43.0,
+        -16.0, -43.0, 98.0
+    ])
+    let b3: [f64; 3] = [1.0, 2.0, 3.0]
+    let exp_x3: [f64; 3] = [28.58333333333338, -7.666666666666679, 1.3333333333333353]
+
+    let s_res = try { bstats.linalg.solve(a3, b3)? }
+    match move s_res {
+        .Ok(x) => assert_vec_close(x, exp_x3, 1e-10, 1e-10)
+        .Err(_) => assert false
+    }
+
+    let sc_res = try { bstats.linalg.solve_cholesky(a3, b3)? }
+    match move sc_res {
+        .Ok(x) => assert_vec_close(x, exp_x3, 1e-10, 1e-10)
+        .Err(_) => assert false
+    }
+
+    let rhs_mat = make_mat(3, 2, [
+        1.0, 4.0,
+        2.0, 12.0,
+        3.0, -16.0
+    ])
+    let sm_res = try { bstats.linalg.solve_mat(a3, rhs_mat)? }
+    match move sm_res {
+        .Ok(xmat) => {
+            let exp_xm = make_mat(3, 2, [
+                28.58333333333338, 1.0,
+                -7.666666666666679, 0.0,
+                1.3333333333333353, 0.0
+            ])
+            assert_mat_close(xmat, exp_xm, 1e-10, 1e-10)
+        }
+        .Err(_) => assert false
+    }
+
+    // Full-rank 4x3 lstsq vs numpy.linalg.lstsq
+    let r_full = make_mat(4, 3, [
+        1.0, 2.0, 3.0,
+        4.0, 5.0, 6.0,
+        7.0, 8.0, 10.0,
+        2.0, 1.0, 3.0
+    ])
+    let b4: [f64; 4] = [1.0, 2.0, 3.0, 4.0]
+    let ls_full = try { bstats.linalg.lstsq(r_full, b4)? }
+    match move ls_full {
+        .Ok(x) => {
+            let exp: [f64; 3] = [0.6666666666666683, -2.11111111111111, 1.5555555555555534]
+            assert_vec_close(x, exp, 1e-10, 1e-10)
+        }
+        .Err(_) => assert false
+    }
+
+    // Rank-deficient 4x3 lstsq (col3 = col1 + col2) minimum-norm solution vs numpy.linalg.lstsq
+    let r_def = make_mat(4, 3, [
+        1.0, 2.0, 3.0,
+        2.0, 1.0, 3.0,
+        3.0, 4.0, 7.0,
+        4.0, 2.0, 6.0
+    ])
+    let ls_def = try { bstats.linalg.lstsq(r_def, b4)? }
+    match move ls_def {
+        .Ok(x) => {
+            let exp: [f64; 3] = [0.6666666666666661, -0.3333333333333333, 0.3333333333333335]
+            assert_vec_close(x, exp, 1e-9, 1e-9)
+        }
+        .Err(_) => assert false
+    }
+}
+
+test "eigen_sym V * Lambda * V^T = A and numpy.linalg.eigh reference values" {
+    let a3 = make_mat(3, 3, [
+        4.0, 12.0, -16.0,
+        12.0, 37.0, -43.0,
+        -16.0, -43.0, 98.0
+    ])
+    let eig_res = try { bstats.linalg.eigen_sym(a3)? }
+    match move eig_res {
+        .Ok(eig) => {
+            let exp_vals: [f64; 3] = [123.47723179013158, 15.50396322940759, 0.018804980460809934]
+            assert_vec_close(eig.values, exp_vals, 1e-9, 1e-9)
+
+            // V^T V = I
+            let vt = bstats.linalg.transpose(eig.vectors)
+            let vtv_res = try { bstats.linalg.matmul(vt, eig.vectors)? }
+            match move vtv_res {
+                .Ok(vtv) => assert_mat_close(vtv, bstats.core.Matrix.identity(3), 1e-10, 1e-10)
+                .Err(_) => assert false
+            }
+
+            // V * diag(values) * V^T = A
+            let dmat = bstats.core.Matrix.from_diag(eig.values)
+            let vd_res = try { bstats.linalg.matmul(eig.vectors, dmat)? }
+            match move vd_res {
+                .Ok(vd) => {
+                    let rec_res = try { bstats.linalg.matmul(vd, vt)? }
+                    match move rec_res {
+                        .Ok(rec) => assert_mat_close(rec, a3, 1e-9, 1e-9)
+                        .Err(_) => assert false
+                    }
+                }
+                .Err(_) => assert false
+            }
+        }
+        .Err(_) => assert false
+    }
+
+    // Asymmetric matrix fails OutOfRange / Invalid error
+    let asym = make_mat(2, 2, [1.0, 2.0, 0.0, 1.0])
+    let bad_eig = try { bstats.linalg.eigen_sym(asym)? }
+    match move bad_eig {
+        .Ok(_) => assert false
+        .Err(_) => {}
+    }
+}
+
+test "eigenvalues_general complex conjugate eigenvalues vs numpy.linalg.eigvals" {
+    // 2x2 companion matrix with roots 0.5 +/- 0.5i
+    let c2 = make_mat(2, 2, [1.0, -0.5, 1.0, 0.0])
+    let ew2_res = try { bstats.linalg.eigenvalues_general(c2)? }
+    match move ew2_res {
+        .Ok(ew2) => {
+            assert ew2.len() == 2
+            let pos_im: u64 = 0
+            let neg_im: u64 = 0
+            for z in ew2 {
+                assert_close(z.re, 0.5, 1e-10, 1e-10)
+                if z.im > 0.0 {
+                    assert_close(z.im, 0.5, 1e-10, 1e-10)
+                    pos_im += 1
+                } else {
+                    assert_close(z.im, -0.5, 1e-10, 1e-10)
+                    neg_im += 1
+                }
+            }
+            assert pos_im == 1 && neg_im == 1
+        }
+        .Err(_) => assert false
+    }
+
+    // 3x3 matrix with 1 real + 1 complex conjugate pair vs numpy.linalg.eigvals
+    let g = make_mat(3, 3, [
+        0.0, -1.0, 0.2,
+        1.0, 0.5, -0.3,
+        0.0, 1.0, 0.8
+    ])
+    let ewg_res = try { bstats.linalg.eigenvalues_general(g)? }
+    match move ewg_res {
+        .Ok(ewg) => {
+            assert ewg.len() == 3
+            let matched_real: u64 = 0
+            let matched_pos_c: u64 = 0
+            let matched_neg_c: u64 = 0
+            for z in ewg {
+                if std.f64.abs(z.im) < 1e-9 {
+                    assert_close(z.re, 0.773537830508899, 1e-9, 1e-9)
+                    matched_real += 1
+                } else if z.im > 0.0 {
+                    assert_close(z.re, 0.26323108474555, 1e-9, 1e-9)
+                    assert_close(z.im, 1.106106229794645, 1e-9, 1e-9)
+                    matched_pos_c += 1
+                } else {
+                    assert_close(z.re, 0.26323108474555, 1e-9, 1e-9)
+                    assert_close(z.im, -1.106106229794645, 1e-9, 1e-9)
+                    matched_neg_c += 1
+                }
+            }
+            assert matched_real == 1 && matched_pos_c == 1 && matched_neg_c == 1
+        }
+        .Err(_) => assert false
+    }
+}
+
+test "svd U * Sigma * V^T = A and pinv vs scipy.linalg.svd and scipy.linalg.pinv" {
+    // Tall full-rank 4x3
+    let r_full = make_mat(4, 3, [
+        1.0, 2.0, 3.0,
+        4.0, 5.0, 6.0,
+        7.0, 8.0, 10.0,
+        2.0, 1.0, 3.0
+    ])
+    let svd_res = try { bstats.linalg.svd(r_full)? }
+    match move svd_res {
+        .Ok(sv) => {
+            assert sv.u.rows == 4 && sv.u.cols == 3
+            assert sv.s.len() == 3
+            assert sv.vt.rows == 3 && sv.vt.cols == 3
+            let exp_s: [f64; 3] = [17.773433855783097, 1.1572136182240762, 0.8751603372525417]
+            assert_vec_close(sv.s, exp_s, 1e-9, 1e-9)
+
+            // U^T U = I, Vt * V = I
+            let ut = bstats.linalg.transpose(sv.u)
+            let utu = try { bstats.linalg.matmul(ut, sv.u)? }
+            match move utu {
+                .Ok(m) => assert_mat_close(m, bstats.core.Matrix.identity(3), 1e-10, 1e-10)
+                .Err(_) => assert false
+            }
+            let v = bstats.linalg.transpose(sv.vt)
+            let vtv = try { bstats.linalg.matmul(sv.vt, v)? }
+            match move vtv {
+                .Ok(m) => assert_mat_close(m, bstats.core.Matrix.identity(3), 1e-10, 1e-10)
+                .Err(_) => assert false
+            }
+
+            // Reconstruct U * diag(S) * Vt = A
+            let smat = bstats.core.Matrix.from_diag(sv.s)
+            let us = try { bstats.linalg.matmul(sv.u, smat)? }
+            match move us {
+                .Ok(m) => {
+                    let rec = try { bstats.linalg.matmul(m, sv.vt)? }
+                    match move rec {
+                        .Ok(r) => assert_mat_close(r, r_full, 1e-9, 1e-9)
+                        .Err(_) => assert false
+                    }
+                }
+                .Err(_) => assert false
+            }
+        }
+        .Err(_) => assert false
+    }
+
+    let pinv_full_res = try { bstats.linalg.pinv(r_full, 1e-12)? }
+    match move pinv_full_res {
+        .Ok(pi) => {
+            let exp_pi = make_mat(3, 4, [
+                -0.9166666666666661, -0.0833333333333336, 0.2499999999999999, 0.2500000000000005,
+                0.0277777777777782, 0.1944444444444441, 0.0833333333333334, -0.6944444444444441,
+                0.6111111111111105, -0.0555555555555551, -0.1666666666666666, 0.3888888888888883
+            ])
+            assert_mat_close(pi, exp_pi, 1e-9, 1e-9)
+        }
+        .Err(_) => assert false
+    }
+
+    // Rank-deficient 4x3 pinv vs scipy.linalg.pinv
+    let r_def = make_mat(4, 3, [
+        1.0, 2.0, 3.0,
+        2.0, 1.0, 3.0,
+        3.0, 4.0, 7.0,
+        4.0, 2.0, 6.0
+    ])
+    let pinv_def_res = try { bstats.linalg.pinv(r_def, 1e-12)? }
+    match move pinv_def_res {
+        .Ok(pi) => {
+            let exp_pi = make_mat(3, 4, [
+                -0.1570881226053638, 0.1340996168582374, -0.172413793103448, 0.2681992337164747,
+                0.1819923371647509, -0.1187739463601532, 0.2241379310344827, -0.2375478927203064,
+                0.0249042145593869, 0.0153256704980843, 0.0517241379310344, 0.0306513409961686
+            ])
+            assert_mat_close(pi, exp_pi, 1e-9, 1e-9)
+        }
+        .Err(_) => assert false
+    }
+
+    // Wide 3x4 SVD & pinv vs scipy.linalg
+    let w = make_mat(3, 4, [
+        1.0, 2.0, 3.0, 4.0,
+        5.0, 6.0, 7.0, 8.0,
+        2.0, 0.0, 1.0, -1.0
+    ])
+    let svdw_res = try { bstats.linalg.svd(w)? }
+    match move svdw_res {
+        .Ok(sv) => {
+            assert sv.u.rows == 3 && sv.u.cols == 3
+            assert sv.s.len() == 3
+            assert sv.vt.rows == 3 && sv.vt.cols == 4
+            let exp_s: [f64; 3] = [14.240966020067885, 2.6030210765783415, 0.6474319193249954]
+            assert_vec_close(sv.s, exp_s, 1e-9, 1e-9)
+        }
+        .Err(_) => assert false
+    }
+    let pinvw_res = try { bstats.linalg.pinv(w, 1e-12)? }
+    match move pinvw_res {
+        .Ok(pi) => {
+            let exp_pi = make_mat(4, 3, [
+                -0.3125000000000003, 0.1458333333333335, 0.1666666666666664,
+                -0.9375000000000004, 0.4375000000000003, -0.5000000000000002,
+                0.8124999999999997, -0.3125, 0.4999999999999998,
+                0.1875000000000004, -0.0208333333333335, -0.1666666666666665
+            ])
+            assert_mat_close(pi, exp_pi, 1e-9, 1e-9)
+        }
+        .Err(_) => assert false
+    }
+}

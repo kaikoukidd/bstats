@@ -1,0 +1,228 @@
+namespace bstats.linalg
+
+pub struct SvdResult {
+    pub u: bstats.core.Matrix
+    pub s: Vec<f64>
+    pub vt: bstats.core.Matrix
+}
+
+priv fn make_orthonormal_col(u_data: [f64], m: u64, n_cols: u64, col_idx: u64) -> Vec<f64> {
+    let best: Vec<f64> = Vec.filled(m, 0.0)
+    let best_norm: f64 = -1.0
+    for e in 0..m {
+        let cand: Vec<f64> = Vec.filled(m, 0.0)
+        cand[e] = 1.0
+        for j in 0..col_idx {
+            let dot_val: f64 = 0.0
+            for i in 0..m {
+                dot_val += cand[i] * u_data[i * n_cols + j]
+            }
+            for i in 0..m {
+                cand[i] -= dot_val * u_data[i * n_cols + j]
+            }
+        }
+        let ssq: f64 = 0.0
+        for i in 0..m {
+            ssq += cand[i] * cand[i]
+        }
+        let nrm = std.f64.sqrt(ssq)
+        if nrm > best_norm {
+            best_norm = nrm
+            for i in 0..m {
+                best[i] = if nrm > 0.0 { cand[i] / nrm } else { 0.0 }
+            }
+        }
+        if nrm > 0.5 {
+            break
+        }
+    }
+    best
+}
+
+pub fn svd(a: bstats.core.Matrix) -> SvdResult fails { bstats.core.StatsError } {
+    if a.rows == 0 || a.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "svd" }
+    }
+    bstats.core.check_matrix_finite(a, "svd")?
+    let m = a.rows
+    let n = a.cols
+
+    if m < n {
+        let res_t = svd(transpose(a))?
+        return SvdResult {
+            u: transpose(res_t.vt),
+            s: res_t.s,
+            vt: transpose(res_t.u),
+        }
+    }
+
+    // One-sided Jacobi SVD on m x n matrix (m >= n), stored column-major
+    // so every dot product and Givens rotation is unit-stride contiguous.
+    let u_t: Vec<f64> = Vec.filled(n * m, 0.0)
+    for i in 0..m {
+        let row_off = i * n
+        for j in 0..n {
+            u_t[j * m + i] = a.data[row_off + j]
+        }
+    }
+    let v_t: Vec<f64> = Vec.filled(n * n, 0.0)
+    for i in 0..n {
+        v_t[i * n + i] = 1.0
+    }
+
+    let scale = frobenius_norm(a)
+    if scale > 0.0 && n > 1 {
+        let max_sweeps: u64 = 60
+        let tol = 1e-15
+        for _ in 0..max_sweeps {
+            let rotated = false
+            for p in 0..n {
+                let p_off = p * m
+                let vp_off = p * n
+                for q in (p + 1)..n {
+                    let q_off = q * m
+                    let app: f64 = 0.0
+                    let aqq: f64 = 0.0
+                    let apq: f64 = 0.0
+                    for i in 0..m {
+                        let up = u_t[p_off + i]
+                        let uq = u_t[q_off + i]
+                        app += up * up
+                        aqq += uq * uq
+                        apq += up * uq
+                    }
+                    if app > 0.0 && aqq > 0.0 && std.f64.abs(apq) > tol * std.f64.sqrt(app * aqq) {
+                        rotated = true
+                        let tau = (aqq - app) / (2.0 * apq)
+                        let t = if tau >= 0.0 {
+                            1.0 / (tau + std.f64.sqrt(1.0 + tau * tau))
+                        } else {
+                            -1.0 / (-tau + std.f64.sqrt(1.0 + tau * tau))
+                        }
+                        let c = 1.0 / std.f64.sqrt(1.0 + t * t)
+                        let s = t * c
+                        for i in 0..m {
+                            let up = u_t[p_off + i]
+                            let uq = u_t[q_off + i]
+                            u_t[p_off + i] = c * up - s * uq
+                            u_t[q_off + i] = s * up + c * uq
+                        }
+                        let vq_off = q * n
+                        for i in 0..n {
+                            let vp = v_t[vp_off + i]
+                            let vq = v_t[vq_off + i]
+                            v_t[vp_off + i] = c * vp - s * vq
+                            v_t[vq_off + i] = s * vp + c * vq
+                        }
+                    }
+                }
+            }
+            if !rotated {
+                break
+            }
+        }
+    }
+
+    let raw_s: Vec<f64> = Vec.with_capacity(n)
+    for j in 0..n {
+        let j_off = j * m
+        let col_max: f64 = 0.0
+        for i in 0..m {
+            let av = std.f64.abs(u_t[j_off + i])
+            if av > col_max {
+                col_max = av
+            }
+        }
+        if col_max == 0.0 {
+            raw_s.push(0.0)
+        } else {
+            let ssq: f64 = 0.0
+            for i in 0..m {
+                let r = u_t[j_off + i] / col_max
+                ssq += r * r
+            }
+            raw_s.push(col_max * std.f64.sqrt(ssq))
+        }
+    }
+
+    let order: Vec<u64> = Vec.with_capacity(n)
+    for j in 0..n {
+        order.push(j)
+    }
+    order.sort_by { i, j =>
+        if raw_s[i] > raw_s[j] { .Less } else if raw_s[i] < raw_s[j] { .Greater } else { .Equal }
+    }
+
+    let s_sorted: Vec<f64> = Vec.with_capacity(n)
+    let u_final: Vec<f64> = Vec.filled(m * n, 0.0)
+    let vt_final: Vec<f64> = Vec.filled(n * n, 0.0)
+
+    for col in 0..n {
+        let src = order[col]
+        let sv = raw_s[src]
+        s_sorted.push(sv)
+        if sv > 0.0 {
+            let src_off = src * m
+            let inv_sv = 1.0 / sv
+            for i in 0..m {
+                u_final[i * n + col] = u_t[src_off + i] * inv_sv
+            }
+        } else {
+            let ortho = make_orthonormal_col(u_final, m, n, col)
+            for i in 0..m {
+                u_final[i * n + col] = ortho[i]
+            }
+        }
+        let v_src_off = src * n
+        let vt_dst_off = col * n
+        for j in 0..n {
+            vt_final[vt_dst_off + j] = v_t[v_src_off + j]
+        }
+    }
+
+    SvdResult {
+        u: bstats.core.Matrix { rows: m, cols: n, data: u_final },
+        s: s_sorted,
+        vt: bstats.core.Matrix { rows: n, cols: n, data: vt_final },
+    }
+}
+
+pub fn pinv(a: bstats.core.Matrix, rcond: f64) -> bstats.core.Matrix fails { bstats.core.StatsError } {
+    if !std.f64.is_finite(rcond) || rcond < 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "rcond",
+            message: "rcond must be finite and >= 0",
+        }
+    }
+    let res = svd(a)?
+    let m = a.rows
+    let n = a.cols
+    let k = res.s.len()
+    let s_max = if k > 0 { res.s[0] } else { 0.0 }
+    let cutoff = rcond * s_max
+
+    let inv_s: Vec<f64> = Vec.with_capacity(k)
+    for j in 0..k {
+        if res.s[j] > cutoff {
+            inv_s.push(1.0 / res.s[j])
+        } else {
+            inv_s.push(0.0)
+        }
+    }
+
+    // A^+ = V * diag(inv_s) * U^T, size n x m
+    let out: Vec<f64> = Vec.filled(n * m, 0.0)
+    for r in 0..n {
+        for c in 0..m {
+            let acc: f64 = 0.0
+            for j in 0..k {
+                if inv_s[j] != 0.0 {
+                    // V[r, j] = Vt[j, r], U^T[j, c] = U[c, j]
+                    acc += res.vt.data[j * n + r] * inv_s[j] * res.u.data[c * k + j]
+                }
+            }
+            out[r * m + c] = acc
+        }
+    }
+    bstats.core.Matrix { rows: n, cols: m, data: out }
+}

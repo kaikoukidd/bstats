@@ -1,0 +1,1206 @@
+namespace bstats.timeseries
+
+@derive(Copy, Eq, Show)
+pub struct ArimaOrder {
+    pub p: u64
+    pub d: u64
+    pub q: u64
+}
+
+@derive(Copy, Eq, Show)
+pub struct SeasonalOrder {
+    pub p: u64
+    pub d: u64
+    pub q: u64
+    pub period: u64
+}
+
+@derive(Show)
+pub struct ArimaModel {
+    pub order: ArimaOrder
+    pub seasonal: SeasonalOrder
+    pub ar: Vec<f64>
+    pub ma: Vec<f64>
+    pub sar: Vec<f64>
+    pub sma: Vec<f64>
+    pub intercept: f64
+    pub include_mean: bool
+    pub sigma2: f64
+    pub loglik: f64
+    pub aic: f64
+    pub aicc: f64
+    pub bic: f64
+    pub se: Vec<f64>
+    pub residuals: Vec<f64>
+    pub fitted: Vec<f64>
+    pub x_orig: Vec<f64>
+    pub n_used: u64
+}
+
+@derive(Show)
+pub struct ArimaForecast {
+    pub mean: Vec<f64>
+    pub se: Vec<f64>
+    pub levels: Vec<f64>
+    pub lower: Vec<Vec<f64>>
+    pub upper: Vec<Vec<f64>>
+}
+
+priv const PACF_BOUND: f64 = 0.998
+
+priv fn pacf_to_ar(r: [f64]) -> Vec<f64> {
+    let k = r.len()
+    if k == 0 {
+        return Vec.new()
+    }
+    let a: Vec<f64> = Vec.filled(k, 0.0)
+    let next: Vec<f64> = Vec.filled(k, 0.0)
+    a[0] = r[0]
+    for m in 1..k {
+        next[m] = r[m]
+        for j in 0..m {
+            next[j] = a[j] - r[m] * a[m - 1 - j]
+        }
+        for j in 0..=m {
+            a[j] = next[j]
+        }
+    }
+    a
+}
+
+priv fn u_to_ar(u: [f64]) -> Vec<f64> {
+    let k = u.len()
+    if k == 0 {
+        return Vec.new()
+    }
+    let r: Vec<f64> = Vec.with_capacity(k)
+    for v in u {
+        r.push(PACF_BOUND * std.f64.tanh(v))
+    }
+    pacf_to_ar(r)
+}
+
+priv fn u_to_ma(u: [f64]) -> Vec<f64> {
+    let ar = u_to_ar(u)
+    let out: Vec<f64> = Vec.with_capacity(ar.len())
+    for v in ar {
+        out.push(-v)
+    }
+    out
+}
+
+priv fn ar_to_u(phi: [f64]) -> Vec<f64> {
+    let k = phi.len()
+    if k == 0 {
+        return Vec.new()
+    }
+    let a: Vec<f64> = phi.to_vec()
+    let prev: Vec<f64> = Vec.filled(k, 0.0)
+    let r: Vec<f64> = Vec.filled(k, 0.0)
+    let valid = true
+
+    loop (m_len: u64 = k) {
+        if m_len == 0 {
+            break
+        }
+        let m = m_len - 1
+        let rm = a[m]
+        if !std.f64.is_finite(rm) || std.f64.abs(rm) >= 0.98 {
+            valid = false
+            break
+        }
+        r[m] = rm
+        let denom = 1.0 - rm * rm
+        for j in 0..m {
+            prev[j] = (a[j] + rm * a[m - 1 - j]) / denom
+        }
+        for j in 0..m {
+            a[j] = prev[j]
+        }
+        continue(m)
+    }
+
+    if !valid {
+        return Vec.filled(k, 0.0)
+    }
+    let u: Vec<f64> = Vec.with_capacity(k)
+    for rv in r {
+        let ratio = std.f64.clamp(rv / PACF_BOUND, -0.95, 0.95)
+        u.push(0.5 * std.f64.ln((1.0 + ratio) / (1.0 - ratio)))
+    }
+    u
+}
+
+priv fn poly_mul(a: [f64], b: [f64]) -> Vec<f64> {
+    let na = a.len()
+    let nb = b.len()
+    let out: Vec<f64> = Vec.filled(na + nb - 1, 0.0)
+    for i in 0..na {
+        for j in 0..nb {
+            out[i + j] += a[i] * b[j]
+        }
+    }
+    out
+}
+
+priv fn expand_ar_poly(ar: [f64], sar: [f64], period: u64) -> Vec<f64> {
+    let p = ar.len()
+    let sp = sar.len()
+    let pa: Vec<f64> = Vec.filled(p + 1, 0.0)
+    pa[0] = 1.0
+    for i in 0..p {
+        pa[i + 1] = -ar[i]
+    }
+    let ps: Vec<f64> = Vec.filled(sp * period + 1, 0.0)
+    ps[0] = 1.0
+    for j in 0..sp {
+        ps[(j + 1) * period] = -sar[j]
+    }
+    let prod = poly_mul(pa, ps)
+    let out: Vec<f64> = Vec.with_capacity(prod.len() - 1)
+    for k in 1..prod.len() {
+        out.push(-prod[k])
+    }
+    out
+}
+
+priv fn expand_ma_poly(ma: [f64], sma: [f64], period: u64) -> Vec<f64> {
+    let q = ma.len()
+    let sq = sma.len()
+    let pm: Vec<f64> = Vec.filled(q + 1, 0.0)
+    pm[0] = 1.0
+    for i in 0..q {
+        pm[i + 1] = ma[i]
+    }
+    let psm: Vec<f64> = Vec.filled(sq * period + 1, 0.0)
+    psm[0] = 1.0
+    for j in 0..sq {
+        psm[(j + 1) * period] = sma[j]
+    }
+    let prod = poly_mul(pm, psm)
+    let out: Vec<f64> = Vec.with_capacity(prod.len() - 1)
+    for k in 1..prod.len() {
+        out.push(prod[k])
+    }
+    out
+}
+
+// Gardner-Harvey-Phillips (1980) state-space Kalman concentrated log-likelihood
+// using iterative Lyapunov doubling for the stationary initial state covariance P0.
+priv fn kalman_arima_eval(
+    diffed: [f64],
+    phi_star: [f64],
+    theta_star: [f64],
+    mu: f64,
+) -> (bool, f64, f64, Vec<f64>) {
+    kalman_arima_eval_with_tol(diffed, phi_star, theta_star, mu, 1e-15)
+}
+
+priv fn kalman_arima_eval_with_tol(
+    diffed: [f64],
+    phi_star: [f64],
+    theta_star: [f64],
+    mu: f64,
+    lyapunov_tol: f64,
+) -> (bool, f64, f64, Vec<f64>) {
+    let n = diffed.len()
+    let nf = n.to_f64()
+    let p_star = phi_star.len()
+    let q_star = theta_star.len()
+    let r = if p_star > q_star + 1 { p_star } else { q_star + 1 }
+
+    if r == 0 {
+        let innov: Vec<f64> = Vec.with_capacity(n)
+        let ssq: f64 = 0.0
+        for t in 0..n {
+            let v = diffed[t] - mu
+            innov.push(v)
+            ssq += v * v
+        }
+        let sigma2 = if ssq / nf > 1e-30 { ssq / nf } else { 1e-30 }
+        let ll = -0.5 * nf * (std.f64.ln(2.0 * std.f64.PI) + std.f64.ln(sigma2) + 1.0)
+        return (true, ll, sigma2, innov)
+    }
+
+    let phi: Vec<f64> = Vec.filled(r, 0.0)
+    for i in 0..p_star {
+        phi[i] = phi_star[i]
+    }
+    let r_vec: Vec<f64> = Vec.filled(r, 0.0)
+    r_vec[0] = 1.0
+    for j in 0..q_star {
+        r_vec[j + 1] = theta_star[j]
+    }
+
+    // Iterative Lyapunov doubling: P = T P T^T + R R^T
+    let p_mat: Vec<f64> = Vec.filled(r * r, 0.0)
+    let a_mat: Vec<f64> = Vec.filled(r * r, 0.0)
+    for i in 0..r {
+        a_mat[i * r] = phi[i]
+        if i + 1 < r {
+            a_mat[i * r + (i + 1)] = 1.0
+        }
+        for j in 0..r {
+            p_mat[i * r + j] = r_vec[i] * r_vec[j]
+        }
+    }
+
+    let ap: Vec<f64> = Vec.filled(r * r, 0.0)
+    let p_next: Vec<f64> = Vec.filled(r * r, 0.0)
+    let a_next: Vec<f64> = Vec.filled(r * r, 0.0)
+
+    for _ in 0..50 {
+        for i in 0..r {
+            let ri = i * r
+            for j in 0..r {
+                let s: f64 = 0.0
+                for k in 0..r {
+                    s += a_mat[ri + k] * p_mat[k * r + j]
+                }
+                ap[ri + j] = s
+            }
+        }
+        let max_diff: f64 = 0.0
+        let max_p: f64 = 0.0
+        for i in 0..r {
+            let ri = i * r
+            for j in i..r {
+                let rj = j * r
+                let s = p_mat[ri + j]
+                for k in 0..r {
+                    s += ap[ri + k] * a_mat[rj + k]
+                }
+                p_next[ri + j] = s
+                p_next[rj + i] = s
+                let d = std.f64.abs(s - p_mat[ri + j])
+                if d > max_diff {
+                    max_diff = d
+                }
+                let abs_s = std.f64.abs(s)
+                if abs_s > max_p {
+                    max_p = abs_s
+                }
+            }
+        }
+        let max_a: f64 = 0.0
+        for i in 0..r {
+            let ri = i * r
+            for j in 0..r {
+                let s: f64 = 0.0
+                for k in 0..r {
+                    s += a_mat[ri + k] * a_mat[k * r + j]
+                }
+                a_next[ri + j] = s
+                let abs_s = std.f64.abs(s)
+                if abs_s > max_a {
+                    max_a = abs_s
+                }
+            }
+        }
+        for idx in 0..(r * r) {
+            p_mat[idx] = p_next[idx]
+            a_mat[idx] = a_next[idx]
+        }
+        if !std.f64.is_finite(max_p) || max_p > 1e18 {
+            return (false, std.f64.NEG_INFINITY, 0.0, Vec.new())
+        }
+        if max_diff <= lyapunov_tol * (1.0 + max_p) && max_a <= lyapunov_tol {
+            break
+        }
+    }
+
+    // Kalman filter using O(r^2) companion structure of T
+    let state: Vec<f64> = Vec.filled(r, 0.0)
+    let state_next: Vec<f64> = Vec.filled(r, 0.0)
+    let gain_k: Vec<f64> = Vec.filled(r, 0.0)
+    let tp: Vec<f64> = Vec.filled(r * r, 0.0)
+    let innov: Vec<f64> = Vec.with_capacity(n)
+
+    let sum_v2_f: f64 = 0.0
+    let sum_ln_f: f64 = 0.0
+
+    for t in 0..n {
+        let w_t = diffed[t] - mu
+        let v_t = w_t - state[0]
+        let f_t = p_mat[0]
+        if !std.f64.is_finite(f_t) || f_t <= 1e-14 {
+            return (false, std.f64.NEG_INFINITY, 0.0, Vec.new())
+        }
+        innov.push(v_t)
+        sum_v2_f += (v_t * v_t) / f_t
+        sum_ln_f += std.f64.ln(f_t)
+
+        for i in 0..r {
+            let p0 = p_mat[i * r]
+            let p_next_row = if i + 1 < r { p_mat[(i + 1) * r] } else { 0.0 }
+            gain_k[i] = (phi[i] * p_mat[0] + p_next_row) / f_t
+            let ta = phi[i] * state[0] + if i + 1 < r { state[i + 1] } else { 0.0 }
+            state_next[i] = ta + gain_k[i] * v_t
+            // Keep p0 referenced cleanly: tp[i, j] = phi[i]*P[0,j] + P[i+1,j]
+            let _ = p0
+            for j in 0..r {
+                let p_i1_j = if i + 1 < r { p_mat[(i + 1) * r + j] } else { 0.0 }
+                tp[i * r + j] = phi[i] * p_mat[j] + p_i1_j
+            }
+        }
+        for i in 0..r {
+            state[i] = state_next[i]
+            let ri = i * r
+            for j in i..r {
+                let tp_j1 = if j + 1 < r { tp[ri + j + 1] } else { 0.0 }
+                let val = phi[j] * tp[ri] + tp_j1 - f_t * gain_k[i] * gain_k[j] + r_vec[i] * r_vec[j]
+                p_next[ri + j] = val
+                p_next[j * r + i] = val
+            }
+        }
+        for idx in 0..(r * r) {
+            p_mat[idx] = p_next[idx]
+        }
+    }
+
+    let sigma2 = sum_v2_f / nf
+    if !std.f64.is_finite(sigma2) || sigma2 <= 0.0 {
+        return (false, std.f64.NEG_INFINITY, 0.0, Vec.new())
+    }
+    let ll = -0.5 * (nf * std.f64.ln(2.0 * std.f64.PI) + nf * std.f64.ln(sigma2) + sum_ln_f + nf)
+    if !std.f64.is_finite(ll) {
+        return (false, std.f64.NEG_INFINITY, 0.0, Vec.new())
+    }
+    (true, ll, sigma2, innov)
+}
+
+priv fn css_sse_eval(
+    diffed: [f64],
+    phi_star: [f64],
+    theta_star: [f64],
+    mu: f64,
+) -> f64 {
+    let n = diffed.len()
+    let p_star = phi_star.len()
+    let q_star = theta_star.len()
+    let e: Vec<f64> = Vec.filled(n, 0.0)
+    let start = if p_star < n { p_star } else { 0 }
+    let sse: f64 = 0.0
+    for t in start..n {
+        let pred: f64 = 0.0
+        for i in 1..=p_star {
+            if t >= i {
+                pred += phi_star[i - 1] * (diffed[t - i] - mu)
+            }
+        }
+        for j in 1..=q_star {
+            if t >= j {
+                pred += theta_star[j - 1] * e[t - j]
+            }
+        }
+        let err = (diffed[t] - mu) - pred
+        e[t] = err
+        sse += err * err
+    }
+    sse
+}
+
+priv fn unpack_u(
+    u: [f64],
+    p: u64,
+    q: u64,
+    sp: u64,
+    sq: u64,
+    has_mean: bool,
+) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, f64) {
+    let idx: u64 = 0
+    let u_ar: Vec<f64> = Vec.with_capacity(p)
+    for _ in 0..p {
+        u_ar.push(u[idx])
+        idx += 1
+    }
+    let u_ma: Vec<f64> = Vec.with_capacity(q)
+    for _ in 0..q {
+        u_ma.push(u[idx])
+        idx += 1
+    }
+    let u_sar: Vec<f64> = Vec.with_capacity(sp)
+    for _ in 0..sp {
+        u_sar.push(u[idx])
+        idx += 1
+    }
+    let u_sma: Vec<f64> = Vec.with_capacity(sq)
+    for _ in 0..sq {
+        u_sma.push(u[idx])
+        idx += 1
+    }
+    let mu = if has_mean { u[idx] } else { 0.0 }
+    (u_to_ar(u_ar), u_to_ma(u_ma), u_to_ar(u_sar), u_to_ma(u_sma), mu)
+}
+
+priv fn pack_theta_to_u(
+    ar: [f64],
+    ma: [f64],
+    sar: [f64],
+    sma: [f64],
+    mu: f64,
+    has_mean: bool,
+) -> Vec<f64> {
+    let neg_ma: Vec<f64> = Vec.with_capacity(ma.len())
+    for v in ma {
+        neg_ma.push(-v)
+    }
+    let neg_sma: Vec<f64> = Vec.with_capacity(sma.len())
+    for v in sma {
+        neg_sma.push(-v)
+    }
+    let out: Vec<f64> = Vec.new()
+    for v in ar_to_u(ar) {
+        out.push(v)
+    }
+    for v in ar_to_u(neg_ma) {
+        out.push(v)
+    }
+    for v in ar_to_u(sar) {
+        out.push(v)
+    }
+    for v in ar_to_u(neg_sma) {
+        out.push(v)
+    }
+    if has_mean {
+        out.push(mu)
+    }
+    out
+}
+
+priv fn compute_arima_se(
+    diffed: [f64],
+    p: u64,
+    q: u64,
+    sp: u64,
+    sq: u64,
+    period: u64,
+    has_mean: bool,
+    ar: [f64],
+    ma: [f64],
+    sar: [f64],
+    sma: [f64],
+    mu: f64,
+    u_opt: [f64],
+) -> Vec<f64> {
+    let n_params = u_opt.len()
+    if n_params == 0 {
+        return Vec.new()
+    }
+
+    let theta: Vec<f64> = Vec.with_capacity(n_params)
+    for v in ar { theta.push(v) }
+    for v in ma { theta.push(v) }
+    for v in sar { theta.push(v) }
+    for v in sma { theta.push(v) }
+    if has_mean { theta.push(mu) }
+
+    let h_nat = bstats.optim.hessian_fd(theta, 1e-4, { th =>
+        let idx: u64 = 0
+        let ar_v: Vec<f64> = Vec.with_capacity(p)
+        for _ in 0..p { ar_v.push(th[idx]); idx += 1 }
+        let ma_v: Vec<f64> = Vec.with_capacity(q)
+        for _ in 0..q { ma_v.push(th[idx]); idx += 1 }
+        let sar_v: Vec<f64> = Vec.with_capacity(sp)
+        for _ in 0..sp { sar_v.push(th[idx]); idx += 1 }
+        let sma_v: Vec<f64> = Vec.with_capacity(sq)
+        for _ in 0..sq { sma_v.push(th[idx]); idx += 1 }
+        let mu_v = if has_mean { th[idx] } else { 0.0 }
+        let ps = expand_ar_poly(ar_v, sar_v, period)
+        let qs = expand_ma_poly(ma_v, sma_v, period)
+        let (ok, ll, _, _) = kalman_arima_eval(diffed, ps, qs, mu_v)
+        if ok { -ll } else { std.f64.NAN }
+    })
+    let nat_ok = for v in h_nat.data {
+        if !std.f64.is_finite(v) {
+            break false
+        }
+    } else {
+        true
+    }
+    if nat_ok {
+        let cov_try: Result<bstats.core.Matrix, bstats.core.StatsError> = try {
+            bstats.linalg.inv(h_nat)?
+        }
+        if cov_try is .Ok(cov) {
+            let se: Vec<f64> = Vec.with_capacity(n_params)
+            let diag_ok = for i in 0..n_params {
+                let d = cov.data[i * n_params + i]
+                if d <= 0.0 || !std.f64.is_finite(d) {
+                    break false
+                }
+                se.push(std.f64.sqrt(d))
+            } else {
+                true
+            }
+            if diag_ok {
+                return se
+            }
+        }
+    }
+
+    // Fallback via unconstrained Hessian + Jacobian delta method
+    let h_u = bstats.optim.hessian_fd(u_opt, 1e-4, { u_vec =>
+        let (ar_v, ma_v, sar_v, sma_v, mu_v) = unpack_u(u_vec, p, q, sp, sq, has_mean)
+        let ps = expand_ar_poly(ar_v, sar_v, period)
+        let qs = expand_ma_poly(ma_v, sma_v, period)
+        let (ok, ll, _, _) = kalman_arima_eval(diffed, ps, qs, mu_v)
+        if ok { -ll } else { 1e30 }
+    })
+    let cov_u_try: Result<bstats.core.Matrix, bstats.core.StatsError> = try {
+        bstats.linalg.inv(h_u)?
+    }
+    if cov_u_try is .Ok(cov_u) {
+        let jac_data: Vec<f64> = Vec.filled(n_params * n_params, 0.0)
+        let work_u = u_opt.to_vec()
+        let eps: f64 = 1e-5
+        for j in 0..n_params {
+            let uj = work_u[j]
+            let step = eps * std.f64.max(1.0, std.f64.abs(uj))
+            work_u[j] = uj + step
+            let (arp, map, sarp, smap, mup) = unpack_u(work_u, p, q, sp, sq, has_mean)
+            work_u[j] = uj - step
+            let (arm, mam, sarm, smam, mum) = unpack_u(work_u, p, q, sp, sq, has_mean)
+            work_u[j] = uj
+
+            let tp: Vec<f64> = Vec.with_capacity(n_params)
+            for v in arp { tp.push(v) }
+            for v in map { tp.push(v) }
+            for v in sarp { tp.push(v) }
+            for v in smap { tp.push(v) }
+            if has_mean { tp.push(mup) }
+
+            let tm: Vec<f64> = Vec.with_capacity(n_params)
+            for v in arm { tm.push(v) }
+            for v in mam { tm.push(v) }
+            for v in sarm { tm.push(v) }
+            for v in smam { tm.push(v) }
+            if has_mean { tm.push(mum) }
+
+            for i in 0..n_params {
+                jac_data[i * n_params + j] = (tp[i] - tm[i]) / (2.0 * step)
+            }
+        }
+        let jac = bstats.core.Matrix { rows: n_params, cols: n_params, data: jac_data }
+        let jac_t = bstats.linalg.transpose(jac)
+        let jc_try: Result<bstats.core.Matrix, bstats.core.StatsError> = try {
+            let jc = bstats.linalg.matmul(jac, cov_u)?
+            bstats.linalg.matmul(jc, jac_t)?
+        }
+        if jc_try is .Ok(cov_th) {
+            let se: Vec<f64> = Vec.with_capacity(n_params)
+            for i in 0..n_params {
+                let d = cov_th.data[i * n_params + i]
+                se.push(if d > 0.0 && std.f64.is_finite(d) { std.f64.sqrt(d) } else { 0.0 })
+            }
+            return se
+        }
+    }
+
+    let se_fb: Vec<f64> = Vec.with_capacity(n_params)
+    for i in 0..n_params {
+        let hii = h_nat.data[i * n_params + i]
+        if hii > 0.0 && std.f64.is_finite(hii) {
+            se_fb.push(1.0 / std.f64.sqrt(hii))
+        } else {
+            se_fb.push(0.0)
+        }
+    }
+    se_fb
+}
+
+priv fn arima_css_sse_u(
+    diffed: [f64],
+    u_vec: [f64],
+    p: u64,
+    q: u64,
+    sp: u64,
+    sq: u64,
+    period: u64,
+    has_mean: bool,
+) -> f64 {
+    let (ar_v, ma_v, sar_v, sma_v, mu_v) = unpack_u(u_vec, p, q, sp, sq, has_mean)
+    let ps = expand_ar_poly(ar_v, sar_v, period)
+    let qs = expand_ma_poly(ma_v, sma_v, period)
+    css_sse_eval(diffed, ps, qs, mu_v)
+}
+
+priv fn arima_mle_nll_u_with_tol(
+    diffed: [f64],
+    u_vec: [f64],
+    p: u64,
+    q: u64,
+    sp: u64,
+    sq: u64,
+    period: u64,
+    has_mean: bool,
+    lyapunov_tol: f64,
+) -> f64 {
+    let (ar_v, ma_v, sar_v, sma_v, mu_v) = unpack_u(u_vec, p, q, sp, sq, has_mean)
+    let ps = expand_ar_poly(ar_v, sar_v, period)
+    let qs = expand_ma_poly(ma_v, sma_v, period)
+    let (ok, ll, _, _) = kalman_arima_eval_with_tol(diffed, ps, qs, mu_v, lyapunov_tol)
+    if ok { -ll } else { 1e30 }
+}
+
+priv fn arima_profile_params(
+    profile: bstats.optim.ToleranceProfile,
+) -> (bstats.optim.OptimOptions, bstats.optim.OptimOptions, bstats.optim.OptimOptions, f64) {
+    match profile {
+        .Strict => (
+            bstats.optim.OptimOptions {
+                max_iter: 250,
+                tol: 1e-6,
+                grad_tol: 1e-5,
+                step_size: 1e-5,
+            },
+            bstats.optim.OptimOptions {
+                max_iter: 600,
+                tol: 1e-12,
+                grad_tol: 1e-10,
+                step_size: 1e-6,
+            },
+            bstats.optim.OptimOptions {
+                max_iter: 400,
+                tol: 1e-13,
+                grad_tol: 1e-11,
+                step_size: 1e-6,
+            },
+            1e-15,
+        ),
+        .Fast => (
+            bstats.optim.OptimOptions {
+                max_iter: 150,
+                tol: 1e-5,
+                grad_tol: 1e-4,
+                step_size: 1e-5,
+            },
+            bstats.optim.OptimOptions {
+                max_iter: 250,
+                tol: 1e-8,
+                grad_tol: 1e-7,
+                step_size: 1e-6,
+            },
+            bstats.optim.OptimOptions {
+                max_iter: 150,
+                tol: 1e-8,
+                grad_tol: 1e-7,
+                step_size: 1e-6,
+            },
+            1e-10,
+        ),
+    }
+}
+
+pub fn arima_fit(
+    x: [f64],
+    order: ArimaOrder,
+    include_mean: bool,
+) -> ArimaModel fails { bstats.core.StatsError } {
+    sarima_fit_impl(
+        x,
+        order,
+        SeasonalOrder { p: 0, d: 0, q: 0, period: 1 },
+        include_mean,
+        true,
+        .Strict,
+    )?
+}
+
+pub fn arima_fit_with_profile(
+    x: [f64],
+    order: ArimaOrder,
+    include_mean: bool,
+    profile: bstats.optim.ToleranceProfile,
+) -> ArimaModel fails { bstats.core.StatsError } {
+    sarima_fit_impl(
+        x,
+        order,
+        SeasonalOrder { p: 0, d: 0, q: 0, period: 1 },
+        include_mean,
+        true,
+        profile,
+    )?
+}
+
+pub fn arima_fit_no_se(
+    x: [f64],
+    order: ArimaOrder,
+    include_mean: bool,
+) -> ArimaModel fails { bstats.core.StatsError } {
+    sarima_fit_impl(
+        x,
+        order,
+        SeasonalOrder { p: 0, d: 0, q: 0, period: 1 },
+        include_mean,
+        false,
+        .Strict,
+    )?
+}
+
+pub fn arima_fit_no_se_with_profile(
+    x: [f64],
+    order: ArimaOrder,
+    include_mean: bool,
+    profile: bstats.optim.ToleranceProfile,
+) -> ArimaModel fails { bstats.core.StatsError } {
+    sarima_fit_impl(
+        x,
+        order,
+        SeasonalOrder { p: 0, d: 0, q: 0, period: 1 },
+        include_mean,
+        false,
+        profile,
+    )?
+}
+
+pub fn sarima_fit(
+    x: [f64],
+    order: ArimaOrder,
+    seasonal: SeasonalOrder,
+    include_mean: bool,
+) -> ArimaModel fails { bstats.core.StatsError } {
+    sarima_fit_impl(x, order, seasonal, include_mean, true, .Strict)?
+}
+
+pub fn sarima_fit_with_profile(
+    x: [f64],
+    order: ArimaOrder,
+    seasonal: SeasonalOrder,
+    include_mean: bool,
+    profile: bstats.optim.ToleranceProfile,
+) -> ArimaModel fails { bstats.core.StatsError } {
+    sarima_fit_impl(x, order, seasonal, include_mean, true, profile)?
+}
+
+pub fn sarima_fit_no_se(
+    x: [f64],
+    order: ArimaOrder,
+    seasonal: SeasonalOrder,
+    include_mean: bool,
+) -> ArimaModel fails { bstats.core.StatsError } {
+    sarima_fit_impl(x, order, seasonal, include_mean, false, .Strict)?
+}
+
+pub fn sarima_fit_no_se_with_profile(
+    x: [f64],
+    order: ArimaOrder,
+    seasonal: SeasonalOrder,
+    include_mean: bool,
+    profile: bstats.optim.ToleranceProfile,
+) -> ArimaModel fails { bstats.core.StatsError } {
+    sarima_fit_impl(x, order, seasonal, include_mean, false, profile)?
+}
+
+priv fn sarima_fit_impl(
+    x: [f64],
+    order: ArimaOrder,
+    seasonal: SeasonalOrder,
+    include_mean: bool,
+    with_se: bool,
+    profile: bstats.optim.ToleranceProfile,
+) -> ArimaModel fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x, "sarima_fit")?
+    bstats.core.check_finite(x, "sarima_fit")?
+
+    let has_seas = seasonal.p > 0 || seasonal.d > 0 || seasonal.q > 0
+    if has_seas && seasonal.period < 2 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "seasonal.period",
+            message: "seasonal period must be >= 2 when seasonal terms are present",
+        }
+    }
+    let eff_period = if seasonal.period >= 2 { seasonal.period } else { 1 }
+
+    let diffed = x.to_vec()
+    if seasonal.d > 0 {
+        diffed = diff(diffed, eff_period, seasonal.d)?
+    }
+    if order.d > 0 {
+        diffed = diff(diffed, 1, order.d)?
+    }
+
+    let n_used = diffed.len()
+    let has_mean = include_mean && (order.d + seasonal.d == 0)
+    let n_params = order.p + order.q + seasonal.p + seasonal.q + (if has_mean { 1 } else { 0 })
+    let k_aic = n_params + 1
+    let p_star = order.p + seasonal.p * eff_period
+    let q_star = order.q + seasonal.q * eff_period
+    let min_req = if k_aic + 2 > p_star + q_star + 2 { k_aic + 2 } else { p_star + q_star + 2 }
+    if n_used < min_req {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: min_req,
+            got: n_used,
+            context: "sarima_fit: insufficient differenced observations",
+        }
+    }
+
+    let mean_diff = bstats.descriptive.mean(diffed)?
+    let ss_diff: f64 = 0.0
+    for v in diffed {
+        let d = v - mean_diff
+        ss_diff += d * d
+    }
+    if ss_diff <= 1e-30 {
+        fail bstats.core.StatsError.ZeroVariance {
+            context: "sarima_fit: differenced series has zero variance",
+        }
+    }
+
+    let u_opt: Vec<f64> = Vec.filled(n_params, 0.0)
+    if n_params > 0 {
+        let u_init: Vec<f64> = Vec.filled(n_params, 0.1)
+        if has_mean {
+            u_init[n_params - 1] = mean_diff
+        }
+
+        // Yule-Walker / sample-PACF initialization for AR terms
+        let u_yw: Vec<f64> = u_init.clone()
+        if order.p > 0 && n_used > order.p + 1 {
+            let pacf_try: Result<Vec<f64>, bstats.core.StatsError> = try {
+                pacf(diffed, order.p)?
+            }
+            if pacf_try is .Ok(pv) {
+                for i in 0..order.p {
+                    let r_clamped = std.f64.clamp(pv[i], -0.90, 0.90)
+                    let ratio = std.f64.clamp(r_clamped / PACF_BOUND, -0.92, 0.92)
+                    u_yw[i] = 0.5 * std.f64.ln((1.0 + ratio) / (1.0 - ratio))
+                }
+            }
+        }
+
+        let (css_opts, mle_opts, final_opts, lyapunov_tol) = arima_profile_params(profile)
+        // CSS initialization (start from Yule-Walker if available, else u_init)
+        let css_start = if arima_css_sse_u(
+            diffed, u_yw, order.p, order.q, seasonal.p, seasonal.q, eff_period, has_mean,
+        ) < arima_css_sse_u(
+            diffed, u_init, order.p, order.q, seasonal.p, seasonal.q, eff_period, has_mean,
+        ) {
+            u_yw.clone()
+        } else {
+            u_init.clone()
+        }
+        let css_try: Result<bstats.optim.OptimResult, bstats.core.StatsError> = try {
+            bstats.optim.nelder_mead(css_start, css_opts, { u_vec =>
+                arima_css_sse_u(
+                    diffed, u_vec, order.p, order.q, seasonal.p, seasonal.q, eff_period, has_mean,
+                )
+            })?
+        }
+        let css_res = if css_try is .Ok(cr) {
+            cr.clone()
+        } else {
+            bstats.optim.OptimResult {
+                params: css_start.clone(),
+                value: arima_css_sse_u(
+                    diffed, css_start, order.p, order.q, seasonal.p, seasonal.q, eff_period, has_mean,
+                ),
+                iterations: 0,
+                converged: false,
+            }
+        }
+        let (ar_c, ma_c, sar_c, sma_c, mu_c) = unpack_u(
+            css_res.params, order.p, order.q, seasonal.p, seasonal.q, has_mean,
+        )
+        let u_css = pack_theta_to_u(ar_c, ma_c, sar_c, sma_c, mu_c, has_mean)
+
+        // Exact Kalman MLE with multi-start (Nelder-Mead -> BFGS polish)
+        let candidates: Vec<Vec<f64>> = Vec.new()
+        candidates.push(u_css.clone())
+        candidates.push(u_yw.clone())
+        candidates.push(u_init.clone())
+
+        let best_u = u_init.clone()
+        let best_nll = arima_mle_nll_u_with_tol(
+            diffed, best_u, order.p, order.q, seasonal.p, seasonal.q, eff_period, has_mean, lyapunov_tol,
+        )
+        for cand in candidates {
+            let v0 = arima_mle_nll_u_with_tol(
+                diffed, cand, order.p, order.q, seasonal.p, seasonal.q, eff_period, has_mean, lyapunov_tol,
+            )
+            if v0 < best_nll {
+                best_nll = v0
+                best_u = cand.clone()
+            }
+            let nm_c: Result<bstats.optim.OptimResult, bstats.core.StatsError> = try {
+                bstats.optim.nelder_mead(cand, mle_opts, { u_vec =>
+                    arima_mle_nll_u_with_tol(
+                        diffed, u_vec, order.p, order.q, seasonal.p, seasonal.q, eff_period, has_mean, lyapunov_tol,
+                    )
+                })?
+            }
+            if nm_c is .Ok(rnm) {
+                if rnm.value < best_nll {
+                    best_nll = rnm.value
+                    best_u = rnm.params.clone()
+                }
+                let bf_c: Result<bstats.optim.OptimResult, bstats.core.StatsError> = try {
+                    bstats.optim.bfgs(rnm.params, mle_opts, { u_vec =>
+                        arima_mle_nll_u_with_tol(
+                            diffed, u_vec, order.p, order.q, seasonal.p, seasonal.q, eff_period, has_mean, lyapunov_tol,
+                        )
+                    })?
+                }
+                if bf_c is .Ok(rc) {
+                    if rc.value < best_nll {
+                        best_nll = rc.value
+                        best_u = rc.params.clone()
+                    }
+                }
+            }
+        }
+        let bf_final: Result<bstats.optim.OptimResult, bstats.core.StatsError> = try {
+            bstats.optim.bfgs(best_u, final_opts, { u_vec =>
+                arima_mle_nll_u_with_tol(
+                    diffed, u_vec, order.p, order.q, seasonal.p, seasonal.q, eff_period, has_mean, lyapunov_tol,
+                )
+            })?
+        }
+        if bf_final is .Ok(rf) {
+            if rf.value < best_nll {
+                best_nll = rf.value
+                best_u = rf.params.clone()
+            }
+        }
+        u_opt = best_u.clone()
+    }
+
+    let (_, _, _, lyapunov_tol_f) = arima_profile_params(profile)
+    let (ar_f, ma_f, sar_f, sma_f, mu_f) = unpack_u(
+        u_opt, order.p, order.q, seasonal.p, seasonal.q, has_mean,
+    )
+    let ps_f = expand_ar_poly(ar_f, sar_f, eff_period)
+    let qs_f = expand_ma_poly(ma_f, sma_f, eff_period)
+    let (ok_f, ll_f, sigma2_f, innov_f) = kalman_arima_eval_with_tol(diffed, ps_f, qs_f, mu_f, lyapunov_tol_f)
+    if !ok_f {
+        fail bstats.core.StatsError.ConvergenceFailed {
+            method: "sarima_fit",
+            iterations: 400,
+        }
+    }
+
+    let se_f = if with_se {
+        compute_arima_se(
+            diffed, order.p, order.q, seasonal.p, seasonal.q, eff_period, has_mean,
+            ar_f, ma_f, sar_f, sma_f, mu_f, u_opt,
+        )
+    } else {
+        Vec.new()
+    }
+
+    let aic_val = bstats.metrics.aic(ll_f, k_aic)
+    let aicc_val = bstats.metrics.aicc(ll_f, k_aic, n_used)?
+    let bic_val = bstats.metrics.bic(ll_f, k_aic, n_used)?
+
+    let n_orig = x.len()
+    let offset = n_orig - n_used
+    let residuals: Vec<f64> = Vec.with_capacity(n_orig)
+    let fitted: Vec<f64> = Vec.with_capacity(n_orig)
+    for t in 0..offset {
+        residuals.push(0.0)
+        fitted.push(x[t])
+    }
+    for t in 0..n_used {
+        let e = innov_f[t]
+        residuals.push(e)
+        fitted.push(x[offset + t] - e)
+    }
+
+    ArimaModel {
+        order,
+        seasonal,
+        ar: ar_f,
+        ma: ma_f,
+        sar: sar_f,
+        sma: sma_f,
+        intercept: mu_f,
+        include_mean,
+        sigma2: sigma2_f,
+        loglik: ll_f,
+        aic: aic_val,
+        aicc: aicc_val,
+        bic: bic_val,
+        se: se_f,
+        residuals,
+        fitted,
+        x_orig: x.to_vec(),
+        n_used,
+    }
+}
+
+pub fn arima_forecast(
+    model: ArimaModel,
+    h: u64,
+    levels: [f64],
+) -> ArimaForecast fails { bstats.core.StatsError } {
+    if h == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "h",
+            message: "forecast horizon h must be >= 1",
+        }
+    }
+    if levels.len() == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "arima_forecast: levels" }
+    }
+    bstats.core.check_finite(levels, "arima_forecast: levels")?
+    for lvl in levels {
+        if lvl <= 0.0 || lvl >= 100.0 {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "levels",
+                message: "confidence levels must be strictly in (0, 100)",
+            }
+        }
+    }
+
+    let eff_period = if model.seasonal.period >= 2 { model.seasonal.period } else { 1 }
+    let phi_star = expand_ar_poly(model.ar, model.sar, eff_period)
+    let theta_star = expand_ma_poly(model.ma, model.sma, eff_period)
+    let p_star = phi_star.len()
+    let q_star = theta_star.len()
+
+    // Build differencing chains to invert cleanly
+    let s_chain: Vec<Vec<f64>> = Vec.new()
+    s_chain.push(model.x_orig.clone())
+    for _ in 0..model.seasonal.d {
+        let prev = s_chain[s_chain.len() - 1]
+        s_chain.push(diff(prev, eff_period, 1)?)
+    }
+    let t_chain: Vec<Vec<f64>> = Vec.new()
+    t_chain.push(s_chain[s_chain.len() - 1].clone())
+    for _ in 0..model.order.d {
+        let prev = t_chain[t_chain.len() - 1]
+        t_chain.push(diff(prev, 1, 1)?)
+    }
+    let w_hist = t_chain[t_chain.len() - 1]
+    let n_w = w_hist.len()
+    let n_orig = model.x_orig.len()
+    let offset = n_orig - model.n_used
+
+    let w_hat: Vec<f64> = Vec.with_capacity(h)
+    for k in 0..h {
+        let val: f64 = 0.0
+        for i in 1..=p_star {
+            let w_lag = if k >= i {
+                w_hat[k - i]
+            } else {
+                let idx = n_w - (i - k)
+                w_hist[idx] - model.intercept
+            }
+            val += phi_star[i - 1] * w_lag
+        }
+        for j in 1..=q_star {
+            let e_lag = if k >= j {
+                0.0
+            } else {
+                let idx = offset + model.n_used - (j - k)
+                model.residuals[idx]
+            }
+            val += theta_star[j - 1] * e_lag
+        }
+        w_hat.push(val)
+    }
+
+    let cur_fc: Vec<f64> = Vec.with_capacity(h)
+    for v in w_hat {
+        cur_fc.push(v + model.intercept)
+    }
+
+    // Invert non-seasonal differencing d times
+    loop (step_d: u64 = model.order.d) {
+        if step_d == 0 {
+            break
+        }
+        let base = t_chain[step_d - 1]
+        let prev_val = base[base.len() - 1]
+        let integrated: Vec<f64> = Vec.with_capacity(h)
+        for v in cur_fc {
+            prev_val += v
+            integrated.push(prev_val)
+        }
+        cur_fc = move integrated
+        continue(step_d - 1)
+    }
+
+    // Invert seasonal differencing D times
+    loop (step_sd: u64 = model.seasonal.d) {
+        if step_sd == 0 {
+            break
+        }
+        let base = s_chain[step_sd - 1]
+        let nb = base.len()
+        let integrated: Vec<f64> = Vec.with_capacity(h)
+        for k in 0..h {
+            let lag_val = if k < eff_period {
+                base[nb - eff_period + k]
+            } else {
+                integrated[k - eff_period]
+            }
+            integrated.push(lag_val + cur_fc[k])
+        }
+        cur_fc = move integrated
+        continue(step_sd - 1)
+    }
+
+    // Compute infinite MA psi-weights for multi-step forecast standard errors
+    let poly_tot: Vec<f64> = Vec.filled(p_star + 1, 0.0)
+    poly_tot[0] = 1.0
+    for i in 0..p_star {
+        poly_tot[i + 1] = -phi_star[i]
+    }
+    let unit_diff: Vec<f64> = [1.0, -1.0]
+    for _ in 0..model.order.d {
+        poly_tot = poly_mul(poly_tot, unit_diff)
+    }
+    let seas_diff: Vec<f64> = Vec.filled(eff_period + 1, 0.0)
+    seas_diff[0] = 1.0
+    seas_diff[eff_period] = -1.0
+    for _ in 0..model.seasonal.d {
+        poly_tot = poly_mul(poly_tot, seas_diff)
+    }
+
+    let p_tot = poly_tot.len() - 1
+    let a_tot: Vec<f64> = Vec.with_capacity(p_tot)
+    for i in 1..=p_tot {
+        a_tot.push(-poly_tot[i])
+    }
+
+    let psi: Vec<f64> = Vec.with_capacity(h)
+    psi.push(1.0)
+    for j in 1..h {
+        let pj = if j - 1 < q_star { theta_star[j - 1] } else { 0.0 }
+        let lim = if j < p_tot { j } else { p_tot }
+        for i in 1..=lim {
+            pj += a_tot[i - 1] * psi[j - i]
+        }
+        psi.push(pj)
+    }
+
+    let se: Vec<f64> = Vec.with_capacity(h)
+    let cum_psi2: f64 = 0.0
+    for k in 0..h {
+        cum_psi2 += psi[k] * psi[k]
+        se.push(std.f64.sqrt(model.sigma2 * cum_psi2))
+    }
+
+    let lower: Vec<Vec<f64>> = Vec.with_capacity(levels.len())
+    let upper: Vec<Vec<f64>> = Vec.with_capacity(levels.len())
+    for lvl in levels {
+        let z = bstats.distributions.qnorm(0.5 + lvl / 200.0, 0.0, 1.0)?
+        let lo_v: Vec<f64> = Vec.with_capacity(h)
+        let hi_v: Vec<f64> = Vec.with_capacity(h)
+        for k in 0..h {
+            lo_v.push(cur_fc[k] - z * se[k])
+            hi_v.push(cur_fc[k] + z * se[k])
+        }
+        lower.push(move lo_v)
+        upper.push(move hi_v)
+    }
+
+    ArimaForecast {
+        mean: cur_fc,
+        se,
+        levels: levels.to_vec(),
+        lower,
+        upper,
+    }
+}

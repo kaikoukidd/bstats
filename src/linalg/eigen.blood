@@ -1,0 +1,414 @@
+namespace bstats.linalg
+
+pub struct EigenSymResult {
+    pub values: Vec<f64>
+    pub vectors: bstats.core.Matrix
+}
+
+@derive(Copy, Eq, Show)
+pub struct ComplexPair {
+    pub re: f64
+    pub im: f64
+}
+
+pub fn eigen_sym(a: bstats.core.Matrix) -> EigenSymResult fails { bstats.core.StatsError } {
+    if a.rows == 0 || a.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "eigen_sym" }
+    }
+    if a.rows != a.cols {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: a.rows,
+            cols_a: a.cols,
+            rows_b: a.cols,
+            cols_b: a.rows,
+        }
+    }
+    bstats.core.check_matrix_finite(a, "eigen_sym")?
+    let n = a.rows
+    let scale = frobenius_norm(a)
+    let sym_tol = 1e-12 * scale
+    for i in 0..n {
+        for j in (i + 1)..n {
+            if std.f64.abs(a.data[i * n + j] - a.data[j * n + i]) > sym_tol {
+                fail bstats.core.StatsError.OutOfRange {
+                    param: "a",
+                    message: "eigen_sym requires a symmetric matrix",
+                }
+            }
+        }
+    }
+
+    if n == 1 {
+        return EigenSymResult {
+            values: [a.data[0]],
+            vectors: bstats.core.Matrix.identity(1),
+        }
+    }
+
+    let w: Vec<f64> = Vec.filled(n * n, 0.0)
+    for i in 0..n {
+        w[i * n + i] = a.data[i * n + i]
+        for j in (i + 1)..n {
+            let avg = 0.5 * (a.data[i * n + j] + a.data[j * n + i])
+            w[i * n + j] = avg
+            w[j * n + i] = avg
+        }
+    }
+    let v: Vec<f64> = Vec.filled(n * n, 0.0)
+    for i in 0..n {
+        v[i * n + i] = 1.0
+    }
+
+    let max_sweeps: u64 = 100
+    let tol = 1e-15 * scale
+    let rot_count: u64 = 0
+    let max_rot = 100 * n * n
+
+    if scale > 0.0 {
+        for sweep in 0..max_sweeps {
+            let off_ssq: f64 = 0.0
+            for p in 0..n {
+                for q in (p + 1)..n {
+                    let wpq = w[p * n + q]
+                    off_ssq += 2.0 * wpq * wpq
+                }
+            }
+            if std.f64.sqrt(off_ssq) <= tol {
+                break
+            }
+            let thresh = if sweep < 4 { 0.2 * std.f64.sqrt(off_ssq) / (n * n).to_f64() } else { 0.0 }
+            for p in 0..n {
+                for q in (p + 1)..n {
+                    if rot_count >= max_rot {
+                        break
+                    }
+                    let g = w[p * n + q]
+                    let abs_g = std.f64.abs(g)
+                    if sweep >= 4 && abs_g <= 1e-16 * scale {
+                        w[p * n + q] = 0.0
+                        w[q * n + p] = 0.0
+                    } else if abs_g > thresh {
+                        let h = w[q * n + q] - w[p * n + p]
+                        let t = if std.f64.abs(h) + 100.0 * abs_g == std.f64.abs(h) {
+                            g / h
+                        } else {
+                            let theta = 0.5 * h / g
+                            let t0 = 1.0 / (std.f64.abs(theta) + std.f64.sqrt(1.0 + theta * theta))
+                            if theta < 0.0 { -t0 } else { t0 }
+                        }
+                        let c = 1.0 / std.f64.sqrt(1.0 + t * t)
+                        let s = t * c
+                        let tau = s / (1.0 + c)
+                        w[p * n + p] -= t * g
+                        w[q * n + q] += t * g
+                        w[p * n + q] = 0.0
+                        w[q * n + p] = 0.0
+                        for r in 0..n {
+                            if r != p && r != q {
+                                let wrp = w[r * n + p]
+                                let wrq = w[r * n + q]
+                                let new_rp = wrp - s * (wrq + tau * wrp)
+                                let new_rq = wrq + s * (wrp - tau * wrq)
+                                w[r * n + p] = new_rp
+                                w[p * n + r] = new_rp
+                                w[r * n + q] = new_rq
+                                w[q * n + r] = new_rq
+                            }
+                        }
+                        for r in 0..n {
+                            let vrp = v[r * n + p]
+                            let vrq = v[r * n + q]
+                            v[r * n + p] = vrp - s * (vrq + tau * vrp)
+                            v[r * n + q] = vrq + s * (vrp - tau * vrq)
+                        }
+                        rot_count += 1
+                    }
+                }
+            }
+        }
+    }
+
+    let order: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n {
+        order.push(i)
+    }
+    order.sort_by { i, j =>
+        let vi = w[i * n + i]
+        let vj = w[j * n + j]
+        if vi > vj { .Less } else if vi < vj { .Greater } else { .Equal }
+    }
+
+    let values: Vec<f64> = Vec.with_capacity(n)
+    let vec_data: Vec<f64> = Vec.filled(n * n, 0.0)
+    for col in 0..n {
+        let src = order[col]
+        values.push(w[src * n + src])
+        for row in 0..n {
+            vec_data[row * n + col] = v[row * n + src]
+        }
+    }
+
+    EigenSymResult {
+        values,
+        vectors: bstats.core.Matrix { rows: n, cols: n, data: vec_data },
+    }
+}
+
+pub fn eigenvalues_general(a: bstats.core.Matrix) -> Vec<ComplexPair> fails { bstats.core.StatsError } {
+    if a.rows == 0 || a.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "eigenvalues_general" }
+    }
+    if a.rows != a.cols {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: a.rows,
+            cols_a: a.cols,
+            rows_b: a.cols,
+            cols_b: a.rows,
+        }
+    }
+    bstats.core.check_matrix_finite(a, "eigenvalues_general")?
+    let n = a.rows
+    if n == 1 {
+        return [ComplexPair { re: a.data[0], im: 0.0 }]
+    }
+
+    // Step 1: Householder reduction to upper Hessenberg form H = Q^T A Q
+    let h: Vec<f64> = a.data.clone()
+    if n >= 3 {
+        for k in 0..(n - 2) {
+            let max_c: f64 = 0.0
+            for i in (k + 1)..n {
+                let av = std.f64.abs(h[i * n + k])
+                if av > max_c {
+                    max_c = av
+                }
+            }
+            if max_c > 0.0 {
+                let ssq: f64 = 0.0
+                for i in (k + 1)..n {
+                    let sc = h[i * n + k] / max_c
+                    ssq += sc * sc
+                }
+                let norm_x = max_c * std.f64.sqrt(ssq)
+                let x0 = h[(k + 1) * n + k]
+                let alpha = -std.f64.copysign(norm_x, x0)
+                let v0 = x0 - alpha
+                let len_v = n - k - 1
+                let v: Vec<f64> = Vec.filled(len_v, 0.0)
+                v[0] = 1.0
+                let v_ssq: f64 = 1.0
+                for j in 1..len_v {
+                    let vj = h[(k + 1 + j) * n + k] / v0
+                    v[j] = vj
+                    v_ssq += vj * vj
+                }
+                let beta = 2.0 / v_ssq
+                // Left apply: H[(k+1)..n, k..n] -= beta * v * (v^T * H[(k+1)..n, k..n])
+                for col in k..n {
+                    let d: f64 = 0.0
+                    for j in 0..len_v {
+                        d += v[j] * h[(k + 1 + j) * n + col]
+                    }
+                    let bd = beta * d
+                    for j in 0..len_v {
+                        h[(k + 1 + j) * n + col] -= bd * v[j]
+                    }
+                }
+                // Right apply: H[0..n, (k+1)..n] -= beta * (H[0..n, (k+1)..n] * v) * v^T
+                for row in 0..n {
+                    let d: f64 = 0.0
+                    for j in 0..len_v {
+                        d += h[row * n + (k + 1 + j)] * v[j]
+                    }
+                    let bd = beta * d
+                    for j in 0..len_v {
+                        h[row * n + (k + 1 + j)] -= bd * v[j]
+                    }
+                }
+                h[(k + 1) * n + k] = alpha
+                for i in (k + 2)..n {
+                    h[i * n + k] = 0.0
+                }
+            }
+        }
+    }
+
+    // Step 2: Francis double-shift QR iteration (EISPACK hqr)
+    let anorm: f64 = 0.0
+    for i in 0..n {
+        let col_start = if i > 0 { i - 1 } else { 0 }
+        for j in col_start..n {
+            anorm += std.f64.abs(h[i * n + j])
+        }
+    }
+    let out: Vec<ComplexPair> = Vec.with_capacity(n)
+    if anorm == 0.0 {
+        for _ in 0..n {
+            out.push(ComplexPair { re: 0.0, im: 0.0 })
+        }
+        return out
+    }
+
+    let eps = bstats.core.EPS
+    let t_acc: f64 = 0.0
+    loop (nn: i64 = n.to_i64() - 1, its: u64 = 0) {
+        if nn < 0 {
+            break
+        }
+        let nu = nn.to_u64()
+        let l_found: u64 = 0
+        loop (l: u64 = nu) {
+            if l == 0 {
+                l_found = 0
+                break
+            }
+            let s = std.f64.abs(h[(l - 1) * n + (l - 1)]) + std.f64.abs(h[l * n + l])
+            let test_s = if s == 0.0 { anorm } else { s }
+            if std.f64.abs(h[l * n + (l - 1)]) <= eps * test_s {
+                h[l * n + (l - 1)] = 0.0
+                l_found = l
+                break
+            }
+            continue(l - 1)
+        }
+
+        if l_found == nu {
+            out.push(ComplexPair { re: h[nu * n + nu] + t_acc, im: 0.0 })
+            continue(nn - 1, 0)
+        } else if l_found + 1 == nu {
+            let a11 = h[(nu - 1) * n + (nu - 1)]
+            let a12 = h[(nu - 1) * n + nu]
+            let a21 = h[nu * n + (nu - 1)]
+            let a22 = h[nu * n + nu]
+            let p = 0.5 * (a11 - a22)
+            let q = p * p + a12 * a21
+            let z = std.f64.sqrt(std.f64.abs(q))
+            let x = a22 + t_acc
+            if q >= 0.0 {
+                let z_p = p + std.f64.copysign(z, p)
+                if z_p != 0.0 {
+                    out.push(ComplexPair { re: x + z_p, im: 0.0 })
+                    out.push(ComplexPair { re: x - (a12 * a21) / z_p, im: 0.0 })
+                } else {
+                    out.push(ComplexPair { re: x + p + z, im: 0.0 })
+                    out.push(ComplexPair { re: x + p - z, im: 0.0 })
+                }
+            } else {
+                out.push(ComplexPair { re: x + p, im: z })
+                out.push(ComplexPair { re: x + p, im: -z })
+            }
+            continue(nn - 2, 0)
+        } else {
+            if its >= 60 {
+                fail bstats.core.StatsError.ConvergenceFailed {
+                    method: "eigenvalues_general",
+                    iterations: its,
+                }
+            }
+            let x = h[nu * n + nu]
+            let y = h[(nu - 1) * n + (nu - 1)]
+            let w = h[nu * n + (nu - 1)] * h[(nu - 1) * n + nu]
+            let s_shift: f64 = 0.0
+            let t_shift: f64 = 0.0
+            if its == 10 || its == 20 || its == 30 || its == 40 || its == 50 {
+                t_acc += x
+                for i in 0..=nu {
+                    h[i * n + i] -= x
+                }
+                let c_ad = std.f64.abs(h[nu * n + (nu - 1)]) + std.f64.abs(h[(nu - 1) * n + (nu - 2)])
+                s_shift = 1.5 * c_ad
+                t_shift = c_ad * c_ad
+            } else {
+                s_shift = x + y
+                t_shift = x * y - w
+            }
+
+            let m_start: u64 = l_found
+            let p_init: f64 = 0.0
+            let q_init: f64 = 0.0
+            let r_init: f64 = 0.0
+            loop (m: u64 = nu - 2) {
+                let h11 = h[m * n + m]
+                let h12 = h[m * n + (m + 1)]
+                let h21 = h[(m + 1) * n + m]
+                let h22 = h[(m + 1) * n + (m + 1)]
+                let h32 = h[(m + 2) * n + (m + 1)]
+                p_init = h11 * (h11 - s_shift) + t_shift + h12 * h21
+                q_init = h21 * (h11 + h22 - s_shift)
+                r_init = h21 * h32
+                if m == l_found {
+                    m_start = l_found
+                    break
+                }
+                let lhs = std.f64.abs(h[m * n + (m - 1)]) * (std.f64.abs(q_init) + std.f64.abs(r_init))
+                let rhs = eps * std.f64.abs(p_init) * (std.f64.abs(h[(m - 1) * n + (m - 1)]) + std.f64.abs(h11) + std.f64.abs(h22))
+                if lhs <= rhs {
+                    m_start = m
+                    break
+                }
+                continue(m - 1)
+            }
+
+            for i in (m_start + 2)..=nu {
+                h[i * n + (i - 2)] = 0.0
+                if i != m_start + 2 {
+                    h[i * n + (i - 3)] = 0.0
+                }
+            }
+
+            let p_cur = p_init
+            let q_cur = q_init
+            let r_cur = r_init
+            for k in m_start..nu {
+                let notlast = k != (nu - 1)
+                if k != m_start {
+                    p_cur = h[k * n + (k - 1)]
+                    q_cur = h[(k + 1) * n + (k - 1)]
+                    r_cur = if notlast { h[(k + 2) * n + (k - 1)] } else { 0.0 }
+                }
+                let x_scale = std.f64.abs(p_cur) + std.f64.abs(q_cur) + std.f64.abs(r_cur)
+                if x_scale != 0.0 {
+                    let ps = p_cur / x_scale
+                    let qs = q_cur / x_scale
+                    let rs = r_cur / x_scale
+                    let s_h = std.f64.copysign(std.f64.sqrt(ps * ps + qs * qs + rs * rs), ps)
+                    if s_h != 0.0 {
+                        if k == m_start {
+                            if m_start != l_found {
+                                h[k * n + (k - 1)] = -h[k * n + (k - 1)]
+                            }
+                        } else {
+                            h[k * n + (k - 1)] = -s_h * x_scale
+                        }
+                        let p_new = ps + s_h
+                        let xp = p_new / s_h
+                        let yq = qs / s_h
+                        let zr = rs / s_h
+                        let q_div = qs / p_new
+                        let r_div = rs / p_new
+                        for j in k..n {
+                            let tmp = h[k * n + j] + q_div * h[(k + 1) * n + j] + (if notlast { r_div * h[(k + 2) * n + j] } else { 0.0 })
+                            h[k * n + j] -= tmp * xp
+                            h[(k + 1) * n + j] -= tmp * yq
+                            if notlast {
+                                h[(k + 2) * n + j] -= tmp * zr
+                            }
+                        }
+                        let row_lim = if nu < k + 3 { nu } else { k + 3 }
+                        for i in 0..=row_lim {
+                            let tmp = xp * h[i * n + k] + yq * h[i * n + (k + 1)] + (if notlast { zr * h[i * n + (k + 2)] } else { 0.0 })
+                            h[i * n + k] -= tmp
+                            h[i * n + (k + 1)] -= tmp * q_div
+                            if notlast {
+                                h[i * n + (k + 2)] -= tmp * r_div
+                            }
+                        }
+                    }
+                }
+            }
+            continue(nn, its + 1)
+        }
+    }
+
+    out
+}

@@ -1,0 +1,562 @@
+namespace bstats.tests
+
+priv fn t_pval_from_stat(t_stat: f64, df: f64, alt: Alternative) -> f64 fails { bstats.core.StatsError } {
+    let p = match alt {
+        .TwoSided => 2.0 * bstats.distributions.pt(-std.f64.abs(t_stat), df)?,
+        .Less => bstats.distributions.pt(t_stat, df)?,
+        .Greater => bstats.distributions.pt(-t_stat, df)?,
+    }
+    clamp_pval(p)
+}
+
+priv fn t_ci(est: f64, se: f64, df: f64, alt: Alternative, conf_level: f64) -> (f64, f64) fails { bstats.core.StatsError } {
+    match alt {
+        .TwoSided => {
+            let alpha = 1.0 - conf_level
+            let crit = bstats.distributions.qt(1.0 - 0.5 * alpha, df)?
+            (est - crit * se, est + crit * se)
+        },
+        .Less => {
+            let crit = bstats.distributions.qt(conf_level, df)?
+            (std.f64.NEG_INFINITY, est + crit * se)
+        },
+        .Greater => {
+            let crit = bstats.distributions.qt(conf_level, df)?
+            (est - crit * se, std.f64.INFINITY)
+        },
+    }
+}
+
+/// One-sample Student's t-test matching stats::t.test.
+pub fn t_test_one_sample(xs: [f64], mu: f64, alt: Alternative, conf_level: f64) -> TestResult fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(xs, "t_test_one_sample")?
+    bstats.core.check_finite(xs, "t_test_one_sample")?
+    bstats.core.check_min_len(xs, 2, "t_test_one_sample")?
+    if std.f64.is_nan(mu) || !std.f64.is_finite(mu) {
+        fail bstats.core.StatsError.NonFinite { context: "t_test_one_sample: mu" }
+    }
+    check_conf_level(conf_level, "t_test_one_sample")?
+    if all_equal(xs) {
+        fail bstats.core.StatsError.ZeroVariance { context: "t_test_one_sample" }
+    }
+
+    let n = xs.len()
+    let nf = n.to_f64()
+    let m = mean_raw(xs)
+    let ss = sum_sq_dev_raw(xs, m)
+    if ss <= 0.0 {
+        fail bstats.core.StatsError.ZeroVariance { context: "t_test_one_sample" }
+    }
+    let df = nf - 1.0
+    let se = std.f64.sqrt((ss / df) / nf)
+    let t_stat = (m - mu) / se
+    let p_val = t_pval_from_stat(t_stat, df, alt)?
+    let (ci_lo, ci_hi) = t_ci(m, se, df, alt, conf_level)?
+
+    TestResult {
+        statistic: t_stat,
+        p_value: p_val,
+        df1: .Some(df),
+        df2: .None,
+        estimate: .Some(m),
+        ci_lower: .Some(ci_lo),
+        ci_upper: .Some(ci_hi),
+        method: "One Sample t-test",
+    }
+}
+
+/// Two-sample t-test (Welch default when var_equal = false; pooled Student when var_equal = true).
+pub fn t_test_two_sample(x: [f64], y: [f64], var_equal: bool, alt: Alternative, conf_level: f64) -> TestResult fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x, "t_test_two_sample: x")?
+    bstats.core.check_non_empty(y, "t_test_two_sample: y")?
+    bstats.core.check_finite(x, "t_test_two_sample: x")?
+    bstats.core.check_finite(y, "t_test_two_sample: y")?
+    check_conf_level(conf_level, "t_test_two_sample")?
+
+    let nx = x.len()
+    let ny = y.len()
+    if !var_equal {
+        bstats.core.check_min_len(x, 2, "t_test_two_sample: x")?
+        bstats.core.check_min_len(y, 2, "t_test_two_sample: y")?
+    } else if nx + ny < 3 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 3,
+            got: nx + ny,
+            context: "t_test_two_sample (var_equal = true) requires at least 3 total observations",
+        }
+    }
+
+    let nxf = nx.to_f64()
+    let nyf = ny.to_f64()
+    let mx = mean_raw(x)
+    let my = mean_raw(y)
+    let ssx = if nx >= 2 && !all_equal(x) { sum_sq_dev_raw(x, mx) } else { 0.0 }
+    let ssy = if ny >= 2 && !all_equal(y) { sum_sq_dev_raw(y, my) } else { 0.0 }
+
+    let df: f64 = 0.0
+    let se: f64 = 0.0
+    let method_name: str = ""
+
+    if var_equal {
+        df = nxf + nyf - 2.0
+        let sp2 = (ssx + ssy) / df
+        if sp2 <= 0.0 {
+            fail bstats.core.StatsError.ZeroVariance { context: "t_test_two_sample" }
+        }
+        se = std.f64.sqrt(sp2 * (1.0 / nxf + 1.0 / nyf))
+        method_name = "Two Sample t-test"
+    } else {
+        let vx = ssx / (nxf - 1.0)
+        let vy = ssy / (nyf - 1.0)
+        let se_x2 = vx / nxf
+        let se_y2 = vy / nyf
+        let se2 = se_x2 + se_y2
+        if se2 <= 0.0 {
+            fail bstats.core.StatsError.ZeroVariance { context: "t_test_two_sample" }
+        }
+        se = std.f64.sqrt(se2)
+        df = (se2 * se2) / ((se_x2 * se_x2) / (nxf - 1.0) + (se_y2 * se_y2) / (nyf - 1.0))
+        method_name = "Welch Two Sample t-test"
+    }
+
+    let diff = mx - my
+    let t_stat = diff / se
+    let p_val = t_pval_from_stat(t_stat, df, alt)?
+    let (ci_lo, ci_hi) = t_ci(diff, se, df, alt, conf_level)?
+
+    TestResult {
+        statistic: t_stat,
+        p_value: p_val,
+        df1: .Some(df),
+        df2: .None,
+        estimate: .Some(diff),
+        ci_lower: .Some(ci_lo),
+        ci_upper: .Some(ci_hi),
+        method: method_name,
+    }
+}
+
+/// Paired Student's t-test matching stats::t.test(..., paired = TRUE).
+pub fn t_test_paired(x: [f64], y: [f64], alt: Alternative, conf_level: f64) -> TestResult fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x, "t_test_paired")?
+    if x.len() != y.len() {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: x.len(),
+            got: y.len(),
+            context: "t_test_paired",
+        }
+    }
+    bstats.core.check_finite(x, "t_test_paired: x")?
+    bstats.core.check_finite(y, "t_test_paired: y")?
+
+    let n = x.len()
+    let diffs: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        diffs.push(x[i] - y[i])
+    }
+    let res = t_test_one_sample(diffs, 0.0, alt, conf_level)?
+    TestResult {
+        statistic: res.statistic,
+        p_value: res.p_value,
+        df1: res.df1,
+        df2: res.df2,
+        estimate: res.estimate,
+        ci_lower: res.ci_lower,
+        ci_upper: res.ci_upper,
+        method: "Paired t-test",
+    }
+}
+
+priv fn anova_one_way_named(groups: [Vec<f64>], method_name: str) -> TestResult fails { bstats.core.StatsError } {
+    let k = groups.len()
+    if k < 2 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 2,
+            got: k,
+            context: "anova_one_way requires at least 2 groups",
+        }
+    }
+
+    let total_n: u64 = 0
+    let grand_sum: f64 = 0.0
+    let group_means: Vec<f64> = Vec.with_capacity(k)
+
+    for g in 0..k {
+        if groups[g].len() == 0 {
+            fail bstats.core.StatsError.EmptyInput { context: "anova_one_way: empty group" }
+        }
+        bstats.core.check_finite(groups[g], "anova_one_way")?
+        let gm = mean_raw(groups[g])
+        group_means.push(gm)
+        total_n += groups[g].len()
+        for v in groups[g] {
+            grand_sum += v
+        }
+    }
+
+    if total_n <= k {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: k + 1,
+            got: total_n,
+            context: "anova_one_way requires total_n > k",
+        }
+    }
+
+    let grand_mean = grand_sum / total_n.to_f64()
+    let ss_between: f64 = 0.0
+    let ss_within: f64 = 0.0
+
+    for g in 0..k {
+        let ng = groups[g].len().to_f64()
+        let dg = group_means[g] - grand_mean
+        ss_between += ng * dg * dg
+        ss_within += sum_sq_dev_raw(groups[g], group_means[g])
+    }
+
+    if ss_within <= 0.0 {
+        fail bstats.core.StatsError.ZeroVariance { context: "anova_one_way" }
+    }
+
+    let df1 = (k - 1).to_f64()
+    let df2 = (total_n - k).to_f64()
+    let ms_between = ss_between / df1
+    let ms_within = ss_within / df2
+    let f_stat = ms_between / ms_within
+    let u = df2 / (df2 + df1 * f_stat)
+    let p_val = bstats.distributions.betainc(u, 0.5 * df2, 0.5 * df1)?
+
+    TestResult {
+        statistic: f_stat,
+        p_value: clamp_pval(p_val),
+        df1: .Some(df1),
+        df2: .Some(df2),
+        estimate: .None,
+        ci_lower: .None,
+        ci_upper: .None,
+        method: method_name.clone(),
+    }
+}
+
+/// One-way ANOVA F-test matching stats::aov / stats::oneway.test(..., var.equal = TRUE).
+pub fn anova_one_way(groups: [Vec<f64>]) -> TestResult fails { bstats.core.StatsError } {
+    anova_one_way_named(groups, "One-way analysis of variance")?
+}
+
+priv fn mann_whitney_exact_probs(n1: u64, n2: u64) -> Vec<f64> {
+    let max_u = n1 * n2
+    let stride = max_u + 1
+    let rows = n2 + 1
+    let prev: Vec<f64> = Vec.filled(rows * stride, 0.0)
+    let cur: Vec<f64> = Vec.filled(rows * stride, 0.0)
+
+    for j in 0..=n2 {
+        prev[j * stride] = 1.0
+    }
+
+    for i in 1..=n1 {
+        for idx in 0..(rows * stride) {
+            cur[idx] = 0.0
+        }
+        cur[0] = 1.0
+        let fi = i.to_f64()
+        for j in 1..=n2 {
+            let fj = j.to_f64()
+            let denom = (i + j).to_f64()
+            let max_k = i * j
+            let prev_j = j * stride
+            let cur_j = j * stride
+            let cur_jm1 = (j - 1) * stride
+            for k in 0..=max_k {
+                let p_x = if k >= j { prev[prev_j + (k - j)] } else { 0.0 }
+                let p_y = if k <= i * (j - 1) { cur[cur_jm1 + k] } else { 0.0 }
+                cur[cur_j + k] = (fi / denom) * p_x + (fj / denom) * p_y
+            }
+        }
+        for idx in 0..(rows * stride) {
+            prev[idx] = cur[idx]
+        }
+    }
+
+    let out: Vec<f64> = Vec.with_capacity(stride)
+    let base = n2 * stride
+    for k in 0..=max_u {
+        out.push(prev[base + k])
+    }
+    out
+}
+
+/// Mann-Whitney U / Wilcoxon rank-sum test returning W = U_1 matching stats::wilcox.test.
+pub fn mann_whitney_u(x: [f64], y: [f64], alt: Alternative, exact: bool) -> TestResult fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x, "mann_whitney_u: x")?
+    bstats.core.check_non_empty(y, "mann_whitney_u: y")?
+    bstats.core.check_finite(x, "mann_whitney_u: x")?
+    bstats.core.check_finite(y, "mann_whitney_u: y")?
+
+    let n1 = x.len()
+    let n2 = y.len()
+    let total = n1 + n2
+    let pooled: Vec<f64> = Vec.with_capacity(total)
+    for v in x {
+        pooled.push(v)
+    }
+    for v in y {
+        pooled.push(v)
+    }
+
+    let (ranks, tie_sum, has_ties) = average_ranks_with_ties(pooled)
+    let r1: f64 = 0.0
+    for i in 0..n1 {
+        r1 += ranks[i]
+    }
+    let nf1 = n1.to_f64()
+    let nf2 = n2.to_f64()
+    let w = r1 - 0.5 * nf1 * (nf1 + 1.0)
+
+    let use_exact = exact && !has_ties && n1 <= 25 && n2 <= 25
+    let p_val: f64 = 1.0
+    let method_name: str = ""
+
+    if use_exact {
+        let probs = mann_whitney_exact_probs(n1, n2)
+        let u_obs = std.f64.round(w).to_u64()
+        let max_u = n1 * n2
+        let p_le: f64 = 0.0
+        for k in 0..=u_obs {
+            p_le += probs[k]
+        }
+        let p_ge: f64 = 0.0
+        for k in u_obs..=max_u {
+            p_ge += probs[k]
+        }
+        p_val = match alt {
+            .Less => p_le,
+            .Greater => p_ge,
+            .TwoSided => {
+                let m = if p_le < p_ge { p_le } else { p_ge }
+                2.0 * m
+            },
+        }
+        method_name = "Wilcoxon rank sum exact test"
+    } else {
+        let nf = total.to_f64()
+        let mu = 0.5 * nf1 * nf2
+        let var_w = (nf1 * nf2 / 12.0) * ((nf + 1.0) - tie_sum / (nf * (nf - 1.0)))
+        if var_w <= 0.0 {
+            p_val = 1.0
+        } else {
+            let sigma = std.f64.sqrt(var_w)
+            let z = w - mu
+            let cc = match alt {
+                .TwoSided => if z > 0.0 { 0.5 } else if z < 0.0 { -0.5 } else { 0.0 },
+                .Greater => 0.5,
+                .Less => -0.5,
+            }
+            let z_adj = (z - cc) / sigma
+            p_val = match alt {
+                .Less => bstats.distributions.pnorm(z_adj, 0.0, 1.0)?,
+                .Greater => bstats.distributions.pnorm_upper(z_adj, 0.0, 1.0)?,
+                .TwoSided => 2.0 * bstats.distributions.pnorm(-std.f64.abs(z_adj), 0.0, 1.0)?,
+            }
+        }
+        method_name = "Wilcoxon rank sum test with continuity correction"
+    }
+
+    TestResult {
+        statistic: w,
+        p_value: clamp_pval(p_val),
+        df1: .None,
+        df2: .None,
+        estimate: .None,
+        ci_lower: .None,
+        ci_upper: .None,
+        method: method_name,
+    }
+}
+
+priv fn wilcoxon_exact_probs(n: u64) -> Vec<f64> {
+    let max_s = (n * (n + 1)) / 2
+    let dp: Vec<f64> = Vec.filled(max_s + 1, 0.0)
+    dp[0] = 1.0
+    let cur_max: u64 = 0
+    for k in 1..=n {
+        let next_max = cur_max + k
+        loop (s: u64 = next_max) {
+            let p0 = 0.5 * dp[s]
+            let p1 = if s >= k { 0.5 * dp[s - k] } else { 0.0 }
+            dp[s] = p0 + p1
+            if s == 0 {
+                break
+            }
+            continue(s - 1)
+        }
+        cur_max = next_max
+    }
+    dp
+}
+
+/// Wilcoxon signed-rank paired test matching stats::wilcox.test(..., paired = TRUE).
+pub fn wilcoxon_signed_rank(x: [f64], y: [f64], alt: Alternative, exact: bool) -> TestResult fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x, "wilcoxon_signed_rank")?
+    if x.len() != y.len() {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: x.len(),
+            got: y.len(),
+            context: "wilcoxon_signed_rank",
+        }
+    }
+    bstats.core.check_finite(x, "wilcoxon_signed_rank: x")?
+    bstats.core.check_finite(y, "wilcoxon_signed_rank: y")?
+
+    let abs_diffs: Vec<f64> = Vec.new()
+    let is_pos: Vec<bool> = Vec.new()
+    let has_zeros = false
+    for i in 0..x.len() {
+        let d = x[i] - y[i]
+        if d == 0.0 {
+            has_zeros = true
+        } else {
+            abs_diffs.push(std.f64.abs(d))
+            is_pos.push(d > 0.0)
+        }
+    }
+
+    let n = abs_diffs.len()
+    if n == 0 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 1,
+            got: 0,
+            context: "wilcoxon_signed_rank: all paired differences are zero",
+        }
+    }
+
+    let (ranks, tie_sum, has_ties) = average_ranks_with_ties(abs_diffs)
+    let v_stat: f64 = 0.0
+    for i in 0..n {
+        if is_pos[i] {
+            v_stat += ranks[i]
+        }
+    }
+
+    let use_exact = exact && !has_ties && !has_zeros && n <= 50
+    let p_val: f64 = 1.0
+    let method_name: str = ""
+
+    if use_exact {
+        let probs = wilcoxon_exact_probs(n)
+        let v_obs = std.f64.round(v_stat).to_u64()
+        let max_s = (n * (n + 1)) / 2
+        let p_le: f64 = 0.0
+        for s in 0..=v_obs {
+            p_le += probs[s]
+        }
+        let p_ge: f64 = 0.0
+        for s in v_obs..=max_s {
+            p_ge += probs[s]
+        }
+        p_val = match alt {
+            .Less => p_le,
+            .Greater => p_ge,
+            .TwoSided => {
+                let m = if p_le < p_ge { p_le } else { p_ge }
+                2.0 * m
+            },
+        }
+        method_name = "Wilcoxon signed rank exact test"
+    } else {
+        let nf = n.to_f64()
+        let mu = 0.25 * nf * (nf + 1.0)
+        let var_v = (nf * (nf + 1.0) * (2.0 * nf + 1.0)) / 24.0 - tie_sum / 48.0
+        if var_v <= 0.0 {
+            p_val = 1.0
+        } else {
+            let sigma = std.f64.sqrt(var_v)
+            let z = v_stat - mu
+            let cc = match alt {
+                .TwoSided => if z > 0.0 { 0.5 } else if z < 0.0 { -0.5 } else { 0.0 },
+                .Greater => 0.5,
+                .Less => -0.5,
+            }
+            let z_adj = (z - cc) / sigma
+            p_val = match alt {
+                .Less => bstats.distributions.pnorm(z_adj, 0.0, 1.0)?,
+                .Greater => bstats.distributions.pnorm_upper(z_adj, 0.0, 1.0)?,
+                .TwoSided => 2.0 * bstats.distributions.pnorm(-std.f64.abs(z_adj), 0.0, 1.0)?,
+            }
+        }
+        method_name = "Wilcoxon signed rank test with continuity correction"
+    }
+
+    TestResult {
+        statistic: v_stat,
+        p_value: clamp_pval(p_val),
+        df1: .None,
+        df2: .None,
+        estimate: .None,
+        ci_lower: .None,
+        ci_upper: .None,
+        method: method_name,
+    }
+}
+
+/// Kruskal-Wallis rank sum test with tie correction matching stats::kruskal.test.
+pub fn kruskal_wallis(groups: [Vec<f64>]) -> TestResult fails { bstats.core.StatsError } {
+    let k = groups.len()
+    if k < 2 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 2,
+            got: k,
+            context: "kruskal_wallis requires at least 2 groups",
+        }
+    }
+
+    let pooled: Vec<f64> = Vec.new()
+    for g in 0..k {
+        if groups[g].len() == 0 {
+            fail bstats.core.StatsError.EmptyInput { context: "kruskal_wallis: empty group" }
+        }
+        bstats.core.check_finite(groups[g], "kruskal_wallis")?
+        for v in groups[g] {
+            pooled.push(v)
+        }
+    }
+
+    let total_n = pooled.len()
+    let nf = total_n.to_f64()
+    let (ranks, tie_sum, _) = average_ranks_with_ties(pooled)
+
+    let tie_corr = 1.0 - tie_sum / (nf * nf * nf - nf)
+    if tie_corr <= 0.0 {
+        fail bstats.core.StatsError.ZeroVariance { context: "kruskal_wallis" }
+    }
+
+    let sum_r2_over_n: f64 = 0.0
+    let offset: u64 = 0
+    for g in 0..k {
+        let ng = groups[g].len()
+        let rg: f64 = 0.0
+        for i in 0..ng {
+            rg += ranks[offset + i]
+        }
+        sum_r2_over_n += (rg * rg) / ng.to_f64()
+        offset += ng
+    }
+
+    let h_raw = (12.0 / (nf * (nf + 1.0))) * sum_r2_over_n - 3.0 * (nf + 1.0)
+    let h_stat = h_raw / tie_corr
+    if h_stat < 0.0 {
+        h_stat = 0.0
+    }
+    let df = (k - 1).to_f64()
+    let p_val = bstats.distributions.gammainc_upper(0.5 * df, 0.5 * h_stat)?
+
+    TestResult {
+        statistic: h_stat,
+        p_value: clamp_pval(p_val),
+        df1: .Some(df),
+        df2: .None,
+        estimate: .None,
+        ci_lower: .None,
+        ci_upper: .None,
+        method: "Kruskal-Wallis rank sum test",
+    }
+}

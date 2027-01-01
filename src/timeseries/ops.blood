@@ -1,0 +1,273 @@
+namespace bstats.timeseries
+
+pub fn diff(x: [f64], lag: u64, differences: u64) -> Vec<f64> fails { bstats.core.StatsError } {
+    bstats.core.check_finite(x, "diff")?
+    if lag == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "lag",
+            message: "lag must be >= 1",
+        }
+    }
+    if differences == 0 {
+        return x.to_vec()
+    }
+    bstats.core.check_non_empty(x, "diff")?
+
+    let cur: Vec<f64> = x.to_vec()
+    for _ in 0..differences {
+        if cur.len() <= lag {
+            return Vec.new()
+        }
+        let next_len = cur.len() - lag
+        let next: Vec<f64> = Vec.with_capacity(next_len)
+        for i in lag..cur.len() {
+            next.push(cur[i] - cur[i - lag])
+        }
+        cur = move next
+    }
+    cur
+}
+
+pub fn sma(x: [f64], window: u64) -> Vec<f64> fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x, "sma")?
+    bstats.core.check_finite(x, "sma")?
+    if window == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "window",
+            message: "window must be >= 1",
+        }
+    }
+    bstats.core.check_min_len(x, window, "sma")?
+
+    let n = x.len()
+    let wf = window.to_f64()
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for _ in 0..(window - 1) {
+        out.push(std.f64.NAN)
+    }
+
+    let sum: f64 = 0.0
+    for i in 0..window {
+        sum += x[i]
+    }
+    out.push(sum / wf)
+
+    for i in window..n {
+        if (i % 64) == 0 {
+            let fresh: f64 = 0.0
+            for j in (i + 1 - window)..=i {
+                fresh += x[j]
+            }
+            sum = fresh
+        } else {
+            sum += x[i] - x[i - window]
+        }
+        out.push(sum / wf)
+    }
+    out
+}
+
+pub fn sma_valid(x: [f64], window: u64) -> Vec<f64> fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x, "sma_valid")?
+    bstats.core.check_finite(x, "sma_valid")?
+    if window == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "window",
+            message: "window must be >= 1",
+        }
+    }
+    bstats.core.check_min_len(x, window, "sma_valid")?
+
+    let n = x.len()
+    let wf = window.to_f64()
+    let out: Vec<f64> = Vec.with_capacity(n - window + 1)
+
+    let sum: f64 = 0.0
+    for i in 0..window {
+        sum += x[i]
+    }
+    out.push(sum / wf)
+
+    for i in window..n {
+        if (i % 64) == 0 {
+            let fresh: f64 = 0.0
+            for j in (i + 1 - window)..=i {
+                fresh += x[j]
+            }
+            sum = fresh
+        } else {
+            sum += x[i] - x[i - window]
+        }
+        out.push(sum / wf)
+    }
+    out
+}
+
+pub fn ema(x: [f64], window: u64) -> Vec<f64> fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x, "ema")?
+    bstats.core.check_finite(x, "ema")?
+    if window == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "window",
+            message: "window must be >= 1",
+        }
+    }
+    bstats.core.check_min_len(x, window, "ema")?
+
+    let n = x.len()
+    let alpha = 2.0 / (window.to_f64() + 1.0)
+    let one_minus_a = 1.0 - alpha
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for _ in 0..(window - 1) {
+        out.push(std.f64.NAN)
+    }
+
+    let seed_sum: f64 = 0.0
+    for i in 0..window {
+        seed_sum += x[i]
+    }
+    let prev = seed_sum / window.to_f64()
+    out.push(prev)
+
+    for i in window..n {
+        prev = alpha * x[i] + one_minus_a * prev
+        out.push(prev)
+    }
+    out
+}
+
+pub fn ema_alpha(x: [f64], alpha: f64) -> Vec<f64> fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x, "ema_alpha")?
+    bstats.core.check_finite(x, "ema_alpha")?
+    if !std.f64.is_finite(alpha) || alpha <= 0.0 || alpha > 1.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "alpha",
+            message: "alpha must be in (0, 1]",
+        }
+    }
+
+    let n = x.len()
+    let one_minus_a = 1.0 - alpha
+    let out: Vec<f64> = Vec.with_capacity(n)
+    let prev = x[0]
+    out.push(prev)
+    for i in 1..n {
+        prev = alpha * x[i] + one_minus_a * prev
+        out.push(prev)
+    }
+    out
+}
+
+pub fn wma(x: [f64], weights: [f64]) -> Vec<f64> fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x, "wma")?
+    bstats.core.check_finite(x, "wma")?
+    bstats.core.check_non_empty(weights, "wma weights")?
+    bstats.core.check_finite(weights, "wma weights")?
+
+    let w_len = weights.len()
+    bstats.core.check_min_len(x, w_len, "wma")?
+
+    let sum_w: f64 = 0.0
+    for w in weights {
+        if w < 0.0 {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "weights",
+                message: "wma weights must be non-negative",
+            }
+        }
+        sum_w += w
+    }
+    if sum_w <= 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "weights",
+            message: "sum of wma weights must be > 0",
+        }
+    }
+
+    let n = x.len()
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for _ in 0..(w_len - 1) {
+        out.push(std.f64.NAN)
+    }
+    for i in (w_len - 1)..n {
+        let start = i + 1 - w_len
+        let acc: f64 = 0.0
+        for j in 0..w_len {
+            acc += weights[j] * x[start + j]
+        }
+        out.push(acc / sum_w)
+    }
+    out
+}
+
+pub fn acf(x: [f64], max_lag: u64) -> Vec<f64> fails { bstats.core.StatsError } {
+    bstats.core.check_finite(x, "acf")?
+    bstats.core.check_min_len(x, 2, "acf")?
+    let n = x.len()
+    if max_lag >= n {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "max_lag",
+            message: "max_lag must be < x.len()",
+        }
+    }
+
+    let m = bstats.descriptive.mean(x)?
+    let denom: f64 = 0.0
+    for v in x {
+        let d = v - m
+        denom += d * d
+    }
+    if denom <= 0.0 {
+        fail bstats.core.StatsError.ZeroVariance { context: "acf" }
+    }
+
+    let out: Vec<f64> = Vec.with_capacity(max_lag + 1)
+    out.push(1.0)
+    for k in 1..=max_lag {
+        let num: f64 = 0.0
+        let lim = n - k
+        for t in 0..lim {
+            num += (x[t + k] - m) * (x[t] - m)
+        }
+        out.push(num / denom)
+    }
+    out
+}
+
+pub fn pacf(x: [f64], max_lag: u64) -> Vec<f64> fails { bstats.core.StatsError } {
+    bstats.core.check_finite(x, "pacf")?
+    bstats.core.check_min_len(x, 2, "pacf")?
+    if max_lag == 0 || max_lag >= x.len() {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "max_lag",
+            message: "max_lag must be in 1..x.len()",
+        }
+    }
+
+    let r = acf(x, max_lag)?
+    let out: Vec<f64> = Vec.with_capacity(max_lag)
+    let phi_prev: Vec<f64> = Vec.filled(max_lag, 0.0)
+    let phi_cur: Vec<f64> = Vec.filled(max_lag, 0.0)
+    let err_var: f64 = 1.0
+
+    for k in 1..=max_lag {
+        let num = r[k]
+        for j in 1..k {
+            num -= phi_prev[j - 1] * r[k - j]
+        }
+        if err_var <= 1e-15 {
+            fail bstats.core.StatsError.ZeroVariance { context: "pacf: singular autocovariance" }
+        }
+        let kk = num / err_var
+        phi_cur[k - 1] = kk
+        for j in 1..k {
+            phi_cur[j - 1] = phi_prev[j - 1] - kk * phi_prev[k - j - 1]
+        }
+        err_var *= 1.0 - kk * kk
+        out.push(kk)
+        for j in 0..k {
+            phi_prev[j] = phi_cur[j]
+        }
+    }
+    out
+}

@@ -1,0 +1,463 @@
+namespace bstats.timeseries
+
+@derive(Show)
+pub struct CcfResult {
+    pub lags: Vec<i64>
+    pub values: Vec<f64>
+}
+
+@derive(Copy, Eq, Show)
+pub enum PpType {
+    ZAlpha
+    ZTAlpha
+}
+
+@derive(Copy, Eq, Show)
+pub struct EngleGrangerOptions {
+    pub demean: bool = true
+    pub lshort: bool = true
+    pub adf_lag: Option<u64> = .None
+}
+
+@derive(Show)
+pub struct EngleGrangerResult {
+    pub statistic: f64
+    pub p_value: f64
+    pub adf_stat: f64
+    pub adf_lag: u64
+    pub truncation_lag: u64
+    pub coint_coefficients: Vec<f64>
+    pub residuals: Vec<f64>
+}
+
+priv fn ts_qr_ols(
+    xd: bstats.core.Matrix,
+    y: [f64],
+    context: str,
+) -> (Vec<f64>, Vec<f64>, f64, bstats.core.Matrix) fails { bstats.core.StatsError } {
+    let n = xd.rows
+    let p = xd.cols
+    if n < p {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: p,
+            got: n,
+            context: context.clone(),
+        }
+    }
+    let qr_res = bstats.linalg.qr(xd)?
+    let max_d: f64 = 0.0
+    let min_d: f64 = std.f64.INFINITY
+    for i in 0..p {
+        let d = std.f64.abs(qr_res.r.data[i * p + i])
+        if d > max_d { max_d = d }
+        if d < min_d { min_d = d }
+    }
+    if max_d == 0.0 || min_d <= 1e-12 * max_d {
+        fail bstats.core.StatsError.SingularMatrix { context: context.clone() }
+    }
+    let qty: Vec<f64> = Vec.with_capacity(p)
+    for j in 0..p {
+        let acc: f64 = 0.0
+        for i in 0..n {
+            acc += qr_res.q.data[i * p + j] * y[i]
+        }
+        qty.push(acc)
+    }
+    let beta = back_sub_upper(qr_res.r, qty)?
+    let fitted = bstats.linalg.matvec(xd, beta)?
+    let resid: Vec<f64> = Vec.with_capacity(n)
+    let rss: f64 = 0.0
+    for i in 0..n {
+        let e = y[i] - fitted[i]
+        resid.push(e)
+        rss += e * e
+    }
+    (beta, resid, rss, qr_res.r)
+}
+
+/// Cross-correlation function (CCF) matching stats::ccf(x, y, lag.max = max_lag).
+/// Convention: positive lag k corresponds to Cor(x_{t+k}, y_t).
+pub fn ccf(x: [f64], y: [f64], max_lag: u64) -> CcfResult fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x, "ccf: x")?
+    if x.len() != y.len() {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: x.len(),
+            got: y.len(),
+            context: "ccf",
+        }
+    }
+    bstats.core.check_finite(x, "ccf: x")?
+    bstats.core.check_finite(y, "ccf: y")?
+    bstats.core.check_min_len(x, 2, "ccf")?
+    let n = x.len()
+    if max_lag >= n {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "max_lag",
+            message: "max_lag must be < length of series",
+        }
+    }
+
+    let mx = bstats.descriptive.mean(x)?
+    let my = bstats.descriptive.mean(y)?
+    let sxx: f64 = 0.0
+    let syy: f64 = 0.0
+    for i in 0..n {
+        let dx = x[i] - mx
+        let dy = y[i] - my
+        sxx += dx * dx
+        syy += dy * dy
+    }
+    let denom = std.f64.sqrt(sxx * syy)
+    if denom <= 0.0 {
+        fail bstats.core.StatsError.ZeroVariance { context: "ccf" }
+    }
+
+    let ml = max_lag.to_i64()
+    let lags: Vec<i64> = Vec.with_capacity(2 * max_lag + 1)
+    let values: Vec<f64> = Vec.with_capacity(2 * max_lag + 1)
+    loop (k: i64 = -ml) {
+        if k > ml { break }
+        let num: f64 = 0.0
+        if k >= 0 {
+            let ku = k.to_u64()
+            for t in 0..(n - ku) {
+                num += (x[t + ku] - mx) * (y[t] - my)
+            }
+        } else {
+            let ku = (-k).to_u64()
+            for t in 0..(n - ku) {
+                num += (x[t] - mx) * (y[t + ku] - my)
+            }
+        }
+        lags.push(k)
+        values.push(std.f64.clamp(num / denom, -1.0, 1.0))
+        continue(k + 1)
+    }
+
+    CcfResult { lags, values }
+}
+
+priv fn pp_long_run_var(u: [f64], l_lag: u64) -> f64 {
+    let n = u.len()
+    let nf = n.to_f64()
+    let s2: f64 = 0.0
+    for v in u { s2 += v * v }
+    s2 /= nf
+    let lf = (l_lag + 1).to_f64()
+    for i in 1..=l_lag {
+        let w = 1.0 - i.to_f64() / lf
+        let tmp: f64 = 0.0
+        for j in i..n {
+            tmp += u[j] * u[j - i]
+        }
+        s2 += 2.0 * w * tmp / nf
+    }
+    s2
+}
+
+/// Phillips-Perron unit root test matching tseries::pp.test (Z(alpha) or Z(t_alpha)).
+pub fn pp_test(
+    x: [f64],
+    kind: PpType,
+    lshort: bool,
+) -> bstats.tests.TestResult fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x, "pp_test")?
+    bstats.core.check_finite(x, "pp_test")?
+    bstats.core.check_min_len(x, 6, "pp_test")?
+
+    let n = x.len() - 1
+    let nf = n.to_f64()
+    let yt: Vec<f64> = Vec.with_capacity(n)
+    let yt1: Vec<f64> = Vec.with_capacity(n)
+    let x_data: Vec<f64> = Vec.with_capacity(n * 3)
+    for i in 0..n {
+        let t_centered = (i + 1).to_f64() - 0.5 * nf
+        yt.push(x[i + 1])
+        yt1.push(x[i])
+        x_data.push(1.0)
+        x_data.push(t_centered)
+        x_data.push(x[i])
+    }
+    let x_mat = bstats.core.Matrix { rows: n, cols: 3, data: x_data }
+    let (beta, u, rss, r_mat) = ts_qr_ols(x_mat, yt, "pp_test")?
+    let ssqru = rss / nf
+    if ssqru <= 1e-30 {
+        fail bstats.core.StatsError.ZeroVariance { context: "pp_test: zero residual variance" }
+    }
+
+    let mult = if lshort { 4.0 } else { 12.0 }
+    let l_lag = std.f64.floor(mult * std.f64.pow(nf / 100.0, 0.25)).to_u64()
+    if l_lag >= n { l_lag = n - 1 }
+    let ssqrtl = pp_long_run_var(u, l_lag)
+    if ssqrtl <= 1e-30 {
+        fail bstats.core.StatsError.ZeroVariance { context: "pp_test: non-positive long-run variance" }
+    }
+
+    let sum_y: f64 = 0.0
+    let sum_y2: f64 = 0.0
+    let sum_ty: f64 = 0.0
+    for i in 0..n {
+        let v = yt1[i]
+        let t_f = (i + 1).to_f64()
+        sum_y += v
+        sum_y2 += v * v
+        sum_ty += t_f * v
+    }
+    let n2 = nf * nf
+    let trm1 = n2 * (n2 - 1.0) * sum_y2 / 12.0
+    let trm2 = nf * sum_ty * sum_ty
+    let trm3 = nf * (nf + 1.0) * sum_ty * sum_y
+    let trm4 = nf * (nf + 1.0) * (2.0 * nf + 1.0) * sum_y * sum_y / 6.0
+    let dx = trm1 - trm2 + trm3 - trm4
+    if dx <= 0.0 {
+        fail bstats.core.StatsError.ZeroVariance { context: "pp_test: degenerate Dx" }
+    }
+
+    let alpha = beta[2]
+    let stat: f64 = 0.0
+    let cols: Vec<Vec<f64>> = Vec.new()
+    match kind {
+        .ZAlpha => {
+            stat = nf * (alpha - 1.0) - (n2 * n2 * n2) / (24.0 * dx) * (ssqrtl - ssqru)
+            cols = [
+                [-22.5, -25.7, -27.4, -28.4, -28.9, -29.5],
+                [-19.9, -22.4, -23.6, -24.4, -24.8, -25.1],
+                [-17.9, -19.8, -20.7, -21.3, -21.5, -21.8],
+                [-15.6, -16.8, -17.5, -18.0, -18.1, -18.3],
+                [-3.66, -3.71, -3.74, -3.75, -3.76, -3.77],
+                [-2.51, -2.60, -2.62, -2.64, -2.65, -2.66],
+                [-1.53, -1.66, -1.73, -1.78, -1.78, -1.79],
+                [-0.43, -0.65, -0.75, -0.82, -0.84, -0.87],
+            ]
+        },
+        .ZTAlpha => {
+            let df_res = (n - 3).to_f64()
+            let sigma2 = rss / df_res
+            let inv22 = r_inv_diag_entry(r_mat, 2)?
+            let se_a = std.f64.sqrt(sigma2 * inv22)
+            let tstat = (alpha - 1.0) / se_a
+            stat = std.f64.sqrt(ssqru) / std.f64.sqrt(ssqrtl) * tstat
+                - (nf * n2) / (4.0 * std.f64.sqrt(3.0) * std.f64.sqrt(dx) * std.f64.sqrt(ssqrtl)) * (ssqrtl - ssqru)
+            cols = [
+                [-4.38, -4.15, -4.04, -3.99, -3.98, -3.96],
+                [-3.95, -3.80, -3.73, -3.69, -3.68, -3.66],
+                [-3.60, -3.50, -3.45, -3.43, -3.42, -3.41],
+                [-3.24, -3.18, -3.15, -3.13, -3.13, -3.12],
+                [-1.14, -1.19, -1.22, -1.23, -1.24, -1.25],
+                [-0.80, -0.87, -0.90, -0.92, -0.93, -0.94],
+                [-0.50, -0.58, -0.62, -0.64, -0.65, -0.66],
+                [-0.15, -0.24, -0.28, -0.31, -0.32, -0.33],
+            ]
+        },
+    }
+
+    let table_t: Vec<f64> = [25.0, 50.0, 100.0, 250.0, 500.0, 100000.0]
+    let table_p: Vec<f64> = [0.01, 0.025, 0.05, 0.1, 0.9, 0.95, 0.975, 0.99]
+    let table_ipl: Vec<f64> = Vec.with_capacity(8)
+    for c_idx in 0..8 {
+        table_ipl.push(linear_interp_clamped(table_t, cols[c_idx], nf))
+    }
+    let p_val = linear_interp_clamped(table_ipl, table_p, stat)
+
+    bstats.tests.TestResult {
+        statistic: stat,
+        p_value: std.f64.clamp(p_val, 0.0, 1.0),
+        df1: .Some(l_lag.to_f64()),
+        df2: .None,
+        estimate: .None,
+        ci_lower: .None,
+        ci_upper: .None,
+        method: "Phillips-Perron Unit Root Test",
+    }
+}
+
+/// Granger causality F-test for H0: x does not Granger-cause y (matching lmtest::grangertest).
+pub fn granger_test(
+    x: [f64],
+    y: [f64],
+    order: u64,
+) -> bstats.tests.TestResult fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x, "granger_test: x")?
+    if x.len() != y.len() {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: x.len(),
+            got: y.len(),
+            context: "granger_test",
+        }
+    }
+    bstats.core.check_finite(x, "granger_test: x")?
+    bstats.core.check_finite(y, "granger_test: y")?
+    if order == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "order",
+            message: "order must be >= 1",
+        }
+    }
+    let n = x.len()
+    let min_req = 3 * order + 2
+    if n < min_req {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: min_req,
+            got: n,
+            context: "granger_test",
+        }
+    }
+
+    let m = n - order
+    let y_dep: Vec<f64> = Vec.with_capacity(m)
+    let pr = 1 + order
+    let pu = 1 + 2 * order
+    let xr_data: Vec<f64> = Vec.with_capacity(m * pr)
+    let xu_data: Vec<f64> = Vec.with_capacity(m * pu)
+    for t in order..n {
+        y_dep.push(y[t])
+        xr_data.push(1.0)
+        xu_data.push(1.0)
+        for lg in 1..=order {
+            xr_data.push(y[t - lg])
+            xu_data.push(y[t - lg])
+        }
+        for lg in 1..=order {
+            xu_data.push(x[t - lg])
+        }
+    }
+
+    let (_, _, rss_r, _) = ts_qr_ols(bstats.core.Matrix { rows: m, cols: pr, data: xr_data }, y_dep, "granger_test: restricted")?
+    let (_, _, rss_u, _) = ts_qr_ols(bstats.core.Matrix { rows: m, cols: pu, data: xu_data }, y_dep, "granger_test: unrestricted")?
+
+    let df1 = order.to_f64()
+    let df2 = (m - pu).to_f64()
+    let diff_rss = rss_r - rss_u
+    if diff_rss < 0.0 { diff_rss = 0.0 }
+    let f_stat: f64 = 0.0
+    let p_val: f64 = 1.0
+    if rss_u <= 0.0 {
+        if diff_rss > 0.0 {
+            f_stat = std.f64.INFINITY
+            p_val = 0.0
+        }
+    } else {
+        f_stat = (diff_rss / df1) / (rss_u / df2)
+        if f_stat > 0.0 {
+            p_val = std.f64.clamp(bstats.distributions.pf(1.0 / f_stat, df2, df1)?, 0.0, 1.0)
+        }
+    }
+
+    bstats.tests.TestResult {
+        statistic: f_stat,
+        p_value: p_val,
+        df1: .Some(df1),
+        df2: .Some(df2),
+        estimate: .None,
+        ci_lower: .None,
+        ci_upper: .None,
+        method: "Granger causality F-test",
+    }
+}
+
+/// Engle-Granger / Phillips-Ouliaris cointegration test (matching tseries::po.test).
+pub fn engle_granger(
+    y: [f64],
+    x: bstats.core.Matrix,
+    opts: EngleGrangerOptions,
+) -> EngleGrangerResult fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(y, "engle_granger: y")?
+    if x.rows == 0 || x.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "engle_granger: x" }
+    }
+    if x.rows != y.len() {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: x.rows,
+            cols_a: x.cols,
+            rows_b: y.len(),
+            cols_b: 1,
+        }
+    }
+    bstats.core.check_finite(y, "engle_granger: y")?
+    bstats.core.check_matrix_finite(x, "engle_granger: x")?
+
+    let dimx = 1 + x.cols
+    if dimx > 6 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "x",
+            message: "no Phillips-Ouliaris critical values for total dimension > 6",
+        }
+    }
+    let n_all = y.len()
+    if n_all < 10 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 10,
+            got: n_all,
+            context: "engle_granger",
+        }
+    }
+
+    let p_eff = if opts.demean { x.cols + 1 } else { x.cols }
+    let xd_data: Vec<f64> = Vec.with_capacity(n_all * p_eff)
+    for r in 0..n_all {
+        if opts.demean { xd_data.push(1.0) }
+        for c in 0..x.cols {
+            xd_data.push(x.get(r, c))
+        }
+    }
+    let xd = bstats.core.Matrix { rows: n_all, cols: p_eff, data: xd_data }
+    let (beta, resid, _, _) = ts_qr_ols(xd, y, "engle_granger: cointegrating regression")?
+
+    // Step 2: Phillips-Ouliaris statistic on AR(1) of residuals without intercept
+    let n = n_all - 1
+    let nf = n.to_f64()
+    let ut: Vec<f64> = Vec.with_capacity(n)
+    let ut1_data: Vec<f64> = Vec.with_capacity(n)
+    let sum_ut1_sq: f64 = 0.0
+    for t in 0..n {
+        ut.push(resid[t + 1])
+        ut1_data.push(resid[t])
+        sum_ut1_sq += resid[t] * resid[t]
+    }
+    if sum_ut1_sq <= 1e-30 {
+        fail bstats.core.StatsError.ZeroVariance { context: "engle_granger: zero residual variance" }
+    }
+    let ut1_mat = bstats.core.Matrix { rows: n, cols: 1, data: ut1_data }
+    let (alpha_v, k_res, rss_k, _) = ts_qr_ols(ut1_mat, ut, "engle_granger: AR(1)")?
+    let alpha = alpha_v[0]
+    let ssqrk = rss_k / nf
+    let l_lag = if opts.lshort { n / 100 } else { n / 30 }
+    let ssqrtl = pp_long_run_var(k_res, l_lag)
+    let stat = nf * (alpha - 1.0) - 0.5 * nf * nf * (ssqrtl - ssqrk) / sum_ut1_sq
+
+    let table_p: Vec<f64> = [0.01, 0.025, 0.05, 0.075, 0.1, 0.125, 0.15]
+    let row_idx = dimx - 2
+    let rows_demean: Vec<Vec<f64>> = [
+        [-28.32, -23.81, -20.49, -18.48, -17.04, -15.93, -14.91],
+        [-34.17, -29.74, -26.09, -23.87, -22.19, -21.04, -19.95],
+        [-41.13, -35.71, -32.06, -29.51, -27.58, -26.23, -25.05],
+        [-47.51, -41.64, -37.15, -34.71, -32.74, -31.15, -29.88],
+        [-52.17, -46.53, -41.94, -39.11, -37.01, -35.48, -34.20],
+    ]
+    let rows_std: Vec<Vec<f64>> = [
+        [-22.83, -18.89, -15.64, -13.81, -12.54, -11.57, -10.74],
+        [-29.27, -25.21, -21.48, -19.61, -18.18, -17.01, -16.02],
+        [-36.16, -31.54, -27.85, -25.52, -23.92, -22.62, -21.53],
+        [-42.87, -37.48, -33.48, -30.93, -28.85, -27.40, -26.17],
+        [-48.52, -42.55, -38.09, -35.51, -33.80, -32.27, -30.90],
+    ]
+    let crit_row = if opts.demean { rows_demean[row_idx] } else { rows_std[row_idx] }
+    let p_val = linear_interp_clamped(crit_row, table_p, stat)
+
+    // Also compute Engle-Granger residual ADF t-statistic
+    let k_adf = match opts.adf_lag {
+        .Some(kl) => kl,
+        .None => std.f64.floor(std.f64.pow((n_all - 1).to_f64(), 1.0 / 3.0)).to_u64(),
+    }
+    let adf_res = adf_test(resid, .Some(k_adf))?
+
+    EngleGrangerResult {
+        statistic: stat,
+        p_value: std.f64.clamp(p_val, 0.0, 1.0),
+        adf_stat: adf_res.statistic,
+        adf_lag: k_adf,
+        truncation_lag: l_lag,
+        coint_coefficients: beta,
+        residuals: resid,
+    }
+}

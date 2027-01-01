@@ -1,0 +1,287 @@
+namespace bstats.descriptive_tests
+
+// Tolerance policy for descriptive tests (validated against R 4.4.1 stats & scipy.stats):
+// - Summary statistics, quantiles (R types 1..9), moments, cov, Pearson/Spearman/Kendall: abs_tol = 1e-10, rel_tol = 1e-10
+
+priv fn make_mat(rows: u64, cols: u64, data: [f64]) -> bstats.core.Matrix {
+    let v: Vec<f64> = data.to_vec()
+    let res = try { bstats.core.Matrix.from_vec(rows, cols, move v)? }
+    match move res {
+        .Ok(m) => m
+        .Err(_) => {
+            assert false
+            bstats.core.Matrix.zeros(0, 0)
+        }
+    }
+}
+
+priv fn unwrap_f64(move res: Result<f64, bstats.core.StatsError>) -> f64 {
+    match move res {
+        .Ok(v) => v
+        .Err(_) => {
+            assert false
+            0.0
+        }
+    }
+}
+
+priv fn assert_close(actual: f64, expected: f64, abs_tol: f64, rel_tol: f64) {
+    assert bstats.core.approx_eq(actual, expected, abs_tol, rel_tol)
+}
+
+priv fn assert_vec_close(a: [f64], b: [f64], abs_tol: f64, rel_tol: f64) {
+    assert a.len() == b.len()
+    for i in 0..a.len() {
+        assert bstats.core.approx_eq(a[i], b[i], abs_tol, rel_tol)
+    }
+}
+
+priv fn assert_mat_close(a: bstats.core.Matrix, b: bstats.core.Matrix, abs_tol: f64, rel_tol: f64) {
+    assert a.rows == b.rows
+    assert a.cols == b.cols
+    for i in 0..a.data.len() {
+        assert bstats.core.approx_eq(a.data[i], b.data[i], abs_tol, rel_tol)
+    }
+}
+
+test "means, median, mode, variance, sd, mad, iqr, skewness, and kurtosis vs R" {
+    let xs: [f64; 8] = [1.5, 2.0, 2.0, 3.5, 5.0, 8.0, 13.0, 21.0]
+
+    assert_close(unwrap_f64(try { bstats.descriptive.mean(xs)? }), 7.0, 1e-12, 1e-12)
+    assert_close(unwrap_f64(try { bstats.descriptive.geometric_mean(xs)? }), 4.6779464031315623, 1e-11, 1e-11)
+    assert_close(unwrap_f64(try { bstats.descriptive.harmonic_mean(xs)? }), 3.3306645316253003, 1e-11, 1e-11)
+    assert_close(unwrap_f64(try { bstats.descriptive.median(xs)? }), 4.25, 1e-12, 1e-12)
+
+    let md = try { bstats.descriptive.mode(xs)? }
+    match move md {
+        .Ok(v) => {
+            assert v.len() == 1
+            assert_close(v[0], 2.0, 1e-12, 1e-12)
+        }
+        .Err(_) => assert false
+    }
+
+    // Multimodal sorted ascending
+    let multi: [f64; 6] = [5.0, 1.0, 5.0, 2.0, 1.0, 3.0]
+    let md2 = try { bstats.descriptive.mode(multi)? }
+    match move md2 {
+        .Ok(v) => {
+            let exp: [f64; 2] = [1.0, 5.0]
+            assert_vec_close(v, exp, 1e-12, 1e-12)
+        }
+        .Err(_) => assert false
+    }
+
+    assert_close(unwrap_f64(try { bstats.descriptive.variance(xs)? }), 47.0714285714285694, 1e-11, 1e-11)
+    assert_close(unwrap_f64(try { bstats.descriptive.variance_pop(xs)? }), 41.1875, 1e-12, 1e-12)
+    assert_close(unwrap_f64(try { bstats.descriptive.sd(xs)? }), 6.8608620866060681, 1e-11, 1e-11)
+    assert_close(unwrap_f64(try { bstats.descriptive.sd_pop(xs)? }), std.f64.sqrt(41.1875), 1e-12, 1e-12)
+    // SPEC §5.4 defines mad() with exact 1/qnorm(0.75) = 1.482602218505602 (matching scipy scale="normal")
+    assert_close(unwrap_f64(try { bstats.descriptive.mad(xs)? }), 3.706505546264005, 1e-11, 1e-11)
+    assert_close(unwrap_f64(try { bstats.descriptive.mad_raw(xs)? }), 2.5, 1e-12, 1e-12)
+    assert_close(unwrap_f64(try { bstats.descriptive.iqr(xs)? }), 7.25, 1e-12, 1e-12)
+    assert_close(unwrap_f64(try { bstats.descriptive.skewness(xs)? }), 1.1792741481999860, 1e-11, 1e-11)
+    assert_close(unwrap_f64(try { bstats.descriptive.skewness_unbiased(xs)? }), 1.4708132758813417, 1e-11, 1e-11)
+    assert_close(unwrap_f64(try { bstats.descriptive.kurtosis(xs)? }), 0.0980217877365117, 1e-11, 1e-11)
+    assert_close(unwrap_f64(try { bstats.descriptive.kurtosis_unbiased(xs)? }), 1.6058457542466746, 1e-11, 1e-11)
+}
+
+test "quantiles and quantile_type 1..9 match R stats::quantile" {
+    let xq: [f64; 7] = [1.0, 3.0, 4.0, 7.0, 11.0, 15.0, 22.0]
+    let exp_037: [f64; 9] = [
+        4.0,
+        4.0,
+        4.0,
+        3.5899999999999999,
+        4.2699999999999996,
+        3.96,
+        4.6599999999999993,
+        4.1400000000000006,
+        4.1725,
+    ]
+    for k in 0..9 {
+        let r_type = k + 1
+        assert_close(unwrap_f64(try { bstats.descriptive.quantile_type(xq, 0.37, r_type)? }), exp_037[k], 1e-12, 1e-12)
+    }
+
+    // Separate types 1, 2, 3 explicitly on n=8 at p=0.375 and p=0.31
+    let xq2: [f64; 8] = [1.0, 3.0, 4.0, 7.0, 11.0, 15.0, 22.0, 30.0]
+    assert_close(unwrap_f64(try { bstats.descriptive.quantile_type(xq2, 0.375, 1)? }), 4.0, 1e-12, 1e-12)
+    assert_close(unwrap_f64(try { bstats.descriptive.quantile_type(xq2, 0.375, 2)? }), 5.5, 1e-12, 1e-12)
+    assert_close(unwrap_f64(try { bstats.descriptive.quantile_type(xq2, 0.31, 3)? }), 3.0, 1e-12, 1e-12)
+
+    let probs: [f64; 3] = [0.0, 0.37, 1.0]
+    let qs = try { bstats.descriptive.quantiles(xq, probs)? }
+    match move qs {
+        .Ok(v) => {
+            assert_close(v[0], 1.0, 1e-12, 1e-12)
+            assert_close(v[1], 4.6599999999999993, 1e-12, 1e-12)
+            assert_close(v[2], 22.0, 1e-12, 1e-12)
+        }
+        .Err(_) => assert false
+    }
+
+    assert_close(unwrap_f64(try { bstats.descriptive.quantile(xq, 0.37)? }), 4.6599999999999993, 1e-12, 1e-12)
+
+    // Invalid r_type (0 or 10) and invalid p (<0 or >1) -> OutOfRange
+    let bad_t = try { bstats.descriptive.quantile_type(xq, 0.5, 10)? }
+    match move bad_t {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .OutOfRange { param: _, message: _ } => {}
+            _ => assert false
+        }
+    }
+    let bad_p = try { bstats.descriptive.quantile(xq, 1.1)? }
+    match move bad_p {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .OutOfRange { param: _, message: _ } => {}
+            _ => assert false
+        }
+    }
+}
+
+test "cov, cor_pearson, cor_spearman, cor_kendall (with ties), cov_matrix, cor_matrix vs R" {
+    let cx: [f64; 8] = [1.0, 2.0, 2.0, 4.0, 5.0, 5.0, 5.0, 8.0]
+    let cy: [f64; 8] = [2.0, 3.0, 3.0, 5.0, 4.0, 6.0, 6.0, 9.0]
+
+    assert_close(unwrap_f64(try { bstats.descriptive.cov(cx, cy)? }), 4.8571428571428568, 1e-11, 1e-11)
+    assert_close(unwrap_f64(try { bstats.descriptive.cor_pearson(cx, cy)? }), 0.9510722060695809, 1e-11, 1e-11)
+    assert_close(unwrap_f64(try { bstats.descriptive.cor_spearman(cx, cy)? }), 0.9318388040070493, 1e-11, 1e-11)
+    assert_close(unwrap_f64(try { bstats.descriptive.cor_kendall(cx, cy)? }), 0.8807048459279794, 1e-11, 1e-11)
+
+    let m = make_mat(5, 3, [
+        1.0, 2.0, 5.0,
+        2.0, 2.0, 3.0,
+        3.0, 4.0, 4.0,
+        4.0, 5.0, 2.0,
+        4.0, 8.0, 1.0
+    ])
+    let cvm = try { bstats.descriptive.cov_matrix(m)? }
+    match move cvm {
+        .Ok(res) => {
+            let exp = make_mat(3, 3, [
+                1.70, 2.80, -1.75,
+                2.80, 6.20, -3.25,
+                -1.75, -3.25, 2.50
+            ])
+            assert_mat_close(res, exp, 1e-11, 1e-11)
+        }
+        .Err(_) => assert false
+    }
+
+    let cmp = try { bstats.descriptive.cor_matrix(m, bstats.descriptive.CorMethod.Pearson)? }
+    match move cmp {
+        .Ok(res) => {
+            let exp = make_mat(3, 3, [
+                1.0, 0.8624575450871764, -0.8488746876271654,
+                0.8624575450871764, 1.0, -0.8255008255012383,
+                -0.8488746876271654, -0.8255008255012383, 1.0
+            ])
+            assert_mat_close(res, exp, 1e-11, 1e-11)
+        }
+        .Err(_) => assert false
+    }
+
+    let cms = try { bstats.descriptive.cor_matrix(m, bstats.descriptive.CorMethod.Spearman)? }
+    match move cms {
+        .Ok(res) => {
+            let exp = make_mat(3, 3, [
+                1.0, 0.9473684210526317, -0.8720815992723810,
+                0.9473684210526317, 1.0, -0.8207826816681233,
+                -0.8720815992723810, -0.8207826816681233, 1.0
+            ])
+            assert_mat_close(res, exp, 1e-11, 1e-11)
+        }
+        .Err(_) => assert false
+    }
+
+    let cmk = try { bstats.descriptive.cor_matrix(m, bstats.descriptive.CorMethod.Kendall)? }
+    match move cmk {
+        .Ok(res) => {
+            let exp = make_mat(3, 3, [
+                1.0, 0.8888888888888891, -0.7378647873726218,
+                0.8888888888888891, 1.0, -0.7378647873726218,
+                -0.7378647873726218, -0.7378647873726218, 1.0
+            ])
+            assert_mat_close(res, exp, 1e-11, 1e-11)
+        }
+        .Err(_) => assert false
+    }
+}
+
+test "descriptive error edge cases: ZeroVariance, InsufficientData, ContainsNan" {
+    let flat: [f64; 4] = [3.0, 3.0, 3.0, 3.0]
+    let other: [f64; 4] = [1.0, 2.0, 3.0, 4.0]
+
+    let bad_sk = try { bstats.descriptive.skewness(flat)? }
+    match move bad_sk {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .ZeroVariance { context: _ } => {}
+            _ => assert false
+        }
+    }
+    let bad_ku = try { bstats.descriptive.kurtosis(flat)? }
+    match move bad_ku {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .ZeroVariance { context: _ } => {}
+            _ => assert false
+        }
+    }
+    let bad_cp = try { bstats.descriptive.cor_pearson(flat, other)? }
+    match move bad_cp {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .ZeroVariance { context: _ } => {}
+            _ => assert false
+        }
+    }
+    let bad_cs = try { bstats.descriptive.cor_spearman(flat, other)? }
+    match move bad_cs {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .ZeroVariance { context: _ } => {}
+            _ => assert false
+        }
+    }
+    let bad_ck = try { bstats.descriptive.cor_kendall(flat, other)? }
+    match move bad_ck {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .ZeroVariance { context: _ } => {}
+            _ => assert false
+        }
+    }
+
+    let one: [f64; 1] = [5.0]
+    let bad_var = try { bstats.descriptive.variance(one)? }
+    match move bad_var {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .InsufficientData { min_required: _, got: _, context: _ } => {}
+            _ => assert false
+        }
+    }
+    let three: [f64; 3] = [1.0, 2.0, 4.0]
+    let bad_ku2 = try { bstats.descriptive.kurtosis_unbiased(three)? }
+    match move bad_ku2 {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .InsufficientData { min_required: _, got: _, context: _ } => {}
+            _ => assert false
+        }
+    }
+
+    let has_nan: [f64; 3] = [1.0, std.f64.NAN, 3.0]
+    let bad_mean = try { bstats.descriptive.mean(has_nan)? }
+    match move bad_mean {
+        .Ok(_) => assert false
+        .Err(e) => match e {
+            .ContainsNan { context: _ } => {}
+            _ => assert false
+        }
+    }
+}

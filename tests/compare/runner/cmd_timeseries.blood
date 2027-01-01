@@ -1,0 +1,249 @@
+namespace blood_stats_compare
+
+priv fn parse_decompose_type(s: str) -> bstats.timeseries.DecomposeType fails { bstats.core.StatsError } {
+    match s {
+        "additive" => .Additive,
+        "multiplicative" => .Multiplicative,
+        _ => fail fail_param("kind", "expected additive or multiplicative, got: ${s}"),
+    }
+}
+
+priv fn parse_kpss_null(s: str) -> bstats.timeseries.KpssNull fails { bstats.core.StatsError } {
+    match s {
+        "level" => .Level,
+        "trend" => .Trend,
+        _ => fail fail_param("kpss_null", "expected level or trend, got: ${s}"),
+    }
+}
+
+priv fn handle_ts_ops(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let x = read_f64_vec(c, "x")?
+    let lag = c.u64_or("lag", 1)?
+    let differences = c.u64_or("differences", 1)?
+    let max_lag = c.u64_or("max_lag", 10)?
+    let window = c.u64_or("window", 3)?
+    let alpha = c.f64_or("alpha", 0.3)?
+    let weights = match c.opt_field("weights")? {
+        .Some(wc) => wc.decode<Vec<f64>>()?,
+        .None => [1.0f64, 2.0, 3.0].to_vec(),
+    }
+
+    let d_v = bstats.timeseries.diff(x, lag, differences)?
+    let acf_v = bstats.timeseries.acf(x, max_lag)?
+    let pacf_v = bstats.timeseries.pacf(x, max_lag)?
+    let sma_v = bstats.timeseries.sma(x, window)?
+    let ema_v = bstats.timeseries.ema(x, window)?
+    let emaa_v = bstats.timeseries.ema_alpha(x, alpha)?
+    let wma_v = bstats.timeseries.wma(x, weights)?
+
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_f64_vec(mut ow, "diff", d_v)
+        write_f64_vec(mut ow, "acf", acf_v)
+        write_f64_vec(mut ow, "pacf", pacf_v)
+        write_f64_vec(mut ow, "sma", sma_v)
+        write_f64_vec(mut ow, "ema", ema_v)
+        write_f64_vec(mut ow, "ema_alpha", emaa_v)
+        write_f64_vec(mut ow, "wma", wma_v)
+    })
+    w.finish()
+}
+
+priv fn handle_ts_decompose_classical(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let x = read_f64_vec(c, "x")?
+    let period = c.field("period")?.as_u64()?
+    let kind_str = c.str_or("kind", "additive")?
+    let kind = parse_decompose_type(kind_str)?
+
+    let res = bstats.timeseries.decompose_classical(x, period, kind)?
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_f64_vec(mut ow, "observed", res.observed)
+        write_f64_vec(mut ow, "trend", res.trend)
+        write_f64_vec(mut ow, "seasonal", res.seasonal)
+        write_f64_vec(mut ow, "remainder", res.remainder)
+        ow.field_u64("period", res.period)
+    })
+    w.finish()
+}
+
+priv fn handle_ts_stl(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let x = read_f64_vec(c, "x")?
+    let period = c.field("period")?.as_u64()?
+    let s_window = c.u64_or("s_window", 7)?
+    let t_window = c.opt_u64("t_window")?
+    let robust = c.bool_or("robust", false)?
+
+    let res = bstats.timeseries.stl(x, period, s_window, t_window, robust)?
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_f64_vec(mut ow, "observed", res.observed)
+        write_f64_vec(mut ow, "trend", res.trend)
+        write_f64_vec(mut ow, "seasonal", res.seasonal)
+        write_f64_vec(mut ow, "remainder", res.remainder)
+        ow.field_u64("period", res.period)
+    })
+    w.finish()
+}
+
+priv fn handle_ts_stationarity(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let x = read_f64_vec(c, "x")?
+    let adf_max_lag = c.opt_u64("adf_max_lag")?
+    let kpss_null_str = c.str_or("kpss_null", "level")?
+    let kpss_null = parse_kpss_null(kpss_null_str)?
+    let kpss_lshort = c.bool_or("kpss_lshort", true)?
+    let lb_lag = c.u64_or("lb_lag", 10)?
+    let lb_fitdf = c.u64_or("lb_fitdf", 0)?
+
+    let adf = bstats.timeseries.adf_test(x, adf_max_lag)?
+    let kpss = bstats.timeseries.kpss_test(x, kpss_null, kpss_lshort)?
+    let lb = bstats.timeseries.ljung_box(x, lb_lag, lb_fitdf)?
+    let bp = bstats.timeseries.box_pierce(x, lb_lag, lb_fitdf)?
+
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        ow.field_object("adf", { mut tw => write_test_result_fields(mut tw, adf) })
+        ow.field_object("kpss", { mut tw => write_test_result_fields(mut tw, kpss) })
+        ow.field_object("ljung_box", { mut tw => write_test_result_fields(mut tw, lb) })
+        ow.field_object("box_pierce", { mut tw => write_test_result_fields(mut tw, bp) })
+    })
+    w.finish()
+}
+
+priv fn handle_ts_smoothing(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let method = c.field("method")?.as_str()?
+    let x = read_f64_vec(c, "x")?
+    let h = c.u64_or("h", 5)?
+
+    let res = match method {
+        "ses" => {
+            let alpha = c.opt_f64("alpha")?
+            bstats.timeseries.ses(x, h, alpha)?
+        }
+        "holt" => {
+            let damped = c.bool_or("damped", false)?
+            let alpha = c.opt_f64("alpha")?
+            let beta = c.opt_f64("beta")?
+            bstats.timeseries.holt(x, h, damped, alpha, beta)?
+        }
+        "holt_winters" => {
+            let period = c.field("period")?.as_u64()?
+            let kind_str = c.str_or("kind", "additive")?
+            let kind = parse_decompose_type(kind_str)?
+            bstats.timeseries.holt_winters(x, period, h, kind)?
+        }
+        _ => fail fail_param("method", "unknown smoothing method: ${method}"),
+    }
+
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_f64_vec(mut ow, "fitted", res.fitted)
+        write_f64_vec(mut ow, "residuals", res.residuals)
+        write_f64_vec(mut ow, "mean", res.mean)
+        write_f64_vec(mut ow, "lower_80", res.lower_80)
+        write_f64_vec(mut ow, "upper_80", res.upper_80)
+        write_f64_vec(mut ow, "lower_95", res.lower_95)
+        write_f64_vec(mut ow, "upper_95", res.upper_95)
+        ow.field_f64("alpha", res.alpha)
+        write_opt_f64(mut ow, "beta", res.beta)
+        write_opt_f64(mut ow, "gamma", res.gamma)
+        ow.field_f64("sigma", res.sigma)
+        ow.field_f64("aic", res.aic)
+    })
+    w.finish()
+}
+
+priv fn handle_ts_arima(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let x = read_f64_vec(c, "x")?
+    let p = c.u64_or("p", 0)?
+    let d = c.u64_or("d", 0)?
+    let q = c.u64_or("q", 0)?
+    let sp = c.u64_or("sp", 0)?
+    let sd = c.u64_or("sd", 0)?
+    let sq = c.u64_or("sq", 0)?
+    let period = c.u64_or("period", 1)?
+    let include_mean = c.bool_or("include_mean", true)?
+    let h = c.u64_or("h", 5)?
+    let levels = match c.opt_field("levels")? {
+        .Some(lc) => lc.decode<Vec<f64>>()?,
+        .None => [80.0f64, 95.0].to_vec(),
+    }
+
+    let order = bstats.timeseries.ArimaOrder { p, d, q }
+    let model = if period <= 1 && sp == 0 && sd == 0 && sq == 0 {
+        bstats.timeseries.arima_fit(x, order, include_mean)?
+    } else {
+        let seas = bstats.timeseries.SeasonalOrder { p: sp, d: sd, q: sq, period }
+        bstats.timeseries.sarima_fit(x, order, seas, include_mean)?
+    }
+    let fc = bstats.timeseries.arima_forecast(model, h, levels)?
+
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        write_f64_vec(mut ow, "ar", model.ar)
+        write_f64_vec(mut ow, "ma", model.ma)
+        write_f64_vec(mut ow, "sar", model.sar)
+        write_f64_vec(mut ow, "sma", model.sma)
+        ow.field_f64("intercept", model.intercept)
+        ow.field_f64("sigma2", model.sigma2)
+        ow.field_f64("loglik", model.loglik)
+        ow.field_f64("aic", model.aic)
+        ow.field_f64("aicc", model.aicc)
+        ow.field_f64("bic", model.bic)
+        write_f64_vec(mut ow, "se", model.se)
+        write_f64_vec(mut ow, "residuals", model.residuals)
+        write_f64_vec(mut ow, "fitted", model.fitted)
+        write_f64_vec(mut ow, "forecast_mean", fc.mean)
+        write_f64_vec(mut ow, "forecast_se", fc.se)
+        write_f64_vec(mut ow, "levels", fc.levels)
+        ow.field_array("lower", { mut aw =>
+            for lv in fc.lower {
+                aw.array({ mut bw =>
+                    for v in lv { bw.f64(v) }
+                })
+            }
+        })
+        ow.field_array("upper", { mut aw =>
+            for lv in fc.upper {
+                aw.array({ mut bw =>
+                    for v in lv { bw.f64(v) }
+                })
+            }
+        })
+    })
+    w.finish()
+}
+
+priv fn handle_ts_garch(c: std.json.Cursor) -> str fails { bstats.core.StatsError, std.json.Bad } {
+    let x = read_f64_vec(c, "x")?
+    let p = c.u64_or("p", 1)?
+    let q = c.u64_or("q", 1)?
+    let demean = c.bool_or("demean", false)?
+    let h = c.u64_or("h", 5)?
+
+    let model = bstats.timeseries.garch_fit(x, p, q, demean)?
+    let fc = bstats.timeseries.garch_forecast(model, h)?
+
+    let w = std.json.Writer.new()
+    w.object({ mut ow =>
+        ow.field_u64("p", model.p)
+        ow.field_u64("q", model.q)
+        ow.field_f64("mean", model.mean)
+        ow.field_f64("omega", model.omega)
+        write_f64_vec(mut ow, "alpha", model.alpha)
+        write_f64_vec(mut ow, "beta", model.beta)
+        ow.field_f64("loglik", model.loglik)
+        ow.field_f64("aic", model.aic)
+        ow.field_f64("bic", model.bic)
+        write_f64_vec(mut ow, "sigma_t", model.sigma_t)
+        write_f64_vec(mut ow, "residuals", model.residuals)
+        write_f64_vec(mut ow, "std_residuals", model.std_residuals)
+        write_f64_vec(mut ow, "se", model.se)
+        write_f64_vec(mut ow, "forecast_mean", fc.mean)
+        write_f64_vec(mut ow, "forecast_variance", fc.variance)
+        write_f64_vec(mut ow, "forecast_volatility", fc.volatility)
+        write_f64_vec(mut ow, "lower_95", fc.lower_95)
+        write_f64_vec(mut ow, "upper_95", fc.upper_95)
+    })
+    w.finish()
+}

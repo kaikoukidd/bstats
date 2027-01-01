@@ -1,0 +1,198 @@
+namespace bstats.preprocess
+
+priv fn pp_all_equal(xs: [f64]) -> bool {
+    if xs.len() <= 1 {
+        return true
+    }
+    let first = xs[0]
+    for i in 1..xs.len() {
+        if xs[i] != first {
+            return false
+        }
+    }
+    true
+}
+
+priv fn pp_mean(xs: [f64]) -> f64 {
+    let nf = xs.len().to_f64()
+    let sum: f64 = 0.0
+    for x in xs {
+        sum += x
+    }
+    let m0 = sum / nf
+    let corr: f64 = 0.0
+    for x in xs {
+        corr += x - m0
+    }
+    m0 + corr / nf
+}
+
+priv fn pp_sum_sq_dev(xs: [f64], m: f64) -> f64 {
+    let s2: f64 = 0.0
+    let s1: f64 = 0.0
+    for x in xs {
+        let d = x - m
+        s2 += d * d
+        s1 += d
+    }
+    let ss = s2 - (s1 * s1) / xs.len().to_f64()
+    if ss < 0.0 { 0.0 } else { ss }
+}
+
+priv fn pp_median_sorted(sorted: [f64]) -> f64 {
+    let n = sorted.len()
+    let mid = n / 2
+    if (n % 2) == 1 {
+        sorted[mid]
+    } else {
+        let a = sorted[mid - 1]
+        let b = sorted[mid]
+        a + 0.5 * (b - a)
+    }
+}
+
+priv fn pp_quantile7_sorted(sorted: [f64], p: f64) -> f64 {
+    let n = sorted.len()
+    if n == 1 {
+        return sorted[0]
+    }
+    if p <= 0.0 {
+        return sorted[0]
+    }
+    if p >= 1.0 {
+        return sorted[n - 1]
+    }
+    let index = 1.0 + (n - 1).to_f64() * p
+    let lo_f = std.f64.floor(index)
+    let lo_idx = (lo_f.to_u64()) - 1
+    let hi_idx = if lo_idx + 1 < n { lo_idx + 1 } else { n - 1 }
+    let h = index - lo_f
+    let lo_val = sorted[lo_idx]
+    let hi_val = sorted[hi_idx]
+    if h <= 0.0 || lo_val == hi_val {
+        lo_val
+    } else {
+        (1.0 - h) * lo_val + h * hi_val
+    }
+}
+
+pub fn outliers_iqr(xs: [f64], k: f64) -> Vec<bool> fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(xs, "outliers_iqr")?
+    bstats.core.check_finite(xs, "outliers_iqr")?
+    if !std.f64.is_finite(k) {
+        fail bstats.core.StatsError.NonFinite { context: "outliers_iqr" }
+    }
+    if k < 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "k",
+            message: "IQR multiplier k must be >= 0",
+        }
+    }
+    let sorted = bstats.core.sort_f64(xs)?
+    let q1 = pp_quantile7_sorted(sorted, 0.25)
+    let q3 = pp_quantile7_sorted(sorted, 0.75)
+    let iqr_val = q3 - q1
+    let lo = q1 - k * iqr_val
+    let hi = q3 + k * iqr_val
+
+    let mask: Vec<bool> = Vec.with_capacity(xs.len())
+    for x in xs {
+        mask.push(x < lo || x > hi)
+    }
+    mask
+}
+
+pub fn outliers_zscore(xs: [f64], threshold: f64) -> Vec<bool> fails { bstats.core.StatsError } {
+    bstats.core.check_finite(xs, "outliers_zscore")?
+    bstats.core.check_min_len(xs, 2, "outliers_zscore")?
+    if !std.f64.is_finite(threshold) {
+        fail bstats.core.StatsError.NonFinite { context: "outliers_zscore" }
+    }
+    if threshold <= 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "threshold",
+            message: "Z-score threshold must be > 0",
+        }
+    }
+    if pp_all_equal(xs) {
+        fail bstats.core.StatsError.ZeroVariance { context: "outliers_zscore" }
+    }
+    let m = pp_mean(xs)
+    let ss = pp_sum_sq_dev(xs, m)
+    let sd_val = std.f64.sqrt(ss / (xs.len() - 1).to_f64())
+    if sd_val <= 0.0 {
+        fail bstats.core.StatsError.ZeroVariance { context: "outliers_zscore" }
+    }
+
+    let mask: Vec<bool> = Vec.with_capacity(xs.len())
+    for x in xs {
+        let z = std.f64.abs((x - m) / sd_val)
+        mask.push(z > threshold)
+    }
+    mask
+}
+
+pub fn outliers_mad(xs: [f64], threshold: f64) -> Vec<bool> fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(xs, "outliers_mad")?
+    bstats.core.check_finite(xs, "outliers_mad")?
+    if !std.f64.is_finite(threshold) {
+        fail bstats.core.StatsError.NonFinite { context: "outliers_mad" }
+    }
+    if threshold <= 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "threshold",
+            message: "MAD threshold must be > 0",
+        }
+    }
+    let sorted = bstats.core.sort_f64(xs)?
+    let med = pp_median_sorted(sorted)
+    let devs: Vec<f64> = Vec.with_capacity(xs.len())
+    for x in xs {
+        devs.push(std.f64.abs(x - med))
+    }
+    let devs_sorted = bstats.core.sort_f64(devs)?
+    let mad_raw = pp_median_sorted(devs_sorted)
+    if mad_raw <= 0.0 {
+        fail bstats.core.StatsError.ZeroVariance { context: "outliers_mad" }
+    }
+
+    let scale_const = 0.6744897501960817
+    let mask: Vec<bool> = Vec.with_capacity(xs.len())
+    for x in xs {
+        let mz = (scale_const * std.f64.abs(x - med)) / mad_raw
+        mask.push(mz > threshold)
+    }
+    mask
+}
+
+pub fn filter_by_mask(xs: [f64], mask_remove: [bool]) -> Vec<f64> fails { bstats.core.StatsError } {
+    if xs.len() != mask_remove.len() {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: xs.len(),
+            got: mask_remove.len(),
+            context: "filter_by_mask",
+        }
+    }
+    let out: Vec<f64> = Vec.new()
+    for i in 0..xs.len() {
+        if !mask_remove[i] {
+            out.push(xs[i])
+        }
+    }
+    out
+}
+
+pub fn filter_outliers_iqr(xs: [f64], k: f64) -> Vec<f64> fails { bstats.core.StatsError } {
+    let mask = outliers_iqr(xs, k)?
+    filter_by_mask(xs, mask)?
+}
+
+pub fn filter_outliers_zscore(xs: [f64], threshold: f64) -> Vec<f64> fails { bstats.core.StatsError } {
+    let mask = outliers_zscore(xs, threshold)?
+    filter_by_mask(xs, mask)?
+}
+
+pub fn filter_outliers_mad(xs: [f64], threshold: f64) -> Vec<f64> fails { bstats.core.StatsError } {
+    let mask = outliers_mad(xs, threshold)?
+    filter_by_mask(xs, mask)?
+}

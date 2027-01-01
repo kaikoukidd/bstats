@@ -1,0 +1,414 @@
+namespace bstats.regression
+
+@derive(Show)
+pub struct OlsResult {
+    pub coefficients: Vec<f64>
+    pub se: Vec<f64>
+    pub t_stats: Vec<f64>
+    pub p_values: Vec<f64>
+    pub r_squared: f64
+    pub adj_r_squared: f64
+    pub f_stat: f64
+    pub f_p_value: f64
+    pub residuals: Vec<f64>
+    pub fitted: Vec<f64>
+    pub sigma: f64
+    pub df_resid: u64
+    pub aic: f64
+    pub bic: f64
+    pub has_intercept: bool
+    pub xtx_inv: bstats.core.Matrix
+}
+
+priv fn build_design_matrix(x: bstats.core.Matrix, add_intercept: bool) -> bstats.core.Matrix {
+    if !add_intercept {
+        return bstats.core.Matrix {
+            rows: x.rows,
+            cols: x.cols,
+            data: x.data.clone(),
+        }
+    }
+    let n = x.rows
+    let p = x.cols
+    let p_eff = p + 1
+    let data: Vec<f64> = Vec.with_capacity(n * p_eff)
+    for r in 0..n {
+        data.push(1.0)
+        let row_off = r * p
+        for c in 0..p {
+            data.push(x.data[row_off + c])
+        }
+    }
+    bstats.core.Matrix { rows: n, cols: p_eff, data }
+}
+
+// Compute (R^T R)^{-1} = R^{-1} R^{-T} from upper triangular R (p x p).
+priv fn xtx_inv_from_r(r: bstats.core.Matrix) -> bstats.core.Matrix {
+    let p = r.cols
+    let r_inv: Vec<f64> = Vec.filled(p * p, 0.0)
+    for col in 0..p {
+        loop (step: u64 = col + 1) {
+            if step == 0 {
+                break
+            }
+            let row = step - 1
+            let acc = if row == col { 1.0 } else { 0.0 }
+            for k in (row + 1)..(col + 1) {
+                acc -= r.data[row * p + k] * r_inv[k * p + col]
+            }
+            r_inv[row * p + col] = acc / r.data[row * p + row]
+            continue(row)
+        }
+    }
+    let mat: Vec<f64> = Vec.filled(p * p, 0.0)
+    for i in 0..p {
+        for j in i..p {
+            let ssq: f64 = 0.0
+            for k in j..p {
+                ssq += r_inv[i * p + k] * r_inv[j * p + k]
+            }
+            mat[i * p + j] = ssq
+            mat[j * p + i] = ssq
+        }
+    }
+    bstats.core.Matrix { rows: p, cols: p, data: mat }
+}
+
+// Compute diagonal of (R^T R)^{-1} = R^{-1} R^{-T} from upper triangular R (p x p).
+priv fn xtx_inv_diag_from_r(r: bstats.core.Matrix) -> Vec<f64> {
+    let p = r.cols
+    let r_inv: Vec<f64> = Vec.filled(p * p, 0.0)
+    for col in 0..p {
+        loop (step: u64 = col + 1) {
+            if step == 0 {
+                break
+            }
+            let row = step - 1
+            let acc = if row == col { 1.0 } else { 0.0 }
+            for k in (row + 1)..(col + 1) {
+                acc -= r.data[row * p + k] * r_inv[k * p + col]
+            }
+            r_inv[row * p + col] = acc / r.data[row * p + row]
+            continue(row)
+        }
+    }
+    let diag: Vec<f64> = Vec.with_capacity(p)
+    for i in 0..p {
+        let ssq: f64 = 0.0
+        for j in i..p {
+            let v = r_inv[i * p + j]
+            ssq += v * v
+        }
+        diag.push(ssq)
+    }
+    diag
+}
+
+priv fn back_substitute_upper(r: bstats.core.Matrix, rhs: [f64]) -> Vec<f64> {
+    let p = r.cols
+    let sol: Vec<f64> = Vec.filled(p, 0.0)
+    loop (step: u64 = p) {
+        if step == 0 {
+            break
+        }
+        let i = step - 1
+        let acc = rhs[i]
+        for j in (i + 1)..p {
+            acc -= r.data[i * p + j] * sol[j]
+        }
+        sol[i] = acc / r.data[i * p + i]
+        continue(i)
+    }
+    sol
+}
+
+pub fn ols(
+    x: bstats.core.Matrix,
+    y: [f64],
+    add_intercept: bool,
+) -> OlsResult fails { bstats.core.StatsError } {
+    if x.rows == 0 || x.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "ols" }
+    }
+    if x.rows != y.len() {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: x.rows,
+            cols_a: x.cols,
+            rows_b: y.len(),
+            cols_b: 1,
+        }
+    }
+    bstats.core.check_matrix_finite(x, "ols")?
+    bstats.core.check_finite(y, "ols")?
+
+    let n = x.rows
+    let p_eff = if add_intercept { x.cols + 1 } else { x.cols }
+    if n <= p_eff {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: p_eff + 1,
+            got: n,
+            context: "ols",
+        }
+    }
+
+    let xd = build_design_matrix(x, add_intercept)
+    let qr_res = bstats.linalg.qr(xd)?
+
+    let max_diag: f64 = 0.0
+    let min_diag: f64 = std.f64.INFINITY
+    for i in 0..p_eff {
+        let d = std.f64.abs(qr_res.r.data[i * p_eff + i])
+        if d > max_diag {
+            max_diag = d
+        }
+        if d < min_diag {
+            min_diag = d
+        }
+    }
+    if max_diag == 0.0 || min_diag <= 1e-12 * max_diag {
+        fail bstats.core.StatsError.SingularMatrix {
+            context: "ols: design matrix is rank-deficient",
+        }
+    }
+
+    // Q^T * y
+    let qty: Vec<f64> = Vec.with_capacity(p_eff)
+    for j in 0..p_eff {
+        let acc: f64 = 0.0
+        for i in 0..n {
+            acc += qr_res.q.data[i * p_eff + j] * y[i]
+        }
+        qty.push(acc)
+    }
+    let coefficients = back_substitute_upper(qr_res.r, qty)
+
+    let fitted = bstats.linalg.matvec(xd, coefficients)?
+    let residuals: Vec<f64> = Vec.with_capacity(n)
+    let rss: f64 = 0.0
+    for i in 0..n {
+        let e = y[i] - fitted[i]
+        residuals.push(e)
+        rss += e * e
+    }
+
+    let df_resid = n - p_eff
+    let sigma2 = rss / df_resid.to_f64()
+    let sigma = std.f64.sqrt(sigma2)
+    let xtx_inv = xtx_inv_from_r(qr_res.r)
+    let xtx_inv_diag = xtx_inv.diag()
+
+    let df_f = df_resid.to_f64()
+    let se: Vec<f64> = Vec.with_capacity(p_eff)
+    let t_stats: Vec<f64> = Vec.with_capacity(p_eff)
+    let p_values: Vec<f64> = Vec.with_capacity(p_eff)
+    for j in 0..p_eff {
+        let sej = std.f64.sqrt(sigma2 * xtx_inv_diag[j])
+        se.push(sej)
+        let tj = if sej > 0.0 {
+            coefficients[j] / sej
+        } else if coefficients[j] > 0.0 {
+            std.f64.INFINITY
+        } else if coefficients[j] < 0.0 {
+            std.f64.NEG_INFINITY
+        } else {
+            0.0
+        }
+        t_stats.push(tj)
+        let pv = if !std.f64.is_finite(tj) {
+            0.0
+        } else if tj == 0.0 {
+            1.0
+        } else {
+            let tail = bstats.distributions.pt(-std.f64.abs(tj), df_f)?
+            std.f64.clamp(2.0 * tail, 0.0, 1.0)
+        }
+        p_values.push(pv)
+    }
+
+    let nf = n.to_f64()
+    let tss: f64 = 0.0
+    let mss: f64 = 0.0
+    if add_intercept {
+        let y_bar = bstats.descriptive.mean(y)?
+        for i in 0..n {
+            let dy = y[i] - y_bar
+            let dm = fitted[i] - y_bar
+            tss += dy * dy
+            mss += dm * dm
+        }
+    } else {
+        for i in 0..n {
+            tss += y[i] * y[i]
+            mss += fitted[i] * fitted[i]
+        }
+    }
+
+    let df_model = if add_intercept { p_eff - 1 } else { p_eff }
+    let r_squared = if tss <= 0.0 {
+        if rss <= 0.0 { 1.0 } else { 0.0 }
+    } else {
+        std.f64.clamp(mss / tss, 0.0, 1.0)
+    }
+    let adj_r_squared = if add_intercept {
+        1.0 - (1.0 - r_squared) * ((nf - 1.0) / df_f)
+    } else {
+        1.0 - (1.0 - r_squared) * (nf / df_f)
+    }
+
+    let f_stat: f64 = 0.0
+    let f_p_value: f64 = 1.0
+    if df_model > 0 {
+        let df1 = df_model.to_f64()
+        if rss <= 0.0 {
+            if mss > 0.0 {
+                f_stat = std.f64.INFINITY
+                f_p_value = 0.0
+            }
+        } else {
+            f_stat = (mss / df1) / (rss / df_f)
+            if f_stat > 0.0 {
+                f_p_value = std.f64.clamp(
+                    bstats.distributions.pf(1.0 / f_stat, df_f, df1)?,
+                    0.0,
+                    1.0,
+                )
+            }
+        }
+    }
+
+    let k_edf = p_eff + 1
+    let aic = if rss > 0.0 {
+        bstats.metrics.aic_rss(rss, n, k_edf)?
+    } else {
+        std.f64.NEG_INFINITY
+    }
+    let bic = if rss > 0.0 {
+        let ll = -0.5 * nf * (std.f64.ln(2.0 * std.f64.PI) + 1.0 + std.f64.ln(rss / nf))
+        bstats.metrics.bic(ll, k_edf, n)?
+    } else {
+        std.f64.NEG_INFINITY
+    }
+
+    OlsResult {
+        coefficients,
+        se,
+        t_stats,
+        p_values,
+        r_squared,
+        adj_r_squared,
+        f_stat,
+        f_p_value,
+        residuals,
+        fitted,
+        sigma,
+        df_resid,
+        aic,
+        bic,
+        has_intercept: add_intercept,
+        xtx_inv,
+    }
+}
+
+pub fn ols_simple(x: [f64], y: [f64]) -> OlsResult fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x, "ols_simple")?
+    if x.len() != y.len() {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: x.len(),
+            got: y.len(),
+            context: "ols_simple",
+        }
+    }
+    let mat = bstats.core.Matrix.from_vec(x.len(), 1, x.to_vec())?
+    ols(mat, y, true)?
+}
+
+pub fn ols_predict(model: OlsResult, x_new: bstats.core.Matrix) -> Vec<f64> fails { bstats.core.StatsError } {
+    if x_new.rows == 0 || x_new.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "ols_predict" }
+    }
+    bstats.core.check_matrix_finite(x_new, "ols_predict")?
+    let n_coefs = model.coefficients.len()
+    let expected_cols = if model.has_intercept {
+        if n_coefs == 0 {
+            fail bstats.core.StatsError.InvalidLength {
+                expected: 1,
+                got: 0,
+                context: "ols_predict: empty coefficients",
+            }
+        }
+        n_coefs - 1
+    } else {
+        n_coefs
+    }
+    if x_new.cols != expected_cols {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: x_new.rows,
+            cols_a: x_new.cols,
+            rows_b: expected_cols,
+            cols_b: 1,
+        }
+    }
+
+    let out: Vec<f64> = Vec.with_capacity(x_new.rows)
+    let offset: u64 = if model.has_intercept { 1 } else { 0 }
+    let base: f64 = if model.has_intercept { model.coefficients[0] } else { 0.0 }
+    for r in 0..x_new.rows {
+        let acc = base
+        let row_off = r * x_new.cols
+        for c in 0..x_new.cols {
+            acc += x_new.data[row_off + c] * model.coefficients[offset + c]
+        }
+        out.push(acc)
+    }
+    out
+}
+
+priv fn build_vandermonde_no_intercept(x: [f64], degree: u64) -> bstats.core.Matrix {
+    let n = x.len()
+    let data: Vec<f64> = Vec.with_capacity(n * degree)
+    for r in 0..n {
+        let xr = x[r]
+        let p = xr
+        for d in 0..degree {
+            data.push(p)
+            if d + 1 < degree {
+                p *= xr
+            }
+        }
+    }
+    bstats.core.Matrix { rows: n, cols: degree, data }
+}
+
+pub fn poly_fit(x: [f64], y: [f64], degree: u64) -> OlsResult fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x, "poly_fit")?
+    if degree == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "degree",
+            message: "polynomial degree must be >= 1",
+        }
+    }
+    if x.len() != y.len() {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: x.len(),
+            got: y.len(),
+            context: "poly_fit",
+        }
+    }
+    bstats.core.check_finite(x, "poly_fit")?
+    bstats.core.check_finite(y, "poly_fit")?
+    let vmat = build_vandermonde_no_intercept(x, degree)
+    ols(vmat, y, true)?
+}
+
+pub fn poly_predict(model: OlsResult, x_new: [f64], degree: u64) -> Vec<f64> fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x_new, "poly_predict")?
+    if degree == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "degree",
+            message: "polynomial degree must be >= 1",
+        }
+    }
+    bstats.core.check_finite(x_new, "poly_predict")?
+    let vmat = build_vandermonde_no_intercept(x_new, degree)
+    ols_predict(model, vmat)?
+}

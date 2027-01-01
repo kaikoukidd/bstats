@@ -1,0 +1,742 @@
+namespace bstats.timeseries
+
+@derive(Show)
+pub struct ArimaxModel {
+    pub arima: ArimaModel
+    pub xreg_coefs: Vec<f64>
+    pub xreg_orig: bstats.core.Matrix
+    pub y_orig: Vec<f64>
+}
+
+@derive(Eq, Show)
+pub struct AutoArimaConfig {
+    pub max_p: u64 = 5
+    pub max_q: u64 = 5
+    pub max_d: u64 = 2
+    pub max_sp: u64 = 2
+    pub max_sq: u64 = 2
+    pub max_sd: u64 = 1
+    pub period: u64 = 1
+    pub max_order: u64 = 5
+    pub stepwise: bool = true
+    pub tol_profile: bstats.optim.ToleranceProfile = .Strict
+}
+
+priv fn arimax_diff_matrix(
+    x: bstats.core.Matrix,
+    d: u64,
+    sd: u64,
+    eff_period: u64,
+) -> bstats.core.Matrix fails { bstats.core.StatsError } {
+    let p = x.cols
+    let cols_d: Vec<Vec<f64>> = Vec.with_capacity(p)
+    let n_out: u64 = 0
+    for j in 0..p {
+        let col = x.col(j)?
+        let cur = if sd > 0 { diff(col, eff_period, sd)? } else { col }
+        let cur2 = if d > 0 { diff(cur, 1, d)? } else { cur }
+        if j == 0 {
+            n_out = cur2.len()
+        }
+        cols_d.push(move cur2)
+    }
+    let data: Vec<f64> = Vec.with_capacity(n_out * p)
+    for r in 0..n_out {
+        for c in 0..p {
+            data.push(cols_d[c][r])
+        }
+    }
+    bstats.core.Matrix { rows: n_out, cols: p, data }
+}
+
+priv fn arimax_subtract_xreg(
+    y: [f64],
+    x: bstats.core.Matrix,
+    beta: [f64],
+) -> Vec<f64> {
+    let n = y.len()
+    let p = x.cols
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let xb: f64 = 0.0
+        let off = i * p
+        for j in 0..p {
+            xb += x.data[off + j] * beta[j]
+        }
+        out.push(y[i] - xb)
+    }
+    out
+}
+
+priv fn arimax_mle_nll(
+    y_diff: [f64],
+    x_diff: bstats.core.Matrix,
+    theta: [f64],
+    p: u64,
+    q: u64,
+    sp: u64,
+    sq: u64,
+    eff_period: u64,
+    has_mean: bool,
+) -> f64 {
+    arimax_mle_nll_with_tol(y_diff, x_diff, theta, p, q, sp, sq, eff_period, has_mean, 1e-15)
+}
+
+priv fn arimax_mle_nll_with_tol(
+    y_diff: [f64],
+    x_diff: bstats.core.Matrix,
+    theta: [f64],
+    p: u64,
+    q: u64,
+    sp: u64,
+    sq: u64,
+    eff_period: u64,
+    has_mean: bool,
+    lyapunov_tol: f64,
+) -> f64 {
+    let n_u = p + q + sp + sq + (if has_mean { 1 } else { 0 })
+    let u_vec: Vec<f64> = Vec.with_capacity(n_u)
+    for i in 0..n_u { u_vec.push(theta[i]) }
+    let nx = x_diff.cols
+    let beta: Vec<f64> = Vec.with_capacity(nx)
+    for j in 0..nx { beta.push(theta[n_u + j]) }
+
+    let resid_diff = arimax_subtract_xreg(y_diff, x_diff, beta)
+    let (ar, ma, sar, sma, mu) = unpack_u(u_vec, p, q, sp, sq, has_mean)
+    let ps = expand_ar_poly(ar, sar, eff_period)
+    let qs = expand_ma_poly(ma, sma, eff_period)
+    let (ok, ll, _, _) = kalman_arima_eval_with_tol(resid_diff, ps, qs, mu, lyapunov_tol)
+    if !ok || !std.f64.is_finite(ll) {
+        return 1e30
+    }
+    -ll
+}
+
+priv fn arimax_mle_ll_nat(
+    y_diff: [f64],
+    x_diff: bstats.core.Matrix,
+    th: [f64],
+    p: u64,
+    q: u64,
+    sp: u64,
+    sq: u64,
+    eff_period: u64,
+    has_mean: bool,
+) -> f64 {
+    let idx: u64 = 0
+    let ar_v: Vec<f64> = Vec.with_capacity(p)
+    for _ in 0..p { ar_v.push(th[idx]); idx += 1 }
+    let ma_v: Vec<f64> = Vec.with_capacity(q)
+    for _ in 0..q { ma_v.push(th[idx]); idx += 1 }
+    let sar_v: Vec<f64> = Vec.with_capacity(sp)
+    for _ in 0..sp { sar_v.push(th[idx]); idx += 1 }
+    let sma_v: Vec<f64> = Vec.with_capacity(sq)
+    for _ in 0..sq { sma_v.push(th[idx]); idx += 1 }
+    let mu_v = if has_mean {
+        let v = th[idx]
+        idx += 1
+        v
+    } else {
+        0.0
+    }
+    let nx = x_diff.cols
+    let beta: Vec<f64> = Vec.with_capacity(nx)
+    for j in 0..nx { beta.push(th[idx + j]) }
+
+    let resid_diff = arimax_subtract_xreg(y_diff, x_diff, beta)
+    let ps = expand_ar_poly(ar_v, sar_v, eff_period)
+    let qs = expand_ma_poly(ma_v, sma_v, eff_period)
+    let (ok, ll, _, _) = kalman_arima_eval(resid_diff, ps, qs, mu_v)
+    if ok && std.f64.is_finite(ll) { ll } else { std.f64.NAN }
+}
+
+priv fn compute_arimax_se(
+    y_diff: [f64],
+    x_diff: bstats.core.Matrix,
+    p: u64,
+    q: u64,
+    sp: u64,
+    sq: u64,
+    eff_period: u64,
+    has_mean: bool,
+    ar: [f64],
+    ma: [f64],
+    sar: [f64],
+    sma: [f64],
+    mu: f64,
+    beta: [f64],
+    u_opt: [f64],
+    best_theta: [f64],
+) -> Vec<f64> {
+    let n_u = u_opt.len()
+    let nx = beta.len()
+    let n_total = n_u + nx
+    if n_total == 0 {
+        return Vec.new()
+    }
+
+    let nat_theta: Vec<f64> = Vec.with_capacity(n_total)
+    for v in ar { nat_theta.push(v) }
+    for v in ma { nat_theta.push(v) }
+    for v in sar { nat_theta.push(v) }
+    for v in sma { nat_theta.push(v) }
+    if has_mean { nat_theta.push(mu) }
+    for b in beta { nat_theta.push(b) }
+
+    let se_try: Result<Vec<f64>, bstats.core.StatsError> = try {
+        bstats.optim.mle_se(nat_theta, { th =>
+            arimax_mle_ll_nat(y_diff, x_diff, th, p, q, sp, sq, eff_period, has_mean)
+        })?
+    }
+    if se_try is .Ok(se) {
+        return se
+    }
+
+    // Fallback via unconstrained Hessian + Jacobian delta method
+    let h_u = bstats.optim.hessian_fd(best_theta, 1e-4, { tv =>
+        arimax_mle_nll(y_diff, x_diff, tv, p, q, sp, sq, eff_period, has_mean)
+    })
+    let cov_u_try: Result<bstats.core.Matrix, bstats.core.StatsError> = try {
+        bstats.linalg.inv(h_u)?
+    }
+    if cov_u_try is .Ok(cov_u) {
+        let jac_data: Vec<f64> = Vec.filled(n_total * n_total, 0.0)
+        let work_u = u_opt.to_vec()
+        let eps: f64 = 1e-5
+        for j in 0..n_u {
+            let uj = work_u[j]
+            let step = eps * std.f64.max(1.0, std.f64.abs(uj))
+            work_u[j] = uj + step
+            let (arp, map, sarp, smap, mup) = unpack_u(work_u, p, q, sp, sq, has_mean)
+            work_u[j] = uj - step
+            let (arm, mam, sarm, smam, mum) = unpack_u(work_u, p, q, sp, sq, has_mean)
+            work_u[j] = uj
+
+            let tp: Vec<f64> = Vec.with_capacity(n_u)
+            for v in arp { tp.push(v) }
+            for v in map { tp.push(v) }
+            for v in sarp { tp.push(v) }
+            for v in smap { tp.push(v) }
+            if has_mean { tp.push(mup) }
+
+            let tm: Vec<f64> = Vec.with_capacity(n_u)
+            for v in arm { tm.push(v) }
+            for v in mam { tm.push(v) }
+            for v in sarm { tm.push(v) }
+            for v in smam { tm.push(v) }
+            if has_mean { tm.push(mum) }
+
+            for i in 0..n_u {
+                jac_data[i * n_total + j] = (tp[i] - tm[i]) / (2.0 * step)
+            }
+        }
+        for j in n_u..n_total {
+            jac_data[j * n_total + j] = 1.0
+        }
+        let jac = bstats.core.Matrix { rows: n_total, cols: n_total, data: jac_data }
+        let jac_t = bstats.linalg.transpose(jac)
+        let jc_try: Result<bstats.core.Matrix, bstats.core.StatsError> = try {
+            let jc = bstats.linalg.matmul(jac, cov_u)?
+            bstats.linalg.matmul(jc, jac_t)?
+        }
+        if jc_try is .Ok(cov_th) {
+            let se: Vec<f64> = Vec.with_capacity(n_total)
+            for i in 0..n_total {
+                let d = cov_th.data[i * n_total + i]
+                se.push(if d > 0.0 && std.f64.is_finite(d) { std.f64.sqrt(d) } else { 0.0 })
+            }
+            return se
+        }
+    }
+
+    Vec.filled(n_total, 0.0)
+}
+
+/// Regression with ARIMA/SARIMA errors matching stats::arima(y, order, seasonal, xreg = xreg).
+pub fn arimax_fit(
+    y: [f64],
+    xreg: bstats.core.Matrix,
+    order: ArimaOrder,
+    seasonal: SeasonalOrder,
+    include_mean: bool,
+) -> ArimaxModel fails { bstats.core.StatsError } {
+    arimax_fit_with_profile(y, xreg, order, seasonal, include_mean, .Strict)?
+}
+
+/// Regression with ARIMA/SARIMA errors using a configurable tolerance profile.
+pub fn arimax_fit_with_profile(
+    y: [f64],
+    xreg: bstats.core.Matrix,
+    order: ArimaOrder,
+    seasonal: SeasonalOrder,
+    include_mean: bool,
+    profile: bstats.optim.ToleranceProfile,
+) -> ArimaxModel fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(y, "arimax_fit: y")?
+    if xreg.rows == 0 || xreg.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "arimax_fit: xreg" }
+    }
+    if xreg.rows != y.len() {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: xreg.rows,
+            cols_a: xreg.cols,
+            rows_b: y.len(),
+            cols_b: 1,
+        }
+    }
+    bstats.core.check_finite(y, "arimax_fit: y")?
+    bstats.core.check_matrix_finite(xreg, "arimax_fit: xreg")?
+
+    let eff_period = if seasonal.period >= 2 { seasonal.period } else { 1 }
+    if (seasonal.p > 0 || seasonal.d > 0 || seasonal.q > 0) && seasonal.period < 2 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "seasonal.period",
+            message: "seasonal orders require period >= 2",
+        }
+    }
+
+    let y_s = if seasonal.d > 0 { diff(y, eff_period, seasonal.d)? } else { y.to_vec() }
+    let y_d = if order.d > 0 { diff(y_s, 1, order.d)? } else { y_s }
+    let x_d = arimax_diff_matrix(xreg, order.d, seasonal.d, eff_period)?
+    let n_used = y_d.len()
+    let nx = xreg.cols
+    let has_mean = include_mean && order.d == 0 && seasonal.d == 0
+    let n_arma = order.p + order.q + seasonal.p + seasonal.q
+    let n_u = n_arma + (if has_mean { 1 } else { 0 })
+    let k_aic = n_u + nx + 1
+
+    if n_used <= k_aic + 2 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: k_aic + 3,
+            got: n_used,
+            context: "arimax_fit",
+        }
+    }
+
+    // Initial beta via OLS on differenced (y_d, x_d) (with intercept column if has_mean)
+    let beta0: Vec<f64> = Vec.filled(nx, 0.0)
+    let mu0: f64 = 0.0
+    if has_mean {
+        let design_data: Vec<f64> = Vec.with_capacity(n_used * (nx + 1))
+        for r in 0..n_used {
+            design_data.push(1.0)
+            for c in 0..nx { design_data.push(x_d.get(r, c)) }
+        }
+        let (b_all, _, _, _) = ts_qr_ols(
+            bstats.core.Matrix { rows: n_used, cols: nx + 1, data: design_data },
+            y_d,
+            "arimax_fit: initial OLS",
+        )?
+        mu0 = b_all[0]
+        for j in 0..nx { beta0[j] = b_all[j + 1] }
+    } else {
+        let (b_all, _, _, _) = ts_qr_ols(x_d, y_d, "arimax_fit: initial OLS")?
+        for j in 0..nx { beta0[j] = b_all[j] }
+    }
+
+    let (nm_opts, bf_opts, lyapunov_tol): (bstats.optim.OptimOptions, bstats.optim.OptimOptions, f64) = match profile {
+        .Strict => (
+            bstats.optim.OptimOptions {
+                max_iter: 600,
+                tol: 1e-10,
+                grad_tol: 1e-9,
+                step_size: 1e-6,
+            },
+            bstats.optim.OptimOptions {
+                max_iter: 400,
+                tol: 1e-12,
+                grad_tol: 1e-10,
+                step_size: 1e-6,
+            },
+            1e-15,
+        ),
+        .Fast => (
+            bstats.optim.OptimOptions {
+                max_iter: 250,
+                tol: 1e-8,
+                grad_tol: 1e-7,
+                step_size: 1e-6,
+            },
+            bstats.optim.OptimOptions {
+                max_iter: 150,
+                tol: 1e-8,
+                grad_tol: 1e-7,
+                step_size: 1e-6,
+            },
+            1e-10,
+        ),
+    }
+
+    // Initial ARMA parameters from fitting SARIMA on initial regression residuals
+    let eta0 = arimax_subtract_xreg(y, xreg, beta0)
+    let init_arima = sarima_fit_no_se_with_profile(eta0, order, seasonal, has_mean, profile)?
+    let u0 = pack_theta_to_u(init_arima.ar, init_arima.ma, init_arima.sar, init_arima.sma, mu0, has_mean)
+
+    let theta0: Vec<f64> = Vec.with_capacity(n_u + nx)
+    for v in u0 { theta0.push(v) }
+    for b in beta0 { theta0.push(b) }
+
+    let best_theta = theta0.clone()
+    let best_nll = arimax_mle_nll_with_tol(y_d, x_d, best_theta, order.p, order.q, seasonal.p, seasonal.q, eff_period, has_mean, lyapunov_tol)
+
+    if n_arma > 0 {
+        let nm_res: Result<bstats.optim.OptimResult, bstats.core.StatsError> = try {
+            bstats.optim.nelder_mead(theta0, nm_opts, { tv =>
+                arimax_mle_nll_with_tol(y_d, x_d, tv, order.p, order.q, seasonal.p, seasonal.q, eff_period, has_mean, lyapunov_tol)
+            })?
+        }
+        if nm_res is .Ok(rn) {
+            if rn.value < best_nll {
+                best_nll = rn.value
+                best_theta = rn.params.clone()
+            }
+            let bf_res: Result<bstats.optim.OptimResult, bstats.core.StatsError> = try {
+                bstats.optim.bfgs(rn.params, bf_opts, { tv =>
+                    arimax_mle_nll_with_tol(y_d, x_d, tv, order.p, order.q, seasonal.p, seasonal.q, eff_period, has_mean, lyapunov_tol)
+                })?
+            }
+            if bf_res is .Ok(rb) {
+                if rb.value < best_nll {
+                    best_nll = rb.value
+                    best_theta = rb.params.clone()
+                }
+            }
+        }
+    }
+
+    let u_opt: Vec<f64> = Vec.with_capacity(n_u)
+    for i in 0..n_u { u_opt.push(best_theta[i]) }
+    let beta_opt: Vec<f64> = Vec.with_capacity(nx)
+    for j in 0..nx { beta_opt.push(best_theta[n_u + j]) }
+
+    let (ar_f, ma_f, sar_f, sma_f, mu_f) = unpack_u(u_opt, order.p, order.q, seasonal.p, seasonal.q, has_mean)
+    let eta_f = arimax_subtract_xreg(y, xreg, beta_opt)
+    let eta_d = arimax_subtract_xreg(y_d, x_d, beta_opt)
+    let ps_f = expand_ar_poly(ar_f, sar_f, eff_period)
+    let qs_f = expand_ma_poly(ma_f, sma_f, eff_period)
+    let (ok_f, ll_f, sigma2_f, innov_f) = kalman_arima_eval_with_tol(eta_d, ps_f, qs_f, mu_f, lyapunov_tol)
+    if !ok_f {
+        fail bstats.core.StatsError.ConvergenceFailed {
+            method: "arimax_fit",
+            iterations: 600,
+        }
+    }
+
+    let se_f = compute_arimax_se(
+        y_d, x_d, order.p, order.q, seasonal.p, seasonal.q, eff_period, has_mean,
+        ar_f, ma_f, sar_f, sma_f, mu_f, beta_opt, u_opt, best_theta,
+    )
+
+    let aic_val = bstats.metrics.aic(ll_f, k_aic)
+    let aicc_val = bstats.metrics.aicc(ll_f, k_aic, n_used)?
+    let bic_val = bstats.metrics.bic(ll_f, k_aic, n_used)?
+
+    let n_orig = y.len()
+    let offset = n_orig - n_used
+    let residuals: Vec<f64> = Vec.with_capacity(n_orig)
+    let fitted: Vec<f64> = Vec.with_capacity(n_orig)
+    for t in 0..offset {
+        residuals.push(0.0)
+        fitted.push(y[t])
+    }
+    for t in 0..n_used {
+        let e = innov_f[t]
+        residuals.push(e)
+        fitted.push(y[offset + t] - e)
+    }
+
+    let arima_part = ArimaModel {
+        order,
+        seasonal,
+        ar: ar_f,
+        ma: ma_f,
+        sar: sar_f,
+        sma: sma_f,
+        intercept: mu_f,
+        include_mean,
+        sigma2: sigma2_f,
+        loglik: ll_f,
+        aic: aic_val,
+        aicc: aicc_val,
+        bic: bic_val,
+        se: se_f,
+        residuals,
+        fitted,
+        x_orig: eta_f,
+        n_used,
+    }
+
+    ArimaxModel {
+        arima: arima_part,
+        xreg_coefs: beta_opt,
+        xreg_orig: xreg.clone(),
+        y_orig: y.to_vec(),
+    }
+}
+
+/// Forecast h steps ahead from a fitted ARIMAX model given future exogenous regressors.
+pub fn arimax_forecast(
+    model: ArimaxModel,
+    xreg_new: bstats.core.Matrix,
+    h: u64,
+    levels: [f64],
+) -> ArimaForecast fails { bstats.core.StatsError } {
+    if h == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "h",
+            message: "forecast horizon h must be >= 1",
+        }
+    }
+    if xreg_new.rows != h || xreg_new.cols != model.xreg_coefs.len() {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: xreg_new.rows,
+            cols_a: xreg_new.cols,
+            rows_b: h,
+            cols_b: model.xreg_coefs.len(),
+        }
+    }
+    bstats.core.check_matrix_finite(xreg_new, "arimax_forecast: xreg_new")?
+
+    let eta_fc = arima_forecast(model.arima, h, levels)?
+    let mean_out: Vec<f64> = Vec.with_capacity(h)
+    let lower_out: Vec<Vec<f64>> = Vec.with_capacity(levels.len())
+    let upper_out: Vec<Vec<f64>> = Vec.with_capacity(levels.len())
+
+    let xbeta: Vec<f64> = Vec.with_capacity(h)
+    let p = model.xreg_coefs.len()
+    for t in 0..h {
+        let xb: f64 = 0.0
+        let off = t * p
+        for j in 0..p {
+            xb += xreg_new.data[off + j] * model.xreg_coefs[j]
+        }
+        xbeta.push(xb)
+        mean_out.push(eta_fc.mean[t] + xb)
+    }
+    for li in 0..levels.len() {
+        let lo_v: Vec<f64> = Vec.with_capacity(h)
+        let hi_v: Vec<f64> = Vec.with_capacity(h)
+        for t in 0..h {
+            lo_v.push(eta_fc.lower[li][t] + xbeta[t])
+            hi_v.push(eta_fc.upper[li][t] + xbeta[t])
+        }
+        lower_out.push(move lo_v)
+        upper_out.push(move hi_v)
+    }
+
+    ArimaForecast {
+        mean: mean_out,
+        se: eta_fc.se,
+        levels: eta_fc.levels,
+        lower: lower_out,
+        upper: upper_out,
+    }
+}
+
+priv fn auto_arima_try_fit(
+    x: [f64],
+    p: u64,
+    d: u64,
+    q: u64,
+    sp: u64,
+    sd: u64,
+    sq: u64,
+    period: u64,
+    include_mean: bool,
+    profile: bstats.optim.ToleranceProfile,
+) -> Option<ArimaModel> {
+    let ord = ArimaOrder { p, d, q }
+    let seas = SeasonalOrder { p: sp, d: sd, q: sq, period }
+    let res: Result<ArimaModel, bstats.core.StatsError> = try {
+        sarima_fit_no_se_with_profile(x, ord, seas, include_mean, profile)?
+    }
+    match move res {
+        .Ok(m) => {
+            if std.f64.is_finite(m.aicc) { .Some(m) } else { .None }
+        },
+        .Err(_) => .None,
+    }
+}
+
+/// Automatic ARIMA/SARIMA order selection by AICc (Hyndman-Khandakar inspired).
+pub fn auto_arima(
+    x: [f64],
+    cfg: AutoArimaConfig,
+) -> ArimaModel fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x, "auto_arima")?
+    bstats.core.check_finite(x, "auto_arima")?
+    bstats.core.check_min_len(x, 8, "auto_arima")?
+
+    let eff_period = if cfg.period >= 2 { cfg.period } else { 1 }
+    let sd: u64 = 0
+    if eff_period >= 2 && cfg.max_sd > 0 && x.len() >= 2 * eff_period + 4 {
+        let dec_try: Result<DecomposeResult, bstats.core.StatsError> = try {
+            decompose_classical(x, eff_period, .Additive)?
+        }
+        if dec_try is .Ok(dec) {
+            let s_rem: Vec<f64> = Vec.new()
+            let rem_only: Vec<f64> = Vec.new()
+            for i in 0..x.len() {
+                let rv = dec.remainder[i]
+                let sv = dec.seasonal[i]
+                if std.f64.is_finite(rv) && std.f64.is_finite(sv) {
+                    rem_only.push(rv)
+                    s_rem.push(rv + sv)
+                }
+            }
+            if rem_only.len() >= 4 {
+                let vr = bstats.descriptive.variance(rem_only) catch {
+                    bstats.core.StatsError.ZeroVariance { .. } | bstats.core.StatsError.InsufficientData { .. } => 0.0
+                    e => fail e
+                }
+                let vsr = bstats.descriptive.variance(s_rem) catch {
+                    bstats.core.StatsError.ZeroVariance { .. } | bstats.core.StatsError.InsufficientData { .. } => 0.0
+                    e => fail e
+                }
+                if vsr > 0.0 && (1.0 - vr / vsr) > 0.64 {
+                    sd = 1
+                }
+            }
+        }
+    }
+
+    let work = if sd > 0 { diff(x, eff_period, sd)? } else { x.to_vec() }
+    let d: u64 = 0
+    for _ in 0..cfg.max_d {
+        if work.len() < 8 { break }
+        let kp_try: Result<bstats.tests.TestResult, bstats.core.StatsError> = try {
+            kpss_test(work, .Level, true)?
+        }
+        if kp_try is .Ok(kp) {
+            if kp.p_value < 0.05 {
+                d += 1
+                work = diff(work, 1, 1)?
+            } else {
+                break
+            }
+        } else {
+            break
+        }
+    }
+
+    let allow_mean = (d + sd) == 0
+    let best_p: u64 = 0
+    let best_q: u64 = 0
+    let best_sp: u64 = 0
+    let best_sq: u64 = 0
+    let best_aicc = std.f64.INFINITY
+    let found = false
+
+    let eff_max_sp = if eff_period >= 2 { cfg.max_sp } else { 0 }
+    let eff_max_sq = if eff_period >= 2 { cfg.max_sq } else { 0 }
+
+    if cfg.stepwise {
+        // Seed models matching Hyndman-Khandakar stepwise initialization
+        let seeds: Vec<(u64, u64, u64, u64)> = [
+            (0, 0, 0, 0),
+            (1, 0, 0, 0),
+            (0, 1, 0, 0),
+            (1, 1, 0, 0),
+        ]
+        if eff_period >= 2 && eff_max_sp >= 1 && eff_max_sq >= 1 {
+            seeds.push((2, 2, 1, 1))
+            seeds.push((1, 0, 1, 0))
+            seeds.push((0, 1, 0, 1))
+        } else if cfg.max_p >= 2 && cfg.max_q >= 2 {
+            seeds.push((2, 2, 0, 0))
+        }
+
+        for sc in seeds {
+            let (cp, cq, csp, csq) = sc
+            if cp <= cfg.max_p && cq <= cfg.max_q && csp <= eff_max_sp && csq <= eff_max_sq {
+                if auto_arima_try_fit(x, cp, d, cq, csp, sd, csq, eff_period, allow_mean, cfg.tol_profile) is .Some(m) {
+                    if m.aicc < best_aicc {
+                        best_aicc = m.aicc
+                        best_p = cp
+                        best_q = cq
+                        best_sp = csp
+                        best_sq = csq
+                        found = true
+                    }
+                }
+            }
+        }
+
+        for _ in 0..10 {
+            let improved = false
+            let cur_p = best_p
+            let cur_q = best_q
+            let cur_sp = best_sp
+            let cur_sq = best_sq
+            let neighbors: Vec<(u64, u64, u64, u64)> = Vec.new()
+            if cur_p > 0 { neighbors.push((cur_p - 1, cur_q, cur_sp, cur_sq)) }
+            if cur_p + 1 <= cfg.max_p { neighbors.push((cur_p + 1, cur_q, cur_sp, cur_sq)) }
+            if cur_q > 0 { neighbors.push((cur_p, cur_q - 1, cur_sp, cur_sq)) }
+            if cur_q + 1 <= cfg.max_q { neighbors.push((cur_p, cur_q + 1, cur_sp, cur_sq)) }
+            if cur_p + 1 <= cfg.max_p && cur_q + 1 <= cfg.max_q {
+                neighbors.push((cur_p + 1, cur_q + 1, cur_sp, cur_sq))
+            }
+            if cur_p > 0 && cur_q > 0 {
+                neighbors.push((cur_p - 1, cur_q - 1, cur_sp, cur_sq))
+            }
+            if eff_period >= 2 {
+                if cur_sp > 0 { neighbors.push((cur_p, cur_q, cur_sp - 1, cur_sq)) }
+                if cur_sp + 1 <= eff_max_sp { neighbors.push((cur_p, cur_q, cur_sp + 1, cur_sq)) }
+                if cur_sq > 0 { neighbors.push((cur_p, cur_q, cur_sp, cur_sq - 1)) }
+                if cur_sq + 1 <= eff_max_sq { neighbors.push((cur_p, cur_q, cur_sp, cur_sq + 1)) }
+            }
+            for nb in neighbors {
+                let (cp, cq, csp, csq) = nb
+                if cp + cq + csp + csq <= cfg.max_order {
+                    if auto_arima_try_fit(x, cp, d, cq, csp, sd, csq, eff_period, allow_mean, cfg.tol_profile) is .Some(m) {
+                        if m.aicc < best_aicc - 1e-6 {
+                            best_aicc = m.aicc
+                            best_p = cp
+                            best_q = cq
+                            best_sp = csp
+                            best_sq = csq
+                            found = true
+                            improved = true
+                        }
+                    }
+                }
+            }
+            if !improved { break }
+        }
+    } else {
+        for cp in 0..=cfg.max_p {
+            for cq in 0..=cfg.max_q {
+                for csp in 0..=eff_max_sp {
+                    for csq in 0..=eff_max_sq {
+                        if cp + cq + csp + csq <= cfg.max_order {
+                            if auto_arima_try_fit(x, cp, d, cq, csp, sd, csq, eff_period, allow_mean, cfg.tol_profile) is .Some(m) {
+                                if m.aicc < best_aicc {
+                                    best_aicc = m.aicc
+                                    best_p = cp
+                                    best_q = cq
+                                    best_sp = csp
+                                    best_sq = csq
+                                    found = true
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !found {
+        fail bstats.core.StatsError.ConvergenceFailed {
+            method: "auto_arima",
+            iterations: 0,
+        }
+    }
+
+    sarima_fit(
+        x,
+        ArimaOrder { p: best_p, d, q: best_q },
+        SeasonalOrder { p: best_sp, d: sd, q: best_sq, period: eff_period },
+        allow_mean,
+    )?
+}

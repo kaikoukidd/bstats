@@ -1,0 +1,889 @@
+namespace bstats.timeseries
+
+@derive(Show)
+pub struct SmoothingForecast {
+    pub fitted: Vec<f64>
+    pub residuals: Vec<f64>
+    pub mean: Vec<f64>
+    pub lower_80: Vec<f64>
+    pub upper_80: Vec<f64>
+    pub lower_95: Vec<f64>
+    pub upper_95: Vec<f64>
+    pub alpha: f64
+    pub beta: Option<f64>
+    pub gamma: Option<f64>
+    pub sigma: f64
+    pub aic: f64
+}
+
+priv fn sigmoid_bounded(u: f64, lo: f64, hi: f64) -> f64 {
+    let s = if u >= 0.0 {
+        1.0 / (1.0 + std.f64.exp(-u))
+    } else {
+        let eu = std.f64.exp(u)
+        eu / (1.0 + eu)
+    }
+    lo + (hi - lo) * s
+}
+
+priv fn inv_sigmoid_bounded(v: f64, lo: f64, hi: f64) -> f64 {
+    let clamped = std.f64.clamp((v - lo) / (hi - lo), 1e-6, 1.0 - 1e-6)
+    std.f64.ln(clamped / (1.0 - clamped))
+}
+
+priv fn ses_eval(x: [f64], alpha: f64, l0: f64) -> (f64, Vec<f64>, Vec<f64>, f64) {
+    let n = x.len()
+    let fitted: Vec<f64> = Vec.with_capacity(n)
+    let residuals: Vec<f64> = Vec.with_capacity(n)
+    let l = l0
+    let sse: f64 = 0.0
+    for t in 0..n {
+        fitted.push(l)
+        let e = x[t] - l
+        residuals.push(e)
+        sse += e * e
+        l = l + alpha * e
+    }
+    (sse, fitted, residuals, l)
+}
+
+pub fn ses(
+    x: [f64],
+    h: u64,
+    alpha: Option<f64>,
+) -> SmoothingForecast fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x, "ses")?
+    bstats.core.check_finite(x, "ses")?
+    bstats.core.check_min_len(x, 2, "ses")?
+    if h == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "h",
+            message: "forecast horizon h must be >= 1",
+        }
+    }
+    if alpha is .Some(a) {
+        if !std.f64.is_finite(a) || a <= 0.0 || a > 1.0 {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "alpha",
+                message: "alpha must be in (0, 1]",
+            }
+        }
+    }
+
+    let n = x.len()
+    let nf = n.to_f64()
+    let init_len = if n < 10 { n } else { 10 }
+    let l0_init: f64 = 0.0
+    for i in 0..init_len {
+        l0_init += x[i]
+    }
+    l0_init /= init_len.to_f64()
+
+    let lo_a: f64 = 0.0001
+    let hi_a: f64 = 0.9999
+    let opts = bstats.optim.OptimOptions {
+        max_iter: 1000,
+        tol: 1e-12,
+        grad_tol: 1e-10,
+        step_size: 1e-6,
+    }
+
+    let best_a: f64 = 0.3
+    let best_l0: f64 = l0_init
+
+    match alpha {
+        .Some(a_fixed) => {
+            best_a = a_fixed
+            let res = bstats.optim.nelder_mead([l0_init], opts, { p =>
+                let (sse, _, _, _) = ses_eval(x, a_fixed, p[0])
+                sse
+            })?
+            best_l0 = res.params[0]
+        }
+        .None => {
+            let best_sse = std.f64.INFINITY
+            let grid_a: Vec<f64> = [0.1, 0.3, 0.6, 0.9]
+            for ga in grid_a {
+                let (s, _, _, _) = ses_eval(x, ga, l0_init)
+                if s < best_sse {
+                    best_sse = s
+                    best_a = ga
+                }
+            }
+            let u0 = inv_sigmoid_bounded(best_a, lo_a, hi_a)
+            let nm = bstats.optim.nelder_mead([u0, l0_init], opts, { p =>
+                let a_val = sigmoid_bounded(p[0], lo_a, hi_a)
+                let (sse, _, _, _) = ses_eval(x, a_val, p[1])
+                sse
+            })?
+            let bf_try: Result<bstats.optim.OptimResult, bstats.core.StatsError> = try {
+                bstats.optim.bfgs(nm.params, opts, { p =>
+                    let a_val = sigmoid_bounded(p[0], lo_a, hi_a)
+                    let (sse, _, _, _) = ses_eval(x, a_val, p[1])
+                    sse
+                })?
+            }
+            let chosen = if bf_try is .Ok(bf) && bf.value <= nm.value {
+                bf.clone()
+            } else {
+                nm.clone()
+            }
+            best_a = sigmoid_bounded(chosen.params[0], lo_a, hi_a)
+            best_l0 = chosen.params[1]
+        }
+    }
+
+    let (sse, fitted, residuals, l_last) = ses_eval(x, best_a, best_l0)
+    let n_free: u64 = if alpha is .Some(_) { 1 } else { 2 }
+    let denom = if n > n_free { (n - n_free).to_f64() } else { nf }
+    let sigma = std.f64.sqrt(sse / denom)
+    let sse_safe = if sse > 1e-300 { sse } else { 1e-300 }
+    let aic_val = nf * std.f64.ln(sse_safe) + 2.0 * (n_free + 1).to_f64()
+
+    let z80 = bstats.distributions.qnorm(0.9, 0.0, 1.0)?
+    let z95 = bstats.distributions.qnorm(0.975, 0.0, 1.0)?
+
+    let mean: Vec<f64> = Vec.with_capacity(h)
+    let lower_80: Vec<f64> = Vec.with_capacity(h)
+    let upper_80: Vec<f64> = Vec.with_capacity(h)
+    let lower_95: Vec<f64> = Vec.with_capacity(h)
+    let upper_95: Vec<f64> = Vec.with_capacity(h)
+
+    for k in 1..=h {
+        let se_k = sigma * std.f64.sqrt(1.0 + (k - 1).to_f64() * best_a * best_a)
+        mean.push(l_last)
+        lower_80.push(l_last - z80 * se_k)
+        upper_80.push(l_last + z80 * se_k)
+        lower_95.push(l_last - z95 * se_k)
+        upper_95.push(l_last + z95 * se_k)
+    }
+
+    SmoothingForecast {
+        fitted,
+        residuals,
+        mean,
+        lower_80,
+        upper_80,
+        lower_95,
+        upper_95,
+        alpha: best_a,
+        beta: .None,
+        gamma: .None,
+        sigma,
+        aic: aic_val,
+    }
+}
+
+priv fn holt_eval(
+    x: [f64],
+    alpha: f64,
+    beta: f64,
+    phi: f64,
+    l0: f64,
+    b0: f64,
+) -> (f64, Vec<f64>, Vec<f64>, f64, f64) {
+    let n = x.len()
+    let fitted: Vec<f64> = Vec.with_capacity(n)
+    let residuals: Vec<f64> = Vec.with_capacity(n)
+    let l = l0
+    let b = b0
+    let sse: f64 = 0.0
+    for t in 0..n {
+        let pred = l + phi * b
+        fitted.push(pred)
+        let e = x[t] - pred
+        residuals.push(e)
+        sse += e * e
+        l = pred + alpha * e
+        b = phi * b + beta * e
+    }
+    (sse, fitted, residuals, l, b)
+}
+
+priv fn init_level_trend(x: [f64]) -> (f64, f64) {
+    let n = x.len()
+    let m = if n < 10 { n } else { 10 }
+    if m < 2 {
+        return (x[0], 0.0)
+    }
+    let mf = m.to_f64()
+    let mean_t = 0.5 * (mf - 1.0)
+    let mean_x: f64 = 0.0
+    for i in 0..m {
+        mean_x += x[i]
+    }
+    mean_x /= mf
+    let sxx: f64 = 0.0
+    let sxy: f64 = 0.0
+    for i in 0..m {
+        let dt = i.to_f64() - mean_t
+        sxx += dt * dt
+        sxy += dt * (x[i] - mean_x)
+    }
+    let b0 = if sxx > 0.0 { sxy / sxx } else { 0.0 }
+    let l0 = mean_x - b0 * (mean_t + 1.0)
+    (l0, b0)
+}
+
+priv fn holt_unpack(
+    p: [f64],
+    has_a: bool,
+    has_b: bool,
+    damped: bool,
+    fixed_a: f64,
+    fixed_b: f64,
+    lo_p: f64,
+    hi_p: f64,
+    lo_phi: f64,
+    hi_phi: f64,
+) -> (f64, f64, f64, f64, f64) {
+    let idx: u64 = 0
+    let a_val = if has_a {
+        let v = sigmoid_bounded(p[idx], lo_p, hi_p)
+        idx += 1
+        v
+    } else {
+        fixed_a
+    }
+    let b_val = if has_b {
+        let upper_b = std.f64.max(a_val, lo_p + 1e-6)
+        let v = sigmoid_bounded(p[idx], lo_p, upper_b)
+        idx += 1
+        v
+    } else {
+        fixed_b
+    }
+    let phi_val = if damped {
+        let v = sigmoid_bounded(p[idx], lo_phi, hi_phi)
+        idx += 1
+        v
+    } else {
+        1.0
+    }
+    (a_val, b_val, phi_val, p[idx], p[idx + 1])
+}
+
+pub fn holt(
+    x: [f64],
+    h: u64,
+    damped: bool,
+    alpha: Option<f64>,
+    beta: Option<f64>,
+) -> SmoothingForecast fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x, "holt")?
+    bstats.core.check_finite(x, "holt")?
+    bstats.core.check_min_len(x, 3, "holt")?
+    if h == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "h",
+            message: "forecast horizon h must be >= 1",
+        }
+    }
+    if alpha is .Some(a) {
+        if !std.f64.is_finite(a) || a <= 0.0 || a > 1.0 {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "alpha",
+                message: "alpha must be in (0, 1]",
+            }
+        }
+    }
+    if beta is .Some(b) {
+        if !std.f64.is_finite(b) || b < 0.0 || b > 1.0 {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "beta",
+                message: "beta must be in [0, 1]",
+            }
+        }
+    }
+
+    let n = x.len()
+    let nf = n.to_f64()
+    let (l0_init, b0_init) = init_level_trend(x)
+    let lo_p: f64 = 0.0001
+    let hi_p: f64 = 0.9999
+    let lo_phi: f64 = 0.80
+    let hi_phi: f64 = 0.98
+
+    let has_a = alpha is .None
+    let has_b = beta is .None
+    let fixed_a = alpha ?? 0.3
+    let fixed_b = beta ?? 0.1
+
+    let x0: Vec<f64> = Vec.new()
+    if has_a {
+        x0.push(inv_sigmoid_bounded(0.3, lo_p, hi_p))
+    }
+    if has_b {
+        let b_init = if has_a { 0.1 } else { std.f64.min(0.1, fixed_a * 0.5) }
+        let ratio = if has_a { b_init / 0.3 } else { b_init / fixed_a }
+        x0.push(inv_sigmoid_bounded(std.f64.clamp(ratio, 0.001, 0.99), lo_p, hi_p))
+    }
+    if damped {
+        x0.push(inv_sigmoid_bounded(0.95, lo_phi, hi_phi))
+    }
+    x0.push(l0_init)
+    x0.push(b0_init)
+
+    let opts = bstats.optim.OptimOptions {
+        max_iter: 1000,
+        tol: 1e-12,
+        grad_tol: 1e-10,
+        step_size: 1e-6,
+    }
+    let nm = bstats.optim.nelder_mead(x0, opts, { p =>
+        let (av, bv, pv, l0v, b0v) = holt_unpack(
+            p, has_a, has_b, damped, fixed_a, fixed_b, lo_p, hi_p, lo_phi, hi_phi,
+        )
+        let (sse, _, _, _, _) = holt_eval(x, av, bv, pv, l0v, b0v)
+        sse
+    })?
+    let bf_try: Result<bstats.optim.OptimResult, bstats.core.StatsError> = try {
+        bstats.optim.bfgs(nm.params, opts, { p =>
+            let (av, bv, pv, l0v, b0v) = holt_unpack(
+                p, has_a, has_b, damped, fixed_a, fixed_b, lo_p, hi_p, lo_phi, hi_phi,
+            )
+            let (sse, _, _, _, _) = holt_eval(x, av, bv, pv, l0v, b0v)
+            sse
+        })?
+    }
+    let chosen = if bf_try is .Ok(bf) && bf.value <= nm.value {
+        bf.clone()
+    } else {
+        nm.clone()
+    }
+    let (best_a, best_b, best_phi, best_l0, best_b0) = holt_unpack(
+        chosen.params, has_a, has_b, damped, fixed_a, fixed_b, lo_p, hi_p, lo_phi, hi_phi,
+    )
+
+    let (sse, fitted, residuals, l_last, b_last) = holt_eval(x, best_a, best_b, best_phi, best_l0, best_b0)
+    let n_free = x0.len()
+    let denom = if n > n_free { (n - n_free).to_f64() } else { nf }
+    let sigma = std.f64.sqrt(sse / denom)
+    let sse_safe = if sse > 1e-300 { sse } else { 1e-300 }
+    let aic_val = nf * std.f64.ln(sse_safe) + 2.0 * (n_free + 1).to_f64()
+
+    let z80 = bstats.distributions.qnorm(0.9, 0.0, 1.0)?
+    let z95 = bstats.distributions.qnorm(0.975, 0.0, 1.0)?
+
+    let mean: Vec<f64> = Vec.with_capacity(h)
+    let lower_80: Vec<f64> = Vec.with_capacity(h)
+    let upper_80: Vec<f64> = Vec.with_capacity(h)
+    let lower_95: Vec<f64> = Vec.with_capacity(h)
+    let upper_95: Vec<f64> = Vec.with_capacity(h)
+
+    let phi_pow: f64 = 1.0
+    let phi_sum: f64 = 0.0
+    let c_ssq: f64 = 1.0
+    for k in 1..=h {
+        phi_pow *= best_phi
+        phi_sum += phi_pow
+        let fc_k = l_last + phi_sum * b_last
+        let se_k = sigma * std.f64.sqrt(c_ssq)
+        mean.push(fc_k)
+        lower_80.push(fc_k - z80 * se_k)
+        upper_80.push(fc_k + z80 * se_k)
+        lower_95.push(fc_k - z95 * se_k)
+        upper_95.push(fc_k + z95 * se_k)
+
+        let c_k = best_a + best_b * phi_sum
+        c_ssq += c_k * c_k
+    }
+
+    SmoothingForecast {
+        fitted,
+        residuals,
+        mean,
+        lower_80,
+        upper_80,
+        lower_95,
+        upper_95,
+        alpha: best_a,
+        beta: .Some(best_b),
+        gamma: .None,
+        sigma,
+        aic: aic_val,
+    }
+}
+
+priv fn brent_1d_box(lo: f64, hi: f64, tol: f64, f: f64 -> f64) -> (f64, f64) {
+    let c_gold: f64 = 0.3819660112501051
+    let a = lo
+    let b = hi
+    let x = a + c_gold * (b - a)
+    let w = x
+    let v = x
+    let e: f64 = 0.0
+    let d: f64 = 0.0
+    let fx = f(x)
+    let fw = fx
+    let fv = fx
+
+    loop (iter: u64 = 0) {
+        if iter >= 200 {
+            break
+        }
+        let xm = 0.5 * (a + b)
+        let tol1 = tol * std.f64.abs(x) + 1e-14
+        let tol2 = 2.0 * tol1
+        if std.f64.abs(x - xm) <= tol2 - 0.5 * (b - a) {
+            break
+        }
+
+        let take_golden = true
+        if std.f64.abs(e) > tol1 {
+            let r = (x - w) * (fx - fv)
+            let q = (x - v) * (fx - fw)
+            let p = (x - v) * q - (x - w) * r
+            let q2 = 2.0 * (q - r)
+            if q2 > 0.0 {
+                p = -p
+            }
+            let q_abs = std.f64.abs(q2)
+            let etemp = e
+            e = d
+            if std.f64.abs(p) < std.f64.abs(0.5 * q_abs * etemp) && p > q_abs * (a - x) && p < q_abs * (b - x) {
+                d = p / q_abs
+                let u_try = x + d
+                if (u_try - a) < tol2 || (b - u_try) < tol2 {
+                    d = if xm - x >= 0.0 { tol1 } else { -tol1 }
+                }
+                take_golden = false
+            }
+        }
+        if take_golden {
+            e = if x >= xm { a - x } else { b - x }
+            d = c_gold * e
+        }
+
+        let u = if std.f64.abs(d) >= tol1 {
+            x + d
+        } else if d >= 0.0 {
+            x + tol1
+        } else {
+            x - tol1
+        }
+        let fu = f(u)
+
+        if fu <= fx {
+            if u >= x {
+                a = x
+            } else {
+                b = x
+            }
+            v = w
+            fv = fw
+            w = x
+            fw = fx
+            x = u
+            fx = fu
+        } else {
+            if u < x {
+                a = u
+            } else {
+                b = u
+            }
+            if fu <= fw || w == x {
+                v = w
+                fv = fw
+                w = u
+                fw = fu
+            } else if fu <= fv || v == x || v == w {
+                v = u
+                fv = fu
+            }
+        }
+        continue(iter + 1)
+    }
+
+    let best_x = x
+    let best_f = fx
+    let f_lo = f(lo)
+    if std.f64.is_finite(f_lo) && f_lo < best_f {
+        best_x = lo
+        best_f = f_lo
+    }
+    let f_hi = f(hi)
+    if std.f64.is_finite(f_hi) && f_hi < best_f {
+        best_x = hi
+        best_f = f_hi
+    }
+    (best_x, best_f)
+}
+
+priv fn hw_penalized_eval(
+    x: [f64],
+    period: u64,
+    kind: DecomposeType,
+    p: [f64],
+    l0: f64,
+    b0: f64,
+    s0: [f64],
+) -> f64 {
+    let a = std.f64.clamp(p[0], 0.0, 1.0)
+    let b = std.f64.clamp(p[1], 0.0, 1.0)
+    let g = std.f64.clamp(p[2], 0.0, 1.0)
+    let pen_a = (if p[0] < 0.0 { -p[0] } else { 0.0 }) + (if p[0] > 1.0 { p[0] - 1.0 } else { 0.0 })
+    let pen_b = (if p[1] < 0.0 { -p[1] } else { 0.0 }) + (if p[1] > 1.0 { p[1] - 1.0 } else { 0.0 })
+    let pen_g = (if p[2] < 0.0 { -p[2] } else { 0.0 }) + (if p[2] > 1.0 { p[2] - 1.0 } else { 0.0 })
+    let pen = 1e6 * (pen_a * pen_a + pen_b * pen_b + pen_g * pen_g)
+    let (ok_c, sse_c, _, _, _, _, _) = hw_eval(x, period, kind, a, b, g, l0, b0, s0)
+    if ok_c && std.f64.is_finite(sse_c) { sse_c + pen } else { 1e30 + pen }
+}
+
+priv fn hw_eval(
+    x: [f64],
+    period: u64,
+    kind: DecomposeType,
+    alpha: f64,
+    beta: f64,
+    gamma: f64,
+    l0: f64,
+    b0: f64,
+    s0: [f64],
+) -> (bool, f64, Vec<f64>, Vec<f64>, f64, f64, Vec<f64>) {
+    let n = x.len()
+    let fitted: Vec<f64> = Vec.with_capacity(n)
+    let residuals: Vec<f64> = Vec.with_capacity(n)
+    let s: Vec<f64> = s0.to_vec()
+    let l = l0
+    let b = b0
+    let sse: f64 = 0.0
+
+    // Match R stats::HoltWinters: recursion begins at t = period (0-indexed).
+    // Keep prefix length period filled so fitted.len() == n for downstream RMSE.
+    for t in 0..period {
+        fitted.push(x[t])
+        residuals.push(0.0)
+    }
+
+    for t in period..n {
+        let s_idx = t % period
+        let s_prev = s[s_idx]
+        let pred = match kind {
+            .Additive => l + b + s_prev,
+            .Multiplicative => (l + b) * s_prev,
+        }
+        fitted.push(pred)
+        let e = x[t] - pred
+        residuals.push(e)
+        sse += e * e
+
+        let l_new = match kind {
+            .Additive => alpha * (x[t] - s_prev) + (1.0 - alpha) * (l + b),
+            .Multiplicative => {
+                if std.f64.abs(s_prev) <= 1e-12 {
+                    return (false, 1e30, fitted, residuals, l, b, s)
+                }
+                alpha * (x[t] / s_prev) + (1.0 - alpha) * (l + b)
+            }
+        }
+        let b_new = beta * (l_new - l) + (1.0 - beta) * b
+        let s_new = match kind {
+            .Additive => gamma * (x[t] - l_new) + (1.0 - gamma) * s_prev,
+            .Multiplicative => {
+                if std.f64.abs(l_new) <= 1e-12 {
+                    return (false, 1e30, fitted, residuals, l, b, s)
+                }
+                gamma * (x[t] / l_new) + (1.0 - gamma) * s_prev
+            }
+        }
+        if !std.f64.is_finite(l_new) || !std.f64.is_finite(b_new) || !std.f64.is_finite(s_new) {
+            return (false, 1e30, fitted, residuals, l, b, s)
+        }
+        l = l_new
+        b = b_new
+        s[s_idx] = s_new
+    }
+
+    // Reorder final seasonal components so index 0 corresponds to t = n (next season phase = n % period)
+    let s_ordered: Vec<f64> = Vec.with_capacity(period)
+    for j in 0..period {
+        s_ordered.push(s[(n + j) % period])
+    }
+    (true, sse, fitted, residuals, l, b, s_ordered)
+}
+
+pub fn holt_winters(
+    x: [f64],
+    period: u64,
+    h: u64,
+    kind: DecomposeType,
+) -> SmoothingForecast fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x, "holt_winters")?
+    bstats.core.check_finite(x, "holt_winters")?
+    if period < 2 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "period",
+            message: "period must be >= 2",
+        }
+    }
+    if h == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "h",
+            message: "forecast horizon h must be >= 1",
+        }
+    }
+    let n = x.len()
+    if n < 2 * period {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 2 * period,
+            got: n,
+            context: "holt_winters requires at least 2 periods",
+        }
+    }
+    if kind is .Multiplicative {
+        for v in x {
+            if v <= 0.0 {
+                fail bstats.core.StatsError.OutOfRange {
+                    param: "x",
+                    message: "multiplicative Holt-Winters requires strictly positive values",
+                }
+            }
+        }
+    }
+
+    // Initialize level, trend, seasonal from classical decomposition of first 2*period obs
+    let wind = 2 * period
+    let init_slice: Vec<f64> = Vec.with_capacity(wind)
+    for i in 0..wind {
+        init_slice.push(x[i])
+    }
+    let dec = decompose_classical(init_slice, period, kind)?
+    let valid_t: Vec<f64> = Vec.new()
+    for t in 0..wind {
+        if !std.f64.is_nan(dec.trend[t]) {
+            valid_t.push(dec.trend[t])
+        }
+    }
+    let mt = valid_t.len()
+    let mtf = mt.to_f64()
+    let mean_i = 0.5 * (mtf - 1.0)
+    let mean_y: f64 = 0.0
+    for v in valid_t {
+        mean_y += v
+    }
+    mean_y /= mtf
+    let sxx: f64 = 0.0
+    let sxy: f64 = 0.0
+    for i in 0..mt {
+        let dt = i.to_f64() - mean_i
+        sxx += dt * dt
+        sxy += dt * (valid_t[i] - mean_y)
+    }
+    let b0 = if sxx > 0.0 { sxy / sxx } else { 0.0 }
+    // Match R stats::HoltWinters: coef(.lm.fit(cbind(1, seq_along(dat)), dat))[1]
+    let l0_raw = mean_y - b0 * (mean_i + 1.0)
+    let l0 = match kind {
+        .Additive => l0_raw,
+        .Multiplicative => if l0_raw > 1e-6 { l0_raw } else { mean_y },
+    }
+    let s0: Vec<f64> = Vec.with_capacity(period)
+    for j in 0..period {
+        s0.push(dec.seasonal[j])
+    }
+
+    let nm_opts = bstats.optim.OptimOptions {
+        max_iter: 800,
+        tol: 1e-12,
+        grad_tol: 1e-10,
+        step_size: 1e-6,
+    }
+    let polish_opts = bstats.optim.OptimOptions {
+        max_iter: 400,
+        tol: 1e-13,
+        grad_tol: 1e-11,
+        step_size: 1e-6,
+    }
+
+    let seeds: Vec<Vec<f64>> = [
+        [0.3, 0.1, 0.1],
+        [0.2, 0.0, 0.1],
+        [0.3, 0.0, 0.9],
+        [0.5, 0.05, 0.2],
+        [0.8, 0.0, 0.2],
+        [0.1, 0.01, 0.5],
+    ]
+    let best_seed_idx: u64 = 0
+    let best_seed_sse: f64 = 1e30
+    for si in 0..seeds.len() {
+        let sd = seeds[si]
+        let (ok_s, sse_s, _, _, _, _, _) = hw_eval(x, period, kind, sd[0], sd[1], sd[2], l0, b0, s0)
+        let v = if ok_s && std.f64.is_finite(sse_s) { sse_s } else { 1e30 }
+        if v < best_seed_sse {
+            best_seed_sse = v
+            best_seed_idx = si
+        }
+    }
+
+    let nm_r = bstats.optim.nelder_mead(seeds[0], nm_opts, { p =>
+        hw_penalized_eval(x, period, kind, p, l0, b0, s0)
+    })?
+    let best_a = std.f64.clamp(nm_r.params[0], 0.0, 1.0)
+    let best_b = std.f64.clamp(nm_r.params[1], 0.0, 1.0)
+    let best_g = std.f64.clamp(nm_r.params[2], 0.0, 1.0)
+    let (ok_br, sse_br, _, _, _, _, _) = hw_eval(x, period, kind, best_a, best_b, best_g, l0, b0, s0)
+    let best_sse = if ok_br && std.f64.is_finite(sse_br) { sse_br } else { 1e30 }
+    let best_iters = nm_r.iterations
+
+    if best_seed_idx != 0 {
+        let nm_s = bstats.optim.nelder_mead(seeds[best_seed_idx], nm_opts, { p =>
+            hw_penalized_eval(x, period, kind, p, l0, b0, s0)
+        })?
+        let sa = std.f64.clamp(nm_s.params[0], 0.0, 1.0)
+        let sb = std.f64.clamp(nm_s.params[1], 0.0, 1.0)
+        let sg = std.f64.clamp(nm_s.params[2], 0.0, 1.0)
+        let (ok_ns, sse_ns, _, _, _, _, _) = hw_eval(x, period, kind, sa, sb, sg, l0, b0, s0)
+        if ok_ns && std.f64.is_finite(sse_ns) && sse_ns < best_sse {
+            best_a = sa
+            best_b = sb
+            best_g = sg
+            best_sse = sse_ns
+            best_iters = nm_s.iterations
+        }
+    }
+
+    // Cyclic 1D Brent coordinate refinement on exact [0, 1] box + Nelder-Mead polish
+    for _ in 0..6 {
+        let prev_sse = best_sse
+        let cur_b = best_b
+        let cur_g = best_g
+        let (na, fa) = brent_1d_box(0.0, 1.0, 1e-12, { a =>
+            let (ok_1, sse_1, _, _, _, _, _) = hw_eval(x, period, kind, a, cur_b, cur_g, l0, b0, s0)
+            if ok_1 && std.f64.is_finite(sse_1) { sse_1 } else { 1e30 }
+        })
+        if fa < best_sse {
+            best_a = na
+            best_sse = fa
+        }
+
+        let cur_a = best_a
+        let cur_g2 = best_g
+        let (nb, fb) = brent_1d_box(0.0, 1.0, 1e-12, { b =>
+            let (ok_1, sse_1, _, _, _, _, _) = hw_eval(x, period, kind, cur_a, b, cur_g2, l0, b0, s0)
+            if ok_1 && std.f64.is_finite(sse_1) { sse_1 } else { 1e30 }
+        })
+        if fb < best_sse {
+            best_b = nb
+            best_sse = fb
+        }
+
+        let cur_a2 = best_a
+        let cur_b2 = best_b
+        let (ng, fg) = brent_1d_box(0.0, 1.0, 1e-12, { g =>
+            let (ok_1, sse_1, _, _, _, _, _) = hw_eval(x, period, kind, cur_a2, cur_b2, g, l0, b0, s0)
+            if ok_1 && std.f64.is_finite(sse_1) { sse_1 } else { 1e30 }
+        })
+        if fg < best_sse {
+            best_g = ng
+            best_sse = fg
+        }
+
+        let nm_p = bstats.optim.nelder_mead([best_a, best_b, best_g], polish_opts, { p =>
+            hw_penalized_eval(x, period, kind, p, l0, b0, s0)
+        })?
+        let pa = std.f64.clamp(nm_p.params[0], 0.0, 1.0)
+        let pb = std.f64.clamp(nm_p.params[1], 0.0, 1.0)
+        let pg = std.f64.clamp(nm_p.params[2], 0.0, 1.0)
+        let (ok_p, sse_p, _, _, _, _, _) = hw_eval(x, period, kind, pa, pb, pg, l0, b0, s0)
+        if ok_p && std.f64.is_finite(sse_p) && sse_p < best_sse {
+            best_a = pa
+            best_b = pb
+            best_g = pg
+            best_sse = sse_p
+            best_iters = nm_p.iterations
+        }
+
+        if prev_sse - best_sse < 1e-14 * (1.0 + best_sse) {
+            break
+        }
+    }
+
+    let (ok, sse, fitted, residuals, l_last, b_last, s_last) = hw_eval(
+        x, period, kind, best_a, best_b, best_g, l0, b0, s0,
+    )
+    if !ok {
+        fail bstats.core.StatsError.ConvergenceFailed {
+            method: "holt_winters",
+            iterations: best_iters,
+        }
+    }
+
+    let nf = n.to_f64()
+    let n_eff = n - period
+    let n_params = 3 + 2 + period
+    let denom = if n_eff > 3 { (n_eff - 3).to_f64() } else { n_eff.to_f64() }
+    let sigma = std.f64.sqrt(sse / denom)
+    let sse_for_aic = sse * (nf / n_eff.to_f64())
+    let sse_safe = if sse_for_aic > 1e-300 { sse_for_aic } else { 1e-300 }
+    let aic_val = nf * std.f64.ln(sse_safe) + 2.0 * n_params.to_f64()
+
+    let z80 = bstats.distributions.qnorm(0.9, 0.0, 1.0)?
+    let z95 = bstats.distributions.qnorm(0.975, 0.0, 1.0)?
+
+    let mean: Vec<f64> = Vec.with_capacity(h)
+    let lower_80: Vec<f64> = Vec.with_capacity(h)
+    let upper_80: Vec<f64> = Vec.with_capacity(h)
+    let lower_95: Vec<f64> = Vec.with_capacity(h)
+    let upper_95: Vec<f64> = Vec.with_capacity(h)
+
+    for k in 1..=h {
+        let s_idx = (k - 1) % period
+        let seas = s_last[s_idx]
+        let lvl_tr = l_last + k.to_f64() * b_last
+        let fc_k = match kind {
+            .Additive => lvl_tr + seas,
+            .Multiplicative => lvl_tr * seas,
+        }
+
+        let var_mult: f64 = 0.0
+        match kind {
+            .Additive => {
+                var_mult = 1.0
+                for j in 1..k {
+                    let psi_j = best_a * (1.0 + j.to_f64() * best_b) +
+                        if (j % period) == 0 { best_g * (1.0 - best_a) } else { 0.0 }
+                    var_mult += psi_j * psi_j
+                }
+            }
+            .Multiplicative => {
+                for j in 0..k {
+                    let psi_j = if j == 0 {
+                        1.0
+                    } else {
+                        best_a * (1.0 + j.to_f64() * best_b) +
+                            if (j % period) == 0 { best_g * (1.0 - best_a) } else { 0.0 }
+                    }
+                    let back_idx = (s_idx + period - (j % period)) % period
+                    let ratio = if std.f64.abs(s_last[back_idx]) > 1e-12 {
+                        seas / s_last[back_idx]
+                    } else {
+                        1.0
+                    }
+                    let term = psi_j * ratio
+                    var_mult += term * term
+                }
+            }
+        }
+        let se_k = sigma * std.f64.sqrt(var_mult)
+        mean.push(fc_k)
+        lower_80.push(fc_k - z80 * se_k)
+        upper_80.push(fc_k + z80 * se_k)
+        lower_95.push(fc_k - z95 * se_k)
+        upper_95.push(fc_k + z95 * se_k)
+    }
+
+    SmoothingForecast {
+        fitted,
+        residuals,
+        mean,
+        lower_80,
+        upper_80,
+        lower_95,
+        upper_95,
+        alpha: best_a,
+        beta: .Some(best_b),
+        gamma: .Some(best_g),
+        sigma,
+        aic: aic_val,
+    }
+}

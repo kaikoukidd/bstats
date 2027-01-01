@@ -1,0 +1,225 @@
+namespace bstats.qa_descriptive_dist_tests
+
+priv fn close(a: f64, b: f64, tol: f64) -> bool {
+    bstats.core.approx_eq(a, b, tol, tol)
+}
+
+test "QA descriptive: summary all 19 fns, n=1/2/3, zero-variance, errors" {
+    let x1: [f64; 1] = [4.0]
+    let x2: [f64; 2] = [2.0, 8.0]
+    let x3: [f64; 3] = [1.0, 2.0, 4.0]
+    let x4: [f64; 4] = [1.0, 2.0, 3.0, 9.0]
+    let c3: [f64; 3] = [5.0, 5.0, 5.0]
+    let emp: [f64; 0] = []
+
+    assert close(bstats.descriptive.mean(x1)?, 4.0, 1e-12)
+    assert close(bstats.descriptive.geometric_mean(x2)?, 4.0, 1e-12)
+    assert close(bstats.descriptive.harmonic_mean([2.0, 6.0])?, 3.0, 1e-12)
+    assert close(bstats.descriptive.median(x1)?, 4.0, 1e-12)
+    assert close(bstats.descriptive.median(x2)?, 5.0, 1e-12)
+    let modes = bstats.descriptive.mode([1.0, 2.0, 2.0, 3.0, 3.0])?
+    assert modes.len() == 2 && modes[0] == 2.0 && modes[1] == 3.0
+
+    assert close(bstats.descriptive.variance(c3)?, 0.0, 1e-12)
+    assert close(bstats.descriptive.variance_pop(x1)?, 0.0, 1e-12)
+    assert close(bstats.descriptive.sd(c3)?, 0.0, 1e-12)
+    assert close(bstats.descriptive.sd_pop(x1)?, 0.0, 1e-12)
+    assert close(bstats.descriptive.mad_raw(x1)?, 0.0, 1e-12)
+    assert close(bstats.descriptive.mad(x1)?, 0.0, 1e-12)
+
+    // Quantiles: all 9 R types, p=0 and p=1
+    for t in 1..=9 {
+        assert close(bstats.descriptive.quantile_type(x4, 0.0, t)?, 1.0, 1e-12)
+        assert close(bstats.descriptive.quantile_type(x4, 1.0, t)?, 9.0, 1e-12)
+        let q50 = bstats.descriptive.quantile_type(x4, 0.5, t)?
+        assert q50 >= 2.0 && q50 <= 3.0
+    }
+    assert close(bstats.descriptive.quantile(x1, 0.5)?, 4.0, 1e-12)
+    let qs = bstats.descriptive.quantiles(x4, [0.0, 0.5, 1.0])?
+    assert qs.len() == 3 && close(qs[0], 1.0, 1e-12) && close(qs[2], 9.0, 1e-12)
+    assert close(bstats.descriptive.iqr(x1)?, 0.0, 1e-12)
+
+    assert bstats.core.is_finite(bstats.descriptive.skewness(x2)?)
+    assert bstats.core.is_finite(bstats.descriptive.skewness_unbiased(x3)?)
+    assert bstats.core.is_finite(bstats.descriptive.kurtosis(x2)?)
+    assert bstats.core.is_finite(bstats.descriptive.kurtosis_unbiased(x4)?)
+
+    // Error paths across all summary functions
+    match try { bstats.descriptive.mean(emp)? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.mean([std.f64.NAN])? } { .Err(.ContainsNan { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.mean([std.f64.INFINITY])? } { .Err(.NonFinite { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.geometric_mean([1.0, 0.0])? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.harmonic_mean([1.0, -2.0])? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.median(emp)? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.mode(emp)? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.variance(x1)? } { .Err(.InsufficientData { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.variance_pop(emp)? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.sd(x1)? } { .Err(.InsufficientData { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.sd_pop(emp)? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.mad_raw(emp)? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.mad(emp)? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.quantile_type(x4, -0.01, 7)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.quantile_type(x4, 0.5, 0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.quantile_type(x4, 0.5, 10)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.quantiles(x4, [1.5])? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.iqr(emp)? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.skewness(x1)? } { .Err(.InsufficientData { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.skewness(c3)? } { .Err(.ZeroVariance { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.skewness_unbiased(x2)? } { .Err(.InsufficientData { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.kurtosis(x1)? } { .Err(.InsufficientData { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.kurtosis(c3)? } { .Err(.ZeroVariance { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.kurtosis_unbiased(x3)? } { .Err(.InsufficientData { .. }) => {}, _ => assert false }
+}
+
+test "QA descriptive: correlation all 6 fns, ties, n=2, and error paths" {
+    let x: [f64; 5] = [1.0, 2.0, 2.0, 4.0, 5.0]
+    let y: [f64; 5] = [2.0, 3.0, 3.0, 4.0, 5.0]
+    assert close(bstats.descriptive.cov([1.0, 2.0], [3.0, 5.0])?, 1.0, 1e-12)
+    assert close(bstats.descriptive.cor_pearson(x, y)?, 0.9874569484647039, 1e-10)
+    assert close(bstats.descriptive.cor_spearman(x, y)?, 1.0, 1e-12)
+    assert close(bstats.descriptive.cor_kendall(x, y)?, 1.0, 1e-12)
+
+    // Extreme tie Kendall: x = [1,1,1,1,2], y = [2,1,1,1,1]
+    let kt_tie = bstats.descriptive.cor_kendall([1.0, 1.0, 1.0, 1.0, 2.0], [2.0, 1.0, 1.0, 1.0, 1.0])?
+    assert close(kt_tie, -0.25, 1e-12)
+
+    let mat = bstats.core.Matrix.from_vec(4, 2, [1.0, 2.0, 2.0, 4.0, 3.0, 5.0, 4.0, 9.0])?
+    let cm = bstats.descriptive.cov_matrix(mat)?
+    assert cm.rows == 2 && cm.cols == 2 && close(cm.get(0, 1), cm.get(1, 0), 1e-12)
+    let cp = bstats.descriptive.cor_matrix(mat, .Pearson)?
+    let cs = bstats.descriptive.cor_matrix(mat, .Spearman)?
+    let ck = bstats.descriptive.cor_matrix(mat, .Kendall)?
+    assert close(cp.get(0, 0), 1.0, 1e-12) && close(cs.get(0, 0), 1.0, 1e-12) && close(ck.get(0, 0), 1.0, 1e-12)
+
+    // Errors
+    match try { bstats.descriptive.cov([1.0], [1.0])? } { .Err(.InsufficientData { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.cov([1.0, 2.0], [1.0])? } { .Err(.InvalidLength { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.cor_pearson([1.0, 1.0], [1.0, 2.0])? } { .Err(.ZeroVariance { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.cor_spearman([1.0, 1.0], [1.0, 2.0])? } { .Err(.ZeroVariance { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.cor_kendall([1.0, 1.0], [1.0, 2.0])? } { .Err(.ZeroVariance { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.cov_matrix(bstats.core.Matrix.zeros(0, 0))? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.cov_matrix(bstats.core.Matrix.zeros(1, 2))? } { .Err(.InsufficientData { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.cor_matrix(bstats.core.Matrix.zeros(0, 0), .Pearson)? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.cor_matrix(bstats.core.Matrix.zeros(1, 2), .Pearson)? } { .Err(.InsufficientData { .. }) => {}, _ => assert false }
+    match try { bstats.descriptive.cor_matrix(bstats.core.Matrix.filled(3, 2, 1.0), .Pearson)? } { .Err(.ZeroVariance { .. }) => {}, _ => assert false }
+}
+
+test "QA distributions: special functions (8 fns) edge and error cases" {
+    assert close(bstats.distributions.erf(0.0), 0.0, 1e-15)
+    assert close(bstats.distributions.erfc(0.0), 1.0, 1e-15)
+    assert close(bstats.distributions.lgamma(1.0), 0.0, 1e-15)
+    assert close(bstats.distributions.lgamma(5.0), std.f64.ln(24.0), 1e-12)
+    assert bstats.core.is_nan(bstats.distributions.lgamma(std.f64.NAN))
+    assert bstats.distributions.lgamma(-1.0) == std.f64.INFINITY
+    assert close(bstats.distributions.lbeta(2.0, 3.0), -std.f64.ln(12.0), 1e-12)
+    assert bstats.distributions.lbeta(0.0, 1.0) == std.f64.INFINITY
+    assert close(bstats.distributions.digamma(1.0), -0.5772156649015329, 1e-12)
+    assert bstats.core.is_nan(bstats.distributions.digamma(0.0))
+
+    assert close(bstats.distributions.gammainc_lower(2.0, 0.0)?, 0.0, 1e-15)
+    assert close(bstats.distributions.gammainc_upper(2.0, 0.0)?, 1.0, 1e-15)
+    assert close(bstats.distributions.gammainc_lower(2.0, std.f64.INFINITY)?, 1.0, 1e-15)
+    assert close(bstats.distributions.gammainc_upper(2.0, std.f64.INFINITY)?, 0.0, 1e-15)
+    assert close(bstats.distributions.betainc(0.0, 2.0, 3.0)?, 0.0, 1e-15)
+    assert close(bstats.distributions.betainc(1.0, 2.0, 3.0)?, 1.0, 1e-15)
+
+    match try { bstats.distributions.gammainc_lower(0.0, 1.0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.distributions.gammainc_upper(1.0, -1.0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.distributions.gammainc_lower(std.f64.NAN, 1.0)? } { .Err(.NonFinite { .. }) => {}, _ => assert false }
+    match try { bstats.distributions.betainc(-0.1, 1.0, 1.0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.distributions.betainc(0.5, 0.0, 1.0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.distributions.betainc(0.5, 1.0, std.f64.NAN)? } { .Err(.NonFinite { .. }) => {}, _ => assert false }
+}
+
+test "QA distributions: all 34 continuous and 8 discrete functions + tails & errors" {
+    let rng = bstats.core.Rng.from_seed(2026)
+
+    // Normal (6)
+    assert close(bstats.distributions.dnorm_log(0.0, 0.0, 1.0)?, -0.9189385332046727, 1e-12)
+    assert close(bstats.distributions.dnorm(std.f64.INFINITY, 0.0, 1.0)?, 0.0, 1e-15)
+    assert close(bstats.distributions.pnorm(0.0, 0.0, 1.0)?, 0.5, 1e-15)
+    assert close(bstats.distributions.pnorm_upper(0.0, 0.0, 1.0)?, 0.5, 1e-15)
+    assert bstats.distributions.qnorm(0.0, 0.0, 1.0)? == std.f64.NEG_INFINITY
+    assert bstats.distributions.qnorm(1.0, 0.0, 1.0)? == std.f64.INFINITY
+    assert close(bstats.distributions.qnorm(0.5, 2.0, 3.0)?, 2.0, 1e-15)
+    assert bstats.distributions.rnorm(0, 0.0, 1.0, mut rng)?.len() == 0
+    assert bstats.distributions.rnorm(5, 0.0, 1.0, mut rng)?.len() == 5
+
+    // Beta (4)
+    assert close(bstats.distributions.dbeta(-0.5, 2.0, 2.0)?, 0.0, 1e-15)
+    assert close(bstats.distributions.pbeta(0.5, 1.0, 1.0)?, 0.5, 1e-15)
+    assert close(bstats.distributions.qbeta(0.0, 2.0, 3.0)?, 0.0, 1e-15)
+    assert close(bstats.distributions.qbeta(1.0, 2.0, 3.0)?, 1.0, 1e-15)
+    assert bstats.distributions.rbeta(4, 2.0, 3.0, mut rng)?.len() == 4
+
+    // Gamma (4)
+    assert close(bstats.distributions.dgamma(-1.0, 2.0, 1.0)?, 0.0, 1e-15)
+    assert close(bstats.distributions.pgamma(0.0, 2.0, 1.0)?, 0.0, 1e-15)
+    assert bstats.distributions.qgamma(1.0, 2.0, 1.0)? == std.f64.INFINITY
+    assert bstats.distributions.rgamma(4, 0.5, 2.0, mut rng)?.len() == 4
+
+    // Student-t (4)
+    assert close(bstats.distributions.dt(0.0, 1.0)?, 1.0 / std.f64.PI, 1e-12)
+    assert close(bstats.distributions.pt(0.0, 5.0)?, 0.5, 1e-15)
+    assert close(bstats.distributions.qt(0.75, 1.0)?, 1.0, 1e-12)
+    assert close(bstats.distributions.qt(0.5, 2.0)?, 0.0, 1e-12)
+    assert bstats.distributions.rt(4, 5.0, mut rng)?.len() == 4
+
+    // Chi-squared (4)
+    assert close(bstats.distributions.dchisq(-1.0, 2.0)?, 0.0, 1e-15)
+    assert close(bstats.distributions.pchisq(0.0, 3.0)?, 0.0, 1e-15)
+    assert close(bstats.distributions.qchisq(0.0, 3.0)?, 0.0, 1e-15)
+    assert bstats.distributions.rchisq(4, 3.0, mut rng)?.len() == 4
+
+    // F (4)
+    assert close(bstats.distributions.df(0.0, 2.0, 5.0)?, 1.0, 1e-15)
+    assert close(bstats.distributions.pf(0.0, 3.0, 5.0)?, 0.0, 1e-15)
+    assert bstats.distributions.qf(1.0, 3.0, 5.0)? == std.f64.INFINITY
+    assert bstats.distributions.rf(4, 3.0, 5.0, mut rng)?.len() == 4
+
+    // Exponential (4)
+    assert close(bstats.distributions.dexp(0.0, 2.5)?, 2.5, 1e-15)
+    assert close(bstats.distributions.pexp(std.f64.INFINITY, 2.0)?, 1.0, 1e-15)
+    assert close(bstats.distributions.qexp(0.0, 2.0)?, 0.0, 1e-15)
+    assert bstats.distributions.rexp(4, 2.0, mut rng)?.len() == 4
+
+    // Uniform (4)
+    assert close(bstats.distributions.dunif(0.5, 0.0, 2.0)?, 0.5, 1e-15)
+    assert close(bstats.distributions.punif(1.0, 0.0, 2.0)?, 0.5, 1e-15)
+    assert close(bstats.distributions.qunif(0.25, 0.0, 4.0)?, 1.0, 1e-15)
+    assert bstats.distributions.runif(4, -1.0, 1.0, mut rng)?.len() == 4
+
+    // Binomial (4) & Poisson (4)
+    assert close(bstats.distributions.dbinom(0, 5, 0.0)?, 1.0, 1e-15)
+    assert close(bstats.distributions.pbinom(5, 5, 0.5)?, 1.0, 1e-15)
+    assert bstats.distributions.qbinom(0.5, 0, 0.5)? == 0
+    assert bstats.distributions.qbinom(1.0, 5, 0.5)? == 5
+    assert bstats.distributions.rbinom(3, 5, 0.0, mut rng)?[0] == 0
+    assert bstats.distributions.rbinom(3, 200, 0.4, mut rng)?.len() == 3
+
+    assert close(bstats.distributions.dpois(0, 0.0)?, 1.0, 1e-15)
+    assert close(bstats.distributions.ppois(0, 0.0)?, 1.0, 1e-15)
+    assert bstats.distributions.qpois(0.5, 0.0)? == 0
+    assert bstats.distributions.rpois(3, 0.0, mut rng)?[0] == 0
+    assert bstats.distributions.rpois(3, 40.0, mut rng)?.len() == 3
+
+    // Error paths across families
+    match try { bstats.distributions.dnorm(0.0, 0.0, 0.0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.distributions.pnorm(std.f64.NAN, 0.0, 1.0)? } { .Err(.NonFinite { .. }) => {}, _ => assert false }
+    match try { bstats.distributions.pnorm_upper(0.0, std.f64.INFINITY, 1.0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.distributions.qnorm(-0.1, 0.0, 1.0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.distributions.dbeta(0.5, 0.0, 1.0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.distributions.qbeta(1.1, 1.0, 1.0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.distributions.dgamma(1.0, -1.0, 1.0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.distributions.qgamma(0.5, 1.0, 0.0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.distributions.dt(0.0, 0.0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.distributions.qt(0.5, -2.0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.distributions.dchisq(1.0, 0.0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.distributions.df(1.0, 0.0, 1.0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.distributions.dexp(1.0, 0.0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.distributions.dunif(0.0, 2.0, 2.0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.distributions.dbinom(1, 5, 1.2)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.distributions.dpois(1, -0.5)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.distributions.qpois(1.0, 1.0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.distributions.rpois(1, std.f64.NAN, mut rng)? } { .Err(.NonFinite { .. }) => {}, _ => assert false }
+}

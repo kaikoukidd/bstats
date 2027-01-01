@@ -1,0 +1,525 @@
+namespace bstats.regression
+
+@derive(Show)
+pub struct PoissonGlmResult {
+    pub coefficients: Vec<f64>
+    pub se: Vec<f64>
+    pub z_stats: Vec<f64>
+    pub p_values: Vec<f64>
+    pub deviance: f64
+    pub null_deviance: f64
+    pub aic: f64
+    pub fitted: Vec<f64>
+    pub iterations: u64
+    pub converged: bool
+    pub has_intercept: bool
+}
+
+@derive(Show)
+pub struct RlmResult {
+    pub coefficients: Vec<f64>
+    pub se: Vec<f64>
+    pub t_stats: Vec<f64>
+    pub p_values: Vec<f64>
+    pub residuals: Vec<f64>
+    pub fitted: Vec<f64>
+    pub weights: Vec<f64>
+    pub scale: f64
+    pub df_resid: u64
+    pub iterations: u64
+    pub converged: bool
+    pub has_intercept: bool
+}
+
+priv fn poisson_loglik(xd: bstats.core.Matrix, y: [f64], beta: [f64]) -> f64 {
+    let n = xd.rows
+    let p = xd.cols
+    let ll: f64 = 0.0
+    for i in 0..n {
+        let eta: f64 = 0.0
+        let off = i * p
+        for j in 0..p {
+            eta += xd.data[off + j] * beta[j]
+        }
+        let mu = std.f64.exp(std.f64.clamp(eta, -50.0, 50.0))
+        ll += y[i] * eta - mu - bstats.distributions.lgamma(y[i] + 1.0)
+    }
+    ll
+}
+
+priv fn poisson_deviance_from_mu(y: [f64], mu: [f64]) -> f64 {
+    let dev: f64 = 0.0
+    for i in 0..y.len() {
+        let yi = y[i]
+        let mui = std.f64.max(mu[i], 1e-300)
+        if yi > 0.0 {
+            dev += 2.0 * (yi * std.f64.ln(yi / mui) - (yi - mui))
+        } else {
+            dev += 2.0 * mui
+        }
+    }
+    if dev < 0.0 { 0.0 } else { dev }
+}
+
+priv fn poisson_fitted(xd: bstats.core.Matrix, beta: [f64]) -> Vec<f64> {
+    let n = xd.rows
+    let p = xd.cols
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let eta: f64 = 0.0
+        let off = i * p
+        for j in 0..p {
+            eta += xd.data[off + j] * beta[j]
+        }
+        out.push(std.f64.exp(std.f64.clamp(eta, -50.0, 50.0)))
+    }
+    out
+}
+
+priv fn poisson_weighted_qr_step(
+    xd: bstats.core.Matrix,
+    y: [f64],
+    mu: [f64],
+) -> (Vec<f64>, bstats.core.Matrix) fails { bstats.core.StatsError } {
+    let n = xd.rows
+    let p = xd.cols
+    let xw_data: Vec<f64> = Vec.with_capacity(n * p)
+    let zw: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let w = std.f64.max(mu[i], 1e-12)
+        let sw = std.f64.sqrt(w)
+        let off = i * p
+        for j in 0..p {
+            xw_data.push(sw * xd.data[off + j])
+        }
+        zw.push((y[i] - mu[i]) / sw)
+    }
+    let xw = bstats.core.Matrix { rows: n, cols: p, data: xw_data }
+    let qr_res = bstats.linalg.qr(xw)?
+    let max_d: f64 = 0.0
+    let min_d: f64 = std.f64.INFINITY
+    for j in 0..p {
+        let d = std.f64.abs(qr_res.r.data[j * p + j])
+        if d > max_d { max_d = d }
+        if d < min_d { min_d = d }
+    }
+    if max_d == 0.0 || min_d <= 1e-12 * max_d {
+        fail bstats.core.StatsError.SingularMatrix {
+            context: "glm_poisson: Fisher information matrix is singular",
+        }
+    }
+    let qty: Vec<f64> = Vec.with_capacity(p)
+    for j in 0..p {
+        let acc: f64 = 0.0
+        for i in 0..n {
+            acc += qr_res.q.data[i * p + j] * zw[i]
+        }
+        qty.push(acc)
+    }
+    let delta = back_substitute_upper(qr_res.r, qty)
+    (delta, qr_res.r)
+}
+
+/// Poisson GLM with log link fitted by IRLS (matching stats::glm(family = poisson())).
+pub fn glm_poisson(
+    x: bstats.core.Matrix,
+    y: [f64],
+    add_intercept: bool,
+    max_iter: u64,
+    tol: f64,
+) -> PoissonGlmResult fails { bstats.core.StatsError } {
+    if x.rows == 0 || x.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "glm_poisson" }
+    }
+    if x.rows != y.len() {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: x.rows,
+            cols_a: x.cols,
+            rows_b: y.len(),
+            cols_b: 1,
+        }
+    }
+    bstats.core.check_matrix_finite(x, "glm_poisson: x")?
+    bstats.core.check_finite(y, "glm_poisson: y")?
+    if max_iter == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "max_iter",
+            message: "max_iter must be >= 1",
+        }
+    }
+    if !std.f64.is_finite(tol) || tol <= 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "tol",
+            message: "tol must be finite and > 0",
+        }
+    }
+    for yi in y {
+        if yi < 0.0 {
+            fail bstats.core.StatsError.OutOfRange {
+                param: "y",
+                message: "Poisson response values must be >= 0",
+            }
+        }
+    }
+
+    let n = x.rows
+    let p_eff = if add_intercept { x.cols + 1 } else { x.cols }
+    if n < p_eff {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: p_eff,
+            got: n,
+            context: "glm_poisson",
+        }
+    }
+
+    let xd = build_design_matrix(x, add_intercept)
+    let qr_x = bstats.linalg.qr(xd)?
+    let max_rx: f64 = 0.0
+    let min_rx: f64 = std.f64.INFINITY
+    for j in 0..p_eff {
+        let d = std.f64.abs(qr_x.r.data[j * p_eff + j])
+        if d > max_rx { max_rx = d }
+        if d < min_rx { min_rx = d }
+    }
+    if max_rx == 0.0 || min_rx <= 1e-12 * max_rx {
+        fail bstats.core.StatsError.SingularMatrix {
+            context: "glm_poisson: design matrix is rank-deficient",
+        }
+    }
+
+    let y_bar = bstats.descriptive.mean(y)?
+    let null_mu: Vec<f64> = if add_intercept {
+        Vec.filled(n, std.f64.max(y_bar, 1e-300))
+    } else {
+        Vec.filled(n, 1.0)
+    }
+    let null_deviance = poisson_deviance_from_mu(y, null_mu)
+
+    let beta: Vec<f64> = Vec.filled(p_eff, 0.0)
+    if add_intercept && y_bar > 0.0 {
+        beta[0] = std.f64.ln(y_bar)
+    }
+    let ll_cur = poisson_loglik(xd, y, beta)
+    let mu_cur = poisson_fitted(xd, beta)
+    let dev_cur = poisson_deviance_from_mu(y, mu_cur)
+    let converged = false
+    let iters: u64 = 0
+
+    loop (iter: u64 = 0) {
+        if iter >= max_iter {
+            iters = iter
+            break
+        }
+        let (delta, _) = poisson_weighted_qr_step(xd, y, mu_cur)?
+        let max_delta: f64 = 0.0
+        for d in delta {
+            let ad = std.f64.abs(d)
+            if ad > max_delta { max_delta = ad }
+        }
+        if max_delta == 0.0 {
+            iters = iter
+            converged = true
+            break
+        }
+
+        let alpha: f64 = 1.0
+        let accepted = false
+        let beta_next: Vec<f64> = Vec.filled(p_eff, 0.0)
+        let ll_next = ll_cur
+        for _ in 0..60 {
+            for j in 0..p_eff {
+                beta_next[j] = beta[j] + alpha * delta[j]
+            }
+            let cand_ll = poisson_loglik(xd, y, beta_next)
+            if std.f64.is_finite(cand_ll) && cand_ll >= ll_cur - 1e-13 * (1.0 + std.f64.abs(ll_cur)) {
+                ll_next = cand_ll
+                accepted = true
+                break
+            }
+            alpha *= 0.5
+            if alpha * max_delta < 1e-16 {
+                break
+            }
+        }
+        if !accepted {
+            iters = iter
+            break
+        }
+
+        let mu_next = poisson_fitted(xd, beta_next)
+        let dev_next = poisson_deviance_from_mu(y, mu_next)
+        let dev_rel = std.f64.abs(dev_next - dev_cur) / (0.1 + std.f64.abs(dev_next))
+        let max_step: f64 = 0.0
+        let max_b: f64 = 0.0
+        for j in 0..p_eff {
+            let st = std.f64.abs(beta_next[j] - beta[j])
+            if st > max_step { max_step = st }
+            let ab = std.f64.abs(beta_next[j])
+            if ab > max_b { max_b = ab }
+        }
+
+        beta = beta_next
+        mu_cur = mu_next
+        ll_cur = ll_next
+        dev_cur = dev_next
+        iters = iter + 1
+
+        if dev_rel < tol && max_step < tol * (1.0 + max_b) {
+            converged = true
+            break
+        }
+        continue(iter + 1)
+    }
+
+    let (_, r_fisher) = poisson_weighted_qr_step(xd, y, mu_cur)?
+    let cov_diag = xtx_inv_diag_from_r(r_fisher)
+    let aic = -2.0 * ll_cur + 2.0 * p_eff.to_f64()
+
+    let se: Vec<f64> = Vec.with_capacity(p_eff)
+    let z_stats: Vec<f64> = Vec.with_capacity(p_eff)
+    let p_values: Vec<f64> = Vec.with_capacity(p_eff)
+    for j in 0..p_eff {
+        let sej = std.f64.sqrt(cov_diag[j])
+        se.push(sej)
+        let zj = if sej > 0.0 { beta[j] / sej } else { 0.0 }
+        z_stats.push(zj)
+        let pv = if zj == 0.0 {
+            1.0
+        } else {
+            let tail = bstats.distributions.pnorm(-std.f64.abs(zj), 0.0, 1.0)?
+            std.f64.clamp(2.0 * tail, 0.0, 1.0)
+        }
+        p_values.push(pv)
+    }
+
+    PoissonGlmResult {
+        coefficients: beta,
+        se,
+        z_stats,
+        p_values,
+        deviance: dev_cur,
+        null_deviance,
+        aic,
+        fitted: mu_cur,
+        iterations: iters,
+        converged,
+        has_intercept: add_intercept,
+    }
+}
+
+/// Predict expected counts exp(X_new * beta) for a fitted Poisson GLM.
+pub fn glm_poisson_predict(
+    model: PoissonGlmResult,
+    x_new: bstats.core.Matrix,
+) -> Vec<f64> fails { bstats.core.StatsError } {
+    if x_new.rows == 0 || x_new.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "glm_poisson_predict" }
+    }
+    bstats.core.check_matrix_finite(x_new, "glm_poisson_predict")?
+    let n_coefs = model.coefficients.len()
+    let exp_cols = if model.has_intercept { n_coefs - 1 } else { n_coefs }
+    if x_new.cols != exp_cols {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: x_new.rows,
+            cols_a: x_new.cols,
+            rows_b: exp_cols,
+            cols_b: 1,
+        }
+    }
+    let xd = build_design_matrix(x_new, model.has_intercept)
+    poisson_fitted(xd, model.coefficients)
+}
+
+/// Robust linear regression (Huber M-estimator) via IRLS with MAD scale
+/// and MASS:::summary.rlm standard errors.
+pub fn rlm(
+    x: bstats.core.Matrix,
+    y: [f64],
+    add_intercept: bool,
+    k: f64,
+    max_iter: u64,
+    tol: f64,
+) -> RlmResult fails { bstats.core.StatsError } {
+    if x.rows == 0 || x.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "rlm" }
+    }
+    if x.rows != y.len() {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: x.rows,
+            cols_a: x.cols,
+            rows_b: y.len(),
+            cols_b: 1,
+        }
+    }
+    bstats.core.check_matrix_finite(x, "rlm: x")?
+    bstats.core.check_finite(y, "rlm: y")?
+    if !std.f64.is_finite(k) || k <= 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "k",
+            message: "Huber tuning constant k must be finite and > 0",
+        }
+    }
+    if max_iter == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "max_iter",
+            message: "max_iter must be >= 1",
+        }
+    }
+    if !std.f64.is_finite(tol) || tol <= 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "tol",
+            message: "tol must be finite and > 0",
+        }
+    }
+
+    let n = x.rows
+    let xd = build_design_matrix(x, add_intercept)
+    let p = xd.cols
+    if n <= p {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: p + 1,
+            got: n,
+            context: "rlm",
+        }
+    }
+
+    let init = ols(x, y, add_intercept)?
+    let beta = init.coefficients.clone()
+    let resid = init.residuals.clone()
+    let weights: Vec<f64> = Vec.filled(n, 1.0)
+    let scale: f64 = 1.0
+    let converged = false
+    let iters: u64 = 0
+
+    for it in 1..=max_iter {
+        iters = it
+        let abs_r: Vec<f64> = Vec.with_capacity(n)
+        for e in resid {
+            abs_r.push(std.f64.abs(e))
+        }
+        let med_abs = bstats.descriptive.median(abs_r)?
+        scale = med_abs / 0.6745
+        if scale <= 1e-14 {
+            converged = true
+            break
+        }
+        for i in 0..n {
+            let u = std.f64.abs(resid[i]) / scale
+            weights[i] = if u <= k { 1.0 } else { k / u }
+        }
+
+        let xw_data: Vec<f64> = Vec.with_capacity(n * p)
+        let yw: Vec<f64> = Vec.with_capacity(n)
+        for i in 0..n {
+            let sw = std.f64.sqrt(weights[i])
+            let off = i * p
+            for j in 0..p {
+                xw_data.push(sw * xd.data[off + j])
+            }
+            yw.push(sw * y[i])
+        }
+        let xw = bstats.core.Matrix { rows: n, cols: p, data: xw_data }
+        let qr_w = bstats.linalg.qr(xw)?
+        let qty: Vec<f64> = Vec.with_capacity(p)
+        for j in 0..p {
+            let acc: f64 = 0.0
+            for i in 0..n {
+                acc += qr_w.q.data[i * p + j] * yw[i]
+            }
+            qty.push(acc)
+        }
+        let beta_new = back_substitute_upper(qr_w.r, qty)
+        let fitted_new = bstats.linalg.matvec(xd, beta_new)?
+        let resid_new: Vec<f64> = Vec.with_capacity(n)
+        let num_d: f64 = 0.0
+        let den_d: f64 = 0.0
+        for i in 0..n {
+            let d = resid[i] - (y[i] - fitted_new[i])
+            num_d += d * d
+            den_d += resid[i] * resid[i]
+            resid_new.push(y[i] - fitted_new[i])
+        }
+        beta = beta_new
+        resid = resid_new
+        let rel = std.f64.sqrt(num_d / std.f64.max(den_d, 1e-20))
+        if rel < tol {
+            converged = true
+            break
+        }
+    }
+
+    let fitted = bstats.linalg.matvec(xd, beta)?
+    let abs_r_f: Vec<f64> = Vec.with_capacity(n)
+    for e in resid { abs_r_f.push(std.f64.abs(e)) }
+    let med_abs_f = bstats.descriptive.median(abs_r_f)?
+    scale = med_abs_f / 0.6745
+
+    let df_resid = n - p
+    let df_f = df_resid.to_f64()
+    let nf = n.to_f64()
+
+    // Exact MASS:::summary.rlm standard error formula (method = "XtX")
+    let stddev: f64 = 0.0
+    if scale > 1e-14 {
+        let s_acc: f64 = 0.0
+        let psip: Vec<f64> = Vec.with_capacity(n)
+        let psip_sum: f64 = 0.0
+        for i in 0..n {
+            let u = resid[i] / scale
+            let au = std.f64.abs(u)
+            let w_psi = if au <= k { 1.0 } else { k / au }
+            let rw = resid[i] * w_psi
+            s_acc += rw * rw
+            let pp = if au <= k { 1.0 } else { 0.0 }
+            psip.push(pp)
+            psip_sum += pp
+        }
+        let s_val = s_acc / df_f
+        let mn = psip_sum / nf
+        let var_pp: f64 = 0.0
+        if n > 1 {
+            for pp in psip {
+                let d = pp - mn
+                var_pp += d * d
+            }
+            var_pp /= (nf - 1.0)
+        }
+        if mn > 1e-12 {
+            let kappa = 1.0 + p.to_f64() * var_pp / (nf * mn * mn)
+            stddev = std.f64.sqrt(s_val) * (kappa / mn)
+        }
+    }
+
+    let xtx_diag = init.xtx_inv.diag()
+    let se: Vec<f64> = Vec.with_capacity(p)
+    let t_stats: Vec<f64> = Vec.with_capacity(p)
+    let p_values: Vec<f64> = Vec.with_capacity(p)
+    for j in 0..p {
+        let sej = std.f64.sqrt(std.f64.max(0.0, xtx_diag[j])) * stddev
+        se.push(sej)
+        let tj = if sej > 0.0 { beta[j] / sej } else { 0.0 }
+        t_stats.push(tj)
+        let pv = if tj == 0.0 {
+            1.0
+        } else {
+            let tail = bstats.distributions.pt(-std.f64.abs(tj), df_f)?
+            std.f64.clamp(2.0 * tail, 0.0, 1.0)
+        }
+        p_values.push(pv)
+    }
+
+    RlmResult {
+        coefficients: beta,
+        se,
+        t_stats,
+        p_values,
+        residuals: resid,
+        fitted,
+        weights,
+        scale,
+        df_resid,
+        iterations: iters,
+        converged,
+        has_intercept: add_intercept,
+    }
+}

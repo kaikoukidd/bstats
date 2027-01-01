@@ -1,0 +1,583 @@
+namespace bstats.regression
+
+@derive(Show)
+pub struct VifResult {
+    pub vif: Vec<f64>
+    pub tolerance: Vec<f64>
+    pub r_squared: Vec<f64>
+}
+
+@derive(Show)
+pub struct ConfIntResult {
+    pub lower: Vec<f64>
+    pub upper: Vec<f64>
+    pub level: f64
+    pub t_crit: f64
+}
+
+@derive(Copy, Eq, Show)
+pub enum HcType {
+    HC0
+    HC1
+    HC2
+    HC3
+}
+
+@derive(Copy, Eq, Show)
+pub enum HacCorrection {
+    None
+    SmallSample
+}
+
+@derive(Show)
+pub struct CoefTestResult {
+    pub coefficients: Vec<f64>
+    pub se: Vec<f64>
+    pub t_stats: Vec<f64>
+    pub p_values: Vec<f64>
+    pub df: u64
+}
+
+@derive(Show)
+pub struct Ar1FglsResult {
+    pub model: OlsResult
+    pub rho: f64
+    pub iterations: u64
+    pub converged: bool
+    pub dw_orig: f64
+    pub dw_transformed: f64
+    pub orig_residuals: Vec<f64>
+}
+
+priv fn eco_design_matrix(x: bstats.core.Matrix, add_intercept: bool) -> bstats.core.Matrix {
+    if !add_intercept {
+        return bstats.core.Matrix {
+            rows: x.rows,
+            cols: x.cols,
+            data: x.data.clone(),
+        }
+    }
+    let n = x.rows
+    let p = x.cols
+    let p_eff = p + 1
+    let data: Vec<f64> = Vec.with_capacity(n * p_eff)
+    for r in 0..n {
+        data.push(1.0)
+        let row_off = r * p
+        for c in 0..p {
+            data.push(x.data[row_off + c])
+        }
+    }
+    bstats.core.Matrix { rows: n, cols: p_eff, data }
+}
+
+priv fn dw_stat_from_resid(e: [f64]) -> f64 {
+    let ss_res: f64 = 0.0
+    for v in e {
+        ss_res += v * v
+    }
+    if ss_res <= 0.0 {
+        return 0.0
+    }
+    let ss_diff: f64 = 0.0
+    for t in 1..e.len() {
+        let d = e[t] - e[t - 1]
+        ss_diff += d * d
+    }
+    ss_diff / ss_res
+}
+
+priv fn ar1_rho_from_resid(e: [f64]) -> f64 {
+    let num: f64 = 0.0
+    let den: f64 = 0.0
+    for t in 0..e.len() {
+        den += e[t] * e[t]
+        if t > 0 {
+            num += e[t] * e[t - 1]
+        }
+    }
+    if den <= 0.0 { 0.0 } else { num / den }
+}
+
+/// Variance Inflation Factor (VIF), tolerance, and auxiliary R^2 for each predictor column.
+/// Matches car::vif on a linear model with intercept.
+pub fn vif(x: bstats.core.Matrix) -> VifResult fails { bstats.core.StatsError } {
+    if x.rows == 0 || x.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "vif" }
+    }
+    bstats.core.check_matrix_finite(x, "vif")?
+    if x.cols < 2 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "x",
+            message: "vif requires at least 2 predictor columns",
+        }
+    }
+    if x.rows <= x.cols + 1 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: x.cols + 2,
+            got: x.rows,
+            context: "vif",
+        }
+    }
+
+    let n = x.rows
+    let p = x.cols
+    let vifs: Vec<f64> = Vec.with_capacity(p)
+    let tols: Vec<f64> = Vec.with_capacity(p)
+    let r2s: Vec<f64> = Vec.with_capacity(p)
+
+    for j in 0..p {
+        let y_j: Vec<f64> = Vec.with_capacity(n)
+        let other_data: Vec<f64> = Vec.with_capacity(n * (p - 1))
+        for r in 0..n {
+            y_j.push(x.get(r, j))
+            for c in 0..p {
+                if c != j {
+                    other_data.push(x.get(r, c))
+                }
+            }
+        }
+        let x_other = bstats.core.Matrix.from_vec(n, p - 1, move other_data)?
+        let aux = ols(x_other, y_j, true)?
+        let r2 = aux.r_squared
+        let tol = 1.0 - r2
+        if tol <= 1e-15 {
+            fail bstats.core.StatsError.SingularMatrix {
+                context: "vif: predictor is perfectly collinear with remaining columns",
+            }
+        }
+        r2s.push(r2)
+        tols.push(tol)
+        vifs.push(1.0 / tol)
+    }
+
+    VifResult {
+        vif: vifs,
+        tolerance: tols,
+        r_squared: r2s,
+    }
+}
+
+/// Two-sided Student-t confidence intervals for OLS coefficients matching stats::confint.
+pub fn confint(model: OlsResult, level: f64) -> ConfIntResult fails { bstats.core.StatsError } {
+    if model.coefficients.len() == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "confint" }
+    }
+    if model.coefficients.len() != model.se.len() {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: model.coefficients.len(),
+            got: model.se.len(),
+            context: "confint",
+        }
+    }
+    bstats.core.check_finite(model.coefficients, "confint: coefficients")?
+    bstats.core.check_finite(model.se, "confint: se")?
+    if model.df_resid == 0 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 1,
+            got: 0,
+            context: "confint: df_resid must be >= 1",
+        }
+    }
+    if !std.f64.is_finite(level) || level <= 0.0 || level >= 1.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "level",
+            message: "level must be strictly inside (0, 1)",
+        }
+    }
+
+    let t_crit = bstats.distributions.qt(0.5 + 0.5 * level, model.df_resid.to_f64())?
+    let p = model.coefficients.len()
+    let lower: Vec<f64> = Vec.with_capacity(p)
+    let upper: Vec<f64> = Vec.with_capacity(p)
+    for j in 0..p {
+        let margin = t_crit * model.se[j]
+        lower.push(model.coefficients[j] - margin)
+        upper.push(model.coefficients[j] + margin)
+    }
+
+    ConfIntResult {
+        lower,
+        upper,
+        level,
+        t_crit,
+    }
+}
+
+priv fn sandwich_product(
+    bread: bstats.core.Matrix,
+    meat: bstats.core.Matrix,
+) -> bstats.core.Matrix fails { bstats.core.StatsError } {
+    let bm = bstats.linalg.matmul(bread, meat)?
+    bstats.linalg.matmul(bm, bread)?
+}
+
+/// Huber-White heteroscedasticity-consistent covariance estimator (HC0, HC1, HC2, HC3).
+/// Matches sandwich::vcovHC for OLS models.
+pub fn vcov_hc(
+    x: bstats.core.Matrix,
+    residuals: [f64],
+    add_intercept: bool,
+    kind: HcType,
+) -> bstats.core.Matrix fails { bstats.core.StatsError } {
+    if x.rows == 0 || x.cols == 0 || residuals.len() == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "vcov_hc" }
+    }
+    if x.rows != residuals.len() {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: x.rows,
+            cols_a: x.cols,
+            rows_b: residuals.len(),
+            cols_b: 1,
+        }
+    }
+    bstats.core.check_matrix_finite(x, "vcov_hc: x")?
+    bstats.core.check_finite(residuals, "vcov_hc: residuals")?
+
+    let n = x.rows
+    let xd = eco_design_matrix(x, add_intercept)
+    let p = xd.cols
+    if n <= p {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: p + 1,
+            got: n,
+            context: "vcov_hc",
+        }
+    }
+
+    let bread = bstats.linalg.inv(bstats.linalg.xtx(xd))?
+    let meat = bstats.core.Matrix.zeros(p, p)
+
+    let hc1_scale = n.to_f64() / (n - p).to_f64()
+    for t in 0..n {
+        let e2 = residuals[t] * residuals[t]
+        let w = match kind {
+            .HC0 => e2,
+            .HC1 => hc1_scale * e2,
+            .HC2 => {
+                let h_t: f64 = 0.0
+                for i in 0..p {
+                    let xti = xd.get(t, i)
+                    for j in 0..p {
+                        h_t += xti * bread.get(i, j) * xd.get(t, j)
+                    }
+                }
+                let omh = 1.0 - h_t
+                if omh <= 1e-14 {
+                    fail bstats.core.StatsError.SingularMatrix {
+                        context: "vcov_hc: leverage equals 1",
+                    }
+                }
+                e2 / omh
+            },
+            .HC3 => {
+                let h_t: f64 = 0.0
+                for i in 0..p {
+                    let xti = xd.get(t, i)
+                    for j in 0..p {
+                        h_t += xti * bread.get(i, j) * xd.get(t, j)
+                    }
+                }
+                let omh = 1.0 - h_t
+                if omh <= 1e-14 {
+                    fail bstats.core.StatsError.SingularMatrix {
+                        context: "vcov_hc: leverage equals 1",
+                    }
+                }
+                e2 / (omh * omh)
+            },
+        }
+        for i in 0..p {
+            let xti = xd.get(t, i)
+            for j in 0..p {
+                meat.set(i, j, meat.get(i, j) + w * xti * xd.get(t, j))
+            }
+        }
+    }
+
+    sandwich_product(bread, meat)?
+}
+
+/// Newey-West HAC covariance estimator with Bartlett kernel.
+/// Matches sandwich::NeweyWest(..., prewhite = FALSE, lag = L, adjust = ...).
+pub fn vcov_hac(
+    x: bstats.core.Matrix,
+    residuals: [f64],
+    add_intercept: bool,
+    max_lag: Option<u64>,
+    correction: HacCorrection,
+) -> bstats.core.Matrix fails { bstats.core.StatsError } {
+    if x.rows == 0 || x.cols == 0 || residuals.len() == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "vcov_hac" }
+    }
+    if x.rows != residuals.len() {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: x.rows,
+            cols_a: x.cols,
+            rows_b: residuals.len(),
+            cols_b: 1,
+        }
+    }
+    bstats.core.check_matrix_finite(x, "vcov_hac: x")?
+    bstats.core.check_finite(residuals, "vcov_hac: residuals")?
+
+    let n = x.rows
+    let xd = eco_design_matrix(x, add_intercept)
+    let p = xd.cols
+    if n <= p {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: p + 1,
+            got: n,
+            context: "vcov_hac",
+        }
+    }
+
+    let lag = match max_lag {
+        .Some(lv) => {
+            if lv >= n {
+                fail bstats.core.StatsError.OutOfRange {
+                    param: "max_lag",
+                    message: "max_lag must be < number of observations",
+                }
+            }
+            lv
+        },
+        .None => {
+            let auto_l = std.f64.floor(4.0 * std.f64.pow(n.to_f64() / 100.0, 2.0 / 9.0)).to_u64()
+            if auto_l >= n { n - 1 } else { auto_l }
+        },
+    }
+
+    let bread = bstats.linalg.inv(bstats.linalg.xtx(xd))?
+    let meat = bstats.core.Matrix.zeros(p, p)
+
+    for t in 0..n {
+        let e2 = residuals[t] * residuals[t]
+        for i in 0..p {
+            let xti = xd.get(t, i)
+            for j in 0..p {
+                meat.set(i, j, meat.get(i, j) + e2 * xti * xd.get(t, j))
+            }
+        }
+    }
+
+    for l in 1..=lag {
+        let w = 1.0 - l.to_f64() / (lag + 1).to_f64()
+        for t in l..n {
+            let ee = w * residuals[t] * residuals[t - l]
+            for i in 0..p {
+                let xti = xd.get(t, i)
+                let xli = xd.get(t - l, i)
+                for j in 0..p {
+                    let sym_term = xti * xd.get(t - l, j) + xli * xd.get(t, j)
+                    meat.set(i, j, meat.get(i, j) + ee * sym_term)
+                }
+            }
+        }
+    }
+
+    let vcov = sandwich_product(bread, meat)?
+    match correction {
+        .None => vcov,
+        .SmallSample => bstats.linalg.mat_scale(vcov, n.to_f64() / (n - p).to_f64()),
+    }
+}
+
+/// Coefficient hypothesis tests using a supplied variance-covariance matrix.
+/// Matches lmtest::coeftest(model, vcov = ..., df = model.df_resid).
+pub fn coef_test(
+    model: OlsResult,
+    vcov: bstats.core.Matrix,
+) -> CoefTestResult fails { bstats.core.StatsError } {
+    let p = model.coefficients.len()
+    if p == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "coef_test" }
+    }
+    if !vcov.is_square() || vcov.rows != p {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: vcov.rows,
+            cols_a: vcov.cols,
+            rows_b: p,
+            cols_b: p,
+        }
+    }
+    bstats.core.check_finite(model.coefficients, "coef_test: coefficients")?
+    bstats.core.check_matrix_finite(vcov, "coef_test: vcov")?
+    if model.df_resid == 0 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 1,
+            got: 0,
+            context: "coef_test: df_resid must be >= 1",
+        }
+    }
+
+    let df_f = model.df_resid.to_f64()
+    let se: Vec<f64> = Vec.with_capacity(p)
+    let t_stats: Vec<f64> = Vec.with_capacity(p)
+    let p_values: Vec<f64> = Vec.with_capacity(p)
+
+    for j in 0..p {
+        let vj = vcov.get(j, j)
+        if vj < 0.0 {
+            fail bstats.core.StatsError.NotPositiveDefinite {
+                context: "coef_test: negative variance on diagonal",
+            }
+        }
+        let sej = std.f64.sqrt(vj)
+        se.push(sej)
+        let bj = model.coefficients[j]
+        let tj = if sej > 0.0 {
+            bj / sej
+        } else if bj > 0.0 {
+            std.f64.INFINITY
+        } else if bj < 0.0 {
+            std.f64.NEG_INFINITY
+        } else {
+            0.0
+        }
+        t_stats.push(tj)
+        let pv = if !std.f64.is_finite(tj) {
+            0.0
+        } else if tj == 0.0 {
+            1.0
+        } else {
+            let tail = bstats.distributions.pt(-std.f64.abs(tj), df_f)?
+            std.f64.clamp(2.0 * tail, 0.0, 1.0)
+        }
+        p_values.push(pv)
+    }
+
+    CoefTestResult {
+        coefficients: model.coefficients.clone(),
+        se,
+        t_stats,
+        p_values,
+        df: model.df_resid,
+    }
+}
+
+priv fn fit_ar1_fgls_impl(
+    x: bstats.core.Matrix,
+    y: [f64],
+    max_iter: u64,
+    tol: f64,
+    keep_first: bool,
+) -> Ar1FglsResult fails { bstats.core.StatsError } {
+    let ctx = if keep_first { "prais_winsten" } else { "cochrane_orcutt" }
+    if x.rows == 0 || x.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: ctx }
+    }
+    if x.rows != y.len() {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: x.rows,
+            cols_a: x.cols,
+            rows_b: y.len(),
+            cols_b: 1,
+        }
+    }
+    bstats.core.check_matrix_finite(x, ctx)?
+    bstats.core.check_finite(y, ctx)?
+    if max_iter == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "max_iter",
+            message: "max_iter must be >= 1",
+        }
+    }
+    if !std.f64.is_finite(tol) || tol <= 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "tol",
+            message: "tol must be finite and > 0",
+        }
+    }
+
+    let n = x.rows
+    let min_req = if keep_first { x.cols + 2 } else { x.cols + 3 }
+    if n < min_req {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: min_req,
+            got: n,
+            context: ctx,
+        }
+    }
+
+    let init_ols = ols(x, y, true)?
+    let dw_orig = dw_stat_from_resid(init_ols.residuals)
+    let x_i = eco_design_matrix(x, true)
+    let p_eff = x_i.cols
+    let rho = std.f64.clamp(ar1_rho_from_resid(init_ols.residuals), -0.999, 0.999)
+
+    let iters: u64 = 0
+    let converged = false
+    let last_model = move init_ols
+    let last_orig_e: Vec<f64> = last_model.residuals.clone()
+
+    for it in 1..=max_iter {
+        iters = it
+        let m_obs = if keep_first { n } else { n - 1 }
+        let x_data: Vec<f64> = Vec.with_capacity(m_obs * p_eff)
+        let y_tr: Vec<f64> = Vec.with_capacity(m_obs)
+        if keep_first {
+            let w0 = std.f64.sqrt(1.0 - rho * rho)
+            y_tr.push(w0 * y[0])
+            for c in 0..p_eff {
+                x_data.push(w0 * x_i.get(0, c))
+            }
+        }
+        for t in 1..n {
+            y_tr.push(y[t] - rho * y[t - 1])
+            for c in 0..p_eff {
+                x_data.push(x_i.get(t, c) - rho * x_i.get(t - 1, c))
+            }
+        }
+        let x_tr = bstats.core.Matrix.from_vec(m_obs, p_eff, move x_data)?
+        let m = ols(x_tr, y_tr, false)?
+        let fitted_orig = bstats.linalg.matvec(x_i, m.coefficients)?
+        let orig_e: Vec<f64> = Vec.with_capacity(n)
+        for t in 0..n {
+            orig_e.push(y[t] - fitted_orig[t])
+        }
+        let rho_new = std.f64.clamp(ar1_rho_from_resid(orig_e), -0.999, 0.999)
+        let delta = std.f64.abs(rho_new - rho)
+
+        last_model = move m
+        last_orig_e = move orig_e
+        rho = rho_new
+        if delta < tol {
+            converged = true
+            break
+        }
+    }
+
+    last_model.has_intercept = true
+    let dw_tr = dw_stat_from_resid(last_model.residuals)
+
+    Ar1FglsResult {
+        model: last_model,
+        rho,
+        iterations: iters,
+        converged,
+        dw_orig,
+        dw_transformed: dw_tr,
+        orig_residuals: last_orig_e,
+    }
+}
+
+/// Iterated Prais-Winsten FGLS estimator for linear regression with AR(1) errors (retains t = 0).
+pub fn prais_winsten(
+    x: bstats.core.Matrix,
+    y: [f64],
+    max_iter: u64,
+    tol: f64,
+) -> Ar1FglsResult fails { bstats.core.StatsError } {
+    fit_ar1_fgls_impl(x, y, max_iter, tol, true)?
+}
+
+/// Iterated Cochrane-Orcutt FGLS estimator for linear regression with AR(1) errors (drops t = 0).
+pub fn cochrane_orcutt(
+    x: bstats.core.Matrix,
+    y: [f64],
+    max_iter: u64,
+    tol: f64,
+) -> Ar1FglsResult fails { bstats.core.StatsError } {
+    fit_ar1_fgls_impl(x, y, max_iter, tol, false)?
+}

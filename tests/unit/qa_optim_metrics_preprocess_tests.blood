@@ -1,0 +1,238 @@
+namespace bstats.qa_optim_metrics_preprocess_tests
+
+priv fn close(a: f64, b: f64, tol: f64) -> bool {
+    bstats.core.approx_eq(a, b, tol, tol)
+}
+
+test "QA optim: all 9 public functions, normal, edge, and error paths" {
+    // 1D quadratic f(x) = (x - 3)^2
+    let x0: [f64; 1] = [0.0]
+    let g = bstats.optim.grad_fd([3.0], 1e-6, { p => (p[0] - 3.0) * (p[0] - 3.0) })
+    assert close(g[0], 0.0, 1e-8)
+
+    let h = bstats.optim.hessian_fd([3.0], 1e-5, { p => (p[0] - 3.0) * (p[0] - 3.0) })
+    assert h.rows == 1 && h.cols == 1 && close(h.get(0, 0), 2.0, 1e-5)
+
+    let opts = bstats.optim.OptimOptions {
+        max_iter: 200,
+        tol: 1e-8,
+        grad_tol: 1e-7,
+        step_size: 1e-6,
+    }
+    let nm = bstats.optim.nelder_mead(x0, opts, { p => (p[0] - 3.0) * (p[0] - 3.0) })?
+    assert nm.converged && close(nm.params[0], 3.0, 1e-5)
+
+    let nmf = bstats.optim.nelder_mead_fallible(x0, opts, { p =>
+        if p[0] > 10.0 {
+            .Err(bstats.core.StatsError.OutOfRange { param: "x", message: "too big" })
+        } else {
+            .Ok((p[0] - 3.0) * (p[0] - 3.0))
+        }
+    })?
+    assert nmf.converged && close(nmf.params[0], 3.0, 1e-5)
+
+    let bf = bstats.optim.bfgs(x0, opts, { p => (p[0] - 3.0) * (p[0] - 3.0) })?
+    assert bf.converged && close(bf.params[0], 3.0, 1e-6)
+
+    let bfg = bstats.optim.bfgs_grad(
+        x0,
+        opts,
+        { p => (p[0] - 3.0) * (p[0] - 3.0) },
+        { p => [2.0 * (p[0] - 3.0)] },
+    )?
+    assert bfg.converged && close(bfg.params[0], 3.0, 1e-8)
+
+    let bff = bstats.optim.bfgs_fallible(x0, opts, { p =>
+        if p[0] < -5.0 {
+            .Err(bstats.core.StatsError.OutOfRange { param: "x", message: "too small" })
+        } else {
+            .Ok((p[0] - 3.0) * (p[0] - 3.0))
+        }
+    })?
+    assert bff.converged && close(bff.params[0], 3.0, 1e-6)
+
+    // mle_maximize & mle_se: loglik(mu) = -0.5 * 4 * (mu - 2)^2 -> max at 2, H_neg = [[4]], SE = 0.5
+    let mle = bstats.optim.mle_maximize([0.0], opts, { p => -2.0 * (p[0] - 2.0) * (p[0] - 2.0) })?
+    assert mle.converged && close(mle.params[0], 2.0, 1e-6) && close(mle.value, 0.0, 1e-10)
+    let se = bstats.optim.mle_se(mle.params, { p => -2.0 * (p[0] - 2.0) * (p[0] - 2.0) })?
+    assert se.len() == 1 && close(se[0], 0.5, 1e-4)
+
+    // Edge: max_iter = 0 yields converged = false without error
+    let opts0 = bstats.optim.OptimOptions { max_iter: 0, tol: 1e-8, grad_tol: 1e-7, step_size: 1e-6 }
+    let nm0 = bstats.optim.nelder_mead([5.0], opts0, { p => p[0] * p[0] })?
+    assert !nm0.converged && nm0.iterations == 0
+    let bf0 = bstats.optim.bfgs([5.0], opts0, { p => p[0] * p[0] })?
+    assert !bf0.converged && bf0.iterations == 0
+
+    // Error paths: EmptyInput, ContainsNan, NonFinite, OutOfRange, InvalidLength, NotPositiveDefinite
+    let emp: [f64; 0] = []
+    match try { bstats.optim.nelder_mead(emp, opts, { p => p[0] })? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.optim.bfgs(emp, opts, { p => p[0] })? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.optim.mle_maximize(emp, opts, { p => p[0] })? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.optim.mle_se(emp, { p => p[0] })? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+
+    match try { bstats.optim.nelder_mead([std.f64.NAN], opts, { p => p[0] })? } { .Err(.ContainsNan { .. }) => {}, _ => assert false }
+    match try { bstats.optim.bfgs([std.f64.INFINITY], opts, { p => p[0] })? } { .Err(.NonFinite { .. }) => {}, _ => assert false }
+
+    let bad_tol = bstats.optim.OptimOptions { max_iter: 10, tol: 0.0, grad_tol: 1e-7, step_size: 1e-6 }
+    match try { bstats.optim.nelder_mead([1.0], bad_tol, { p => p[0] })? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.optim.bfgs([1.0], bad_tol, { p => p[0] })? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+
+    let bad_gtol = bstats.optim.OptimOptions { max_iter: 10, tol: 1e-6, grad_tol: -1.0, step_size: 1e-6 }
+    match try { bstats.optim.bfgs([1.0], bad_gtol, { p => p[0] })? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+
+    let bad_step = bstats.optim.OptimOptions { max_iter: 10, tol: 1e-6, grad_tol: 1e-6, step_size: 0.0 }
+    match try { bstats.optim.bfgs([1.0], bad_step, { p => p[0] })? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+
+    match try { bstats.optim.nelder_mead_fallible([1.0], opts, { _ => .Err(bstats.core.StatsError.OutOfRange { param: "x", message: "fail" }) })? } {
+        .Err(.NonFinite { .. }) => {}
+        _ => assert false
+    }
+    match try { bstats.optim.bfgs_fallible([1.0], opts, { _ => .Ok(std.f64.NAN) })? } {
+        .Err(.NonFinite { .. }) => {}
+        _ => assert false
+    }
+    match try { bstats.optim.bfgs_grad([1.0, 2.0], opts, { p => p[0] * p[0] }, { _ => [1.0] })? } {
+        .Err(.InvalidLength { .. }) => {}
+        _ => assert false
+    }
+    // mle_se at a minimum of loglik (convex instead of concave) -> negative diagonal -> NotPositiveDefinite
+    match try { bstats.optim.mle_se([0.0], { p => p[0] * p[0] })? } {
+        .Err(.NotPositiveDefinite { .. }) => {}
+        _ => assert false
+    }
+    // mle_se on NaN / Inf Hessian -> ContainsNan / NonFinite
+    match try { bstats.optim.mle_se([0.0], { _ => std.f64.NAN })? } {
+        .Err(.ContainsNan { .. }) => {}
+        _ => assert false
+    }
+    match try { bstats.optim.mle_se([0.0], { p => if p[0] == 0.0 { 0.0 } else { std.f64.NEG_INFINITY } })? } {
+        .Err(.NonFinite { .. }) => {}
+        _ => assert false
+    }
+}
+
+test "QA metrics: all 8 functions, edge cases, and error paths" {
+    assert close(bstats.metrics.rmse([3.0], [3.0])?, 0.0, 1e-12)
+    assert close(bstats.metrics.mae([1.0, 3.0], [2.0, 1.0])?, 1.5, 1e-12)
+    assert close(bstats.metrics.mape([2.0, 4.0], [1.0, 5.0])?, 37.5, 1e-12)
+    assert close(bstats.metrics.smape([0.0, 2.0], [0.0, 2.0])?, 0.0, 1e-12)
+    assert close(bstats.metrics.aic(-10.0, 2), 24.0, 1e-12)
+    assert close(bstats.metrics.aicc(-10.0, 2, 10)?, 24.0 + 12.0 / 7.0, 1e-12)
+    assert close(bstats.metrics.bic(-10.0, 2, 10)?, 20.0 + 2.0 * std.f64.ln(10.0), 1e-12)
+    let ar = bstats.metrics.aic_rss(4.0, 4, 2)?
+    assert close(ar, 4.0 * (1.0 + std.f64.ln(2.0 * std.f64.PI)) + 4.0, 1e-12)
+
+    let emp: [f64; 0] = []
+    match try { bstats.metrics.rmse(emp, emp)? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.metrics.mae([1.0], [1.0, 2.0])? } { .Err(.InvalidLength { .. }) => {}, _ => assert false }
+    match try { bstats.metrics.rmse([std.f64.NAN], [1.0])? } { .Err(.ContainsNan { .. }) => {}, _ => assert false }
+    match try { bstats.metrics.smape([1.0], [std.f64.INFINITY])? } { .Err(.NonFinite { .. }) => {}, _ => assert false }
+    match try { bstats.metrics.mape([1.0, 0.0], [1.0, 1.0])? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.metrics.aicc(-1.0, 2, 3)? } { .Err(.InsufficientData { .. }) => {}, _ => assert false }
+    match try { bstats.metrics.aicc(-1.0, 0, 0)? } { .Err(.InsufficientData { .. }) => {}, _ => assert false }
+    match try { bstats.metrics.aicc(std.f64.NAN, 1, 5)? } { .Err(.NonFinite { .. }) => {}, _ => assert false }
+    match try { bstats.metrics.bic(-1.0, 1, 0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.metrics.bic(std.f64.INFINITY, 1, 5)? } { .Err(.NonFinite { .. }) => {}, _ => assert false }
+    match try { bstats.metrics.aic_rss(1.0, 0, 1)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.metrics.aic_rss(0.0, 5, 1)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.metrics.aic_rss(std.f64.INFINITY, 5, 1)? } { .Err(.NonFinite { .. }) => {}, _ => assert false }
+}
+
+test "QA preprocess: impute, outliers, filter, scale, transform, boxcox (25 fns)" {
+    let opts: [Option<f64>; 5] = [.None, .Some(10.0), .None, .Some(20.0), .None]
+    let raw = bstats.preprocess.from_options(opts)
+    assert raw.len() == 5 && std.f64.is_nan(raw[0])
+
+    let dn = bstats.preprocess.drop_nan([1.0, std.f64.NAN, std.f64.INFINITY])
+    assert dn.len() == 2
+    let df = bstats.preprocess.drop_non_finite([1.0, std.f64.NAN, std.f64.INFINITY, -2.0])
+    assert df.len() == 2 && df[0] == 1.0 && df[1] == -2.0
+
+    let il = bstats.preprocess.impute_linear(raw)?
+    assert close(il[0], 10.0, 1e-12) && close(il[2], 15.0, 1e-12) && close(il[4], 20.0, 1e-12)
+    let ilo = bstats.preprocess.impute_linear_opt(opts)?
+    assert close(ilo[2], 15.0, 1e-12)
+
+    let iff = bstats.preprocess.impute_ffill(raw)?
+    assert std.f64.is_nan(iff[0]) && close(iff[2], 10.0, 1e-12) && close(iff[4], 20.0, 1e-12)
+    let iffo = bstats.preprocess.impute_ffill_opt(opts)?
+    assert close(iffo[2], 10.0, 1e-12)
+
+    let ibf = bstats.preprocess.impute_bfill(raw)?
+    assert close(ibf[0], 10.0, 1e-12) && close(ibf[2], 20.0, 1e-12) && std.f64.is_nan(ibf[4])
+
+    let ifb = bstats.preprocess.impute_ffill_bfill(raw)?
+    assert close(ifb[0], 10.0, 1e-12) && close(ifb[2], 10.0, 1e-12) && close(ifb[4], 20.0, 1e-12)
+    let ifbo = bstats.preprocess.impute_ffill_bfill_opt(opts)?
+    assert close(ifbo[4], 20.0, 1e-12)
+
+    // Impute errors
+    let emp: [f64; 0] = []
+    let all_nan: [f64; 2] = [std.f64.NAN, std.f64.NAN]
+    match try { bstats.preprocess.impute_linear(emp)? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.preprocess.impute_linear(all_nan)? } { .Err(.InsufficientData { .. }) => {}, _ => assert false }
+    match try { bstats.preprocess.impute_ffill([1.0, std.f64.INFINITY])? } { .Err(.NonFinite { .. }) => {}, _ => assert false }
+
+    // Outliers & filtering
+    let xs: [f64; 7] = [10.0, 11.0, 10.5, 10.2, 9.8, 10.1, 100.0]
+    let m_iqr = bstats.preprocess.outliers_iqr(xs, 1.5)?
+    assert m_iqr[6] && !m_iqr[0]
+    let m_z = bstats.preprocess.outliers_zscore(xs, 2.0)?
+    assert m_z[6]
+    let m_mad = bstats.preprocess.outliers_mad(xs, 3.5)?
+    assert m_mad[6]
+
+    let f_m = bstats.preprocess.filter_by_mask(xs, m_iqr)?
+    assert f_m.len() == 6
+    assert bstats.preprocess.filter_outliers_iqr(xs, 1.5)?.len() == 6
+    assert bstats.preprocess.filter_outliers_zscore(xs, 2.0)?.len() == 6
+    assert bstats.preprocess.filter_outliers_mad(xs, 3.5)?.len() == 6
+
+    // Outliers errors
+    let c3: [f64; 3] = [5.0, 5.0, 5.0]
+    match try { bstats.preprocess.outliers_iqr(emp, 1.5)? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
+    match try { bstats.preprocess.outliers_iqr(xs, -0.5)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.preprocess.outliers_iqr(xs, std.f64.NAN)? } { .Err(.NonFinite { .. }) => {}, _ => assert false }
+    match try { bstats.preprocess.outliers_zscore([1.0], 2.0)? } { .Err(.InsufficientData { .. }) => {}, _ => assert false }
+    match try { bstats.preprocess.outliers_zscore(c3, 2.0)? } { .Err(.ZeroVariance { .. }) => {}, _ => assert false }
+    match try { bstats.preprocess.outliers_zscore(xs, 0.0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.preprocess.outliers_mad([1.0, 1.0, 1.0, 2.0], 3.0)? } { .Err(.ZeroVariance { .. }) => {}, _ => assert false }
+    match try { bstats.preprocess.outliers_mad(xs, 0.0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.preprocess.filter_by_mask(xs, [true])? } { .Err(.InvalidLength { .. }) => {}, _ => assert false }
+
+    // Scaling & transformations
+    let mmr = bstats.preprocess.scale_minmax_range([1.0, 3.0, 5.0], -1.0, 1.0)?
+    assert close(mmr[0], -1.0, 1e-12) && close(mmr[1], 0.0, 1e-12) && close(mmr[2], 1.0, 1e-12)
+    let mm = bstats.preprocess.scale_minmax([2.0, 6.0])?
+    assert close(mm[0], 0.0, 1e-12) && close(mm[1], 1.0, 1e-12)
+    let zs = bstats.preprocess.scale_zscore([1.0, 3.0])?
+    assert close(zs[0], -1.0 / std.f64.sqrt(2.0), 1e-12)
+    let zp = bstats.preprocess.scale_zscore_pop([1.0, 3.0])?
+    assert close(zp[0], -1.0, 1e-12) && close(zp[1], 1.0, 1e-12)
+
+    let tl = bstats.preprocess.transform_log([1.0, std.f64.E])?
+    assert close(tl[0], 0.0, 1e-12) && close(tl[1], 1.0, 1e-12)
+    let tl1p = bstats.preprocess.transform_log1p([0.0, std.f64.E - 1.0])?
+    assert close(tl1p[0], 0.0, 1e-12) && close(tl1p[1], 1.0, 1e-12)
+
+    let bc0 = bstats.preprocess.boxcox([1.0, std.f64.E], 0.0)?
+    assert close(bc0[0], 0.0, 1e-12) && close(bc0[1], 1.0, 1e-12)
+    let bc2 = bstats.preprocess.boxcox([1.0, 2.0], 2.0)?
+    assert close(bc2[0], 0.0, 1e-12) && close(bc2[1], 1.5, 1e-12)
+    let bca = bstats.preprocess.boxcox_auto([1.0, 2.0, 4.0, 8.0, 16.0])?
+    assert bstats.core.is_finite(bca.lambda) && bstats.core.is_finite(bca.loglik) && bca.transformed.len() == 5
+
+    // Scale/transform errors
+    match try { bstats.preprocess.scale_minmax_range([1.0, 2.0], 1.0, 1.0)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.preprocess.scale_minmax([5.0, 5.0])? } { .Err(.ZeroVariance { .. }) => {}, _ => assert false }
+    match try { bstats.preprocess.scale_zscore([5.0])? } { .Err(.InsufficientData { .. }) => {}, _ => assert false }
+    match try { bstats.preprocess.scale_zscore_pop([5.0])? } { .Err(.ZeroVariance { .. }) => {}, _ => assert false }
+    match try { bstats.preprocess.transform_log([1.0, 0.0])? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.preprocess.transform_log1p([1.0, -1.0])? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.preprocess.boxcox([1.0, -1.0], 0.5)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+    match try { bstats.preprocess.boxcox([1.0, 2.0], std.f64.INFINITY)? } { .Err(.NonFinite { .. }) => {}, _ => assert false }
+    match try { bstats.preprocess.boxcox_auto([1.0])? } { .Err(.InsufficientData { .. }) => {}, _ => assert false }
+    match try { bstats.preprocess.boxcox_auto([2.0, 2.0])? } { .Err(.ZeroVariance { .. }) => {}, _ => assert false }
+    match try { bstats.preprocess.boxcox_auto([0.0, 2.0])? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
+}

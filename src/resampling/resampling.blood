@@ -1,0 +1,327 @@
+namespace bstats.resampling
+
+@derive(Show)
+pub struct BootstrapResult {
+    pub estimate: f64
+    pub bias: f64
+    pub se: f64
+    pub ci_lower: f64
+    pub ci_upper: f64
+    pub replicates: Vec<f64>
+}
+
+@derive(Show)
+pub struct CvFold {
+    pub train: Vec<u64>
+    pub r#test: Vec<u64>
+}
+
+pub fn sample_indices(
+    n: u64,
+    k: u64,
+    replace: bool,
+    mut rng: bstats.core.Rng,
+) -> Vec<u64> fails { bstats.core.StatsError } {
+    if n == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "sample_indices" }
+    }
+    if !replace && k > n {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "k",
+            message: "sample size k cannot exceed n when replace is false",
+        }
+    }
+    if k == 0 {
+        return []
+    }
+    if replace {
+        let out: Vec<u64> = Vec.with_capacity(k)
+        for _ in 0..k {
+            out.push(rng.next_below(n)?)
+        }
+        return out
+    }
+    let pool: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n {
+        pool.push(i)
+    }
+    for i in 0..k {
+        let j = i + rng.next_below(n - i)?
+        let tmp = pool[i]
+        pool[i] = pool[j]
+        pool[j] = tmp
+    }
+    pool.slice(0, k)
+}
+
+pub fn sample_f64(
+    xs: [f64],
+    k: u64,
+    replace: bool,
+    mut rng: bstats.core.Rng,
+) -> Vec<f64> fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(xs, "sample_f64")?
+    let idxs = sample_indices(xs.len(), k, replace, mut rng)?
+    let out: Vec<f64> = Vec.with_capacity(idxs.len())
+    for idx in idxs {
+        out.push(xs[idx])
+    }
+    out
+}
+
+pub fn stratified_sample_indices(
+    strata: [u64],
+    frac: f64,
+    replace: bool,
+    mut rng: bstats.core.Rng,
+) -> Vec<u64> fails { bstats.core.StatsError } {
+    let n = strata.len()
+    if n == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "stratified_sample_indices" }
+    }
+    if !std.f64.is_finite(frac) || frac < 0.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "frac",
+            message: "frac must be finite and >= 0",
+        }
+    }
+    if !replace && frac > 1.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "frac",
+            message: "frac cannot exceed 1.0 when replace is false",
+        }
+    }
+
+    let order: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n {
+        order.push(i)
+    }
+    order.sort_by { a, b =>
+        let sa = strata[a]
+        let sb = strata[b]
+        if sa < sb {
+            .Less
+        } else if sa > sb {
+            .Greater
+        } else if a < b {
+            .Less
+        } else if a > b {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+
+    let out: Vec<u64> = Vec.new()
+    loop (start: u64 = 0) {
+        if start >= n {
+            break
+        }
+        let s_val = strata[order[start]]
+        let end = loop (j: u64 = start + 1) {
+            if j >= n || strata[order[j]] != s_val {
+                break j
+            }
+            continue(j + 1)
+        }
+        let group_len = end - start
+        let k_raw = std.f64.round(frac * group_len.to_f64()).to_u64()
+        let k_s = if !replace && k_raw > group_len { group_len } else { k_raw }
+        let sub = sample_indices(group_len, k_s, replace, mut rng)?
+        for si in sub {
+            out.push(order[start + si])
+        }
+        continue(end)
+    }
+    out
+}
+
+pub fn bootstrap(
+    xs: [f64],
+    n_boot: u64,
+    conf_level: f64,
+    mut rng: bstats.core.Rng,
+    stat_fn: [f64] -> Result<f64, bstats.core.StatsError>,
+) -> BootstrapResult fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(xs, "bootstrap")?
+    bstats.core.check_finite(xs, "bootstrap")?
+    if n_boot < 2 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "n_boot",
+            message: "n_boot must be >= 2",
+        }
+    }
+    if !std.f64.is_finite(conf_level) || conf_level <= 0.0 || conf_level >= 1.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "conf_level",
+            message: "conf_level must be in (0, 1)",
+        }
+    }
+
+    let estimate = match stat_fn(xs) {
+        .Ok(v) => v,
+        .Err(e) => fail e,
+    }
+    if !std.f64.is_finite(estimate) {
+        fail bstats.core.StatsError.NonFinite {
+            context: "bootstrap: stat_fn returned non-finite estimate",
+        }
+    }
+
+    let n = xs.len()
+    let replicates: Vec<f64> = Vec.with_capacity(n_boot)
+    let sample_buf: Vec<f64> = Vec.filled(n, 0.0)
+    for _ in 0..n_boot {
+        for i in 0..n {
+            let idx = rng.next_below(n)?
+            sample_buf[i] = xs[idx]
+        }
+        let val = match stat_fn(sample_buf) {
+            .Ok(v) => v,
+            .Err(e) => fail e,
+        }
+        if !std.f64.is_finite(val) {
+            fail bstats.core.StatsError.NonFinite {
+                context: "bootstrap: stat_fn returned non-finite replicate",
+            }
+        }
+        replicates.push(val)
+    }
+
+    let boot_mean = bstats.descriptive.mean(replicates)?
+    let bias = boot_mean - estimate
+    let se = bstats.descriptive.sd(replicates)?
+    let alpha = 1.0 - conf_level
+    let qs = bstats.descriptive.quantiles(replicates, [0.5 * alpha, 1.0 - 0.5 * alpha])?
+
+    BootstrapResult {
+        estimate,
+        bias,
+        se,
+        ci_lower: qs[0],
+        ci_upper: qs[1],
+        replicates,
+    }
+}
+
+pub fn kfold_splits(
+    n: u64,
+    k: u64,
+    shuffle: bool,
+    mut rng: bstats.core.Rng,
+) -> Vec<CvFold> fails { bstats.core.StatsError } {
+    if n < 2 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 2,
+            got: n,
+            context: "kfold_splits",
+        }
+    }
+    if k < 2 || k > n {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "k",
+            message: "k must be in 2..=n",
+        }
+    }
+
+    let indices: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n {
+        indices.push(i)
+    }
+    if shuffle {
+        rng.shuffle(mut indices.view_of_mut())
+    }
+
+    let base_size = n / k
+    let rem = n % k
+    let starts: Vec<u64> = Vec.with_capacity(k + 1)
+    let pos: u64 = 0
+    for f in 0..k {
+        starts.push(pos)
+        pos += base_size + (if f < rem { 1 } else { 0 })
+    }
+    starts.push(pos)
+
+    let folds: Vec<CvFold> = Vec.with_capacity(k)
+    for f in 0..k {
+        let s = starts[f]
+        let e = starts[f + 1]
+        let r#test: Vec<u64> = Vec.with_capacity(e - s)
+        let train: Vec<u64> = Vec.with_capacity(n - (e - s))
+        for i in 0..s {
+            train.push(indices[i])
+        }
+        for i in s..e {
+            r#test.push(indices[i])
+        }
+        for i in e..n {
+            train.push(indices[i])
+        }
+        folds.push(CvFold { train, r#test })
+    }
+    folds
+}
+
+priv fn subset_rows(x: bstats.core.Matrix, row_indices: [u64]) -> bstats.core.Matrix {
+    let nr = row_indices.len()
+    let nc = x.cols
+    let data: Vec<f64> = Vec.with_capacity(nr * nc)
+    for r_idx in row_indices {
+        let off = r_idx * nc
+        for c in 0..nc {
+            data.push(x.data[off + c])
+        }
+    }
+    bstats.core.Matrix { rows: nr, cols: nc, data }
+}
+
+priv fn subset_vec(y: [f64], row_indices: [u64]) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity(row_indices.len())
+    for r_idx in row_indices {
+        out.push(y[r_idx])
+    }
+    out
+}
+
+pub fn cross_validate(
+    x: bstats.core.Matrix,
+    y: [f64],
+    k: u64,
+    shuffle: bool,
+    mut rng: bstats.core.Rng,
+    eval_fn: (bstats.core.Matrix, [f64], bstats.core.Matrix, [f64]) -> Result<f64, bstats.core.StatsError>,
+) -> Vec<f64> fails { bstats.core.StatsError } {
+    if x.rows == 0 || x.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "cross_validate" }
+    }
+    if x.rows != y.len() {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: x.rows,
+            cols_a: x.cols,
+            rows_b: y.len(),
+            cols_b: 1,
+        }
+    }
+    bstats.core.check_matrix_finite(x, "cross_validate")?
+    bstats.core.check_finite(y, "cross_validate")?
+
+    let folds = kfold_splits(x.rows, k, shuffle, mut rng)?
+    let scores: Vec<f64> = Vec.with_capacity(k)
+    for fold in folds {
+        let x_train = subset_rows(x, fold.train)
+        let y_train = subset_vec(y, fold.train)
+        let x_test = subset_rows(x, fold.r#test)
+        let y_test = subset_vec(y, fold.r#test)
+        let score = match eval_fn(x_train, y_train, x_test, y_test) {
+            .Ok(v) => v,
+            .Err(e) => fail e,
+        }
+        if !std.f64.is_finite(score) {
+            fail bstats.core.StatsError.NonFinite {
+                context: "cross_validate: eval_fn returned non-finite score",
+            }
+        }
+        scores.push(score)
+    }
+    scores
+}

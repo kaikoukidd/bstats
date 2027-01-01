@@ -1,0 +1,1197 @@
+namespace bstats.distributions
+
+priv const INV_SQRT_2PI: f64 = 0.39894228040143267794
+priv const SQRT_2: f64 = 1.4142135623730950488
+priv const INV_SQRT_2: f64 = 0.70710678118654752440
+priv const LOG_SQRT_2PI_CONT: f64 = 0.91893853320467274178
+
+// ============================================================================
+// 1. Normal Distribution
+// ============================================================================
+
+pub fn dnorm_log(x: f64, mean: f64, sd: f64) -> f64 fails { bstats.core.StatsError } {
+    check_finite_param(mean, "mean", "dnorm_log")?
+    check_pos_param(sd, "sd", "dnorm_log")?
+    if std.f64.is_nan(x) {
+        fail bstats.core.StatsError.NonFinite { context: "dnorm_log" }
+    }
+    if !std.f64.is_finite(x) {
+        return std.f64.NEG_INFINITY
+    }
+    let z = (x - mean) / sd
+    -0.5 * z * z - std.f64.ln(sd) - LOG_SQRT_2PI_CONT
+}
+
+pub fn dnorm(x: f64, mean: f64, sd: f64) -> f64 fails { bstats.core.StatsError } {
+    let lp = dnorm_log(x, mean, sd)?
+    if lp == std.f64.NEG_INFINITY {
+        0.0
+    } else {
+        std.f64.exp(lp)
+    }
+}
+
+priv fn pnorm_std(z: f64) -> f64 {
+    if z >= 0.0 {
+        1.0 - 0.5 * std.f64.erfc(z * INV_SQRT_2)
+    } else {
+        0.5 * std.f64.erfc(-z * INV_SQRT_2)
+    }
+}
+
+pub fn pnorm(q: f64, mean: f64, sd: f64) -> f64 fails { bstats.core.StatsError } {
+    check_finite_param(mean, "mean", "pnorm")?
+    check_pos_param(sd, "sd", "pnorm")?
+    if std.f64.is_nan(q) {
+        fail bstats.core.StatsError.NonFinite { context: "pnorm" }
+    }
+    if q == std.f64.NEG_INFINITY {
+        return 0.0
+    }
+    if q == std.f64.INFINITY {
+        return 1.0
+    }
+    pnorm_std((q - mean) / sd)
+}
+
+pub fn pnorm_upper(q: f64, mean: f64, sd: f64) -> f64 fails { bstats.core.StatsError } {
+    check_finite_param(mean, "mean", "pnorm_upper")?
+    check_pos_param(sd, "sd", "pnorm_upper")?
+    if std.f64.is_nan(q) {
+        fail bstats.core.StatsError.NonFinite { context: "pnorm_upper" }
+    }
+    if q == std.f64.NEG_INFINITY {
+        return 1.0
+    }
+    if q == std.f64.INFINITY {
+        return 0.0
+    }
+    let z = (q - mean) / sd
+    if z >= 0.0 {
+        0.5 * std.f64.erfc(z * INV_SQRT_2)
+    } else {
+        1.0 - 0.5 * std.f64.erfc(-z * INV_SQRT_2)
+    }
+}
+
+// Wichura (1988) Algorithm AS 241 for standard normal quantile.
+priv fn qnorm_std(p: f64) -> f64 {
+    if p == 0.0 {
+        return std.f64.NEG_INFINITY
+    }
+    if p == 1.0 {
+        return std.f64.INFINITY
+    }
+    if p == 0.5 {
+        return 0.0
+    }
+    let q = p - 0.5
+    if std.f64.abs(q) <= 0.425 {
+        let r = 0.180625 - q * q
+        let num = (((((((2509.0809287301226727 * r
+            + 33430.575583588128105) * r
+            + 67265.770927008700853) * r
+            + 45921.953931549871457) * r
+            + 13731.693765509461125) * r
+            + 1971.5909503065514427) * r
+            + 133.14166789178437745) * r
+            + 3.3871328727963666080)
+        let den = (((((((5226.4952788528545610 * r
+            + 28729.085735721942674) * r
+            + 39307.895800092710610) * r
+            + 21213.794301586595867) * r
+            + 5394.1960214247511077) * r
+            + 687.18700749205790830) * r
+            + 42.313330701600911252) * r
+            + 1.0)
+        return q * num / den
+    }
+    let pp = if q < 0.0 { p } else { 1.0 - p }
+    let r = std.f64.sqrt(-std.f64.ln(pp))
+    let val = if r <= 5.0 {
+        let s = r - 1.6
+        let num = (((((((7.74545014278341407640e-4 * s
+            + 2.27238449892691845833e-2) * s
+            + 2.41780725177450611770e-1) * s
+            + 1.27045825245236838258) * s
+            + 3.64784832476320460504) * s
+            + 5.76949722146069140550) * s
+            + 4.63033784615654729595) * s
+            + 1.42343711074968357734)
+        let den = (((((((1.05075007164441684324e-9 * s
+            + 5.47593808499534494600e-4) * s
+            + 1.51986665636164571966e-2) * s
+            + 1.48103976427480074590e-1) * s
+            + 6.89767334985100004550e-1) * s
+            + 1.67638483018380384940) * s
+            + 2.05319162663775882187) * s
+            + 1.0)
+        num / den
+    } else {
+        let s = r - 5.0
+        let num = (((((((2.01033439929228813265e-7 * s
+            + 2.71155556874348757815e-5) * s
+            + 1.24266094738807843860e-3) * s
+            + 2.65321895265761230930e-2) * s
+            + 2.96560571828504891230e-1) * s
+            + 1.78482653991729133580) * s
+            + 5.46378491116411436990) * s
+            + 6.65790464350110377720)
+        let den = (((((((2.04426310338993978564e-15 * s
+            + 1.42151175831644588870e-7) * s
+            + 1.84631831751005468180e-5) * s
+            + 7.86869131145613259100e-4) * s
+            + 1.48753612908506148525e-2) * s
+            + 1.36929880922735805310e-1) * s
+            + 5.99832206555887937690e-1) * s
+            + 1.0)
+        num / den
+    }
+    if q < 0.0 { -val } else { val }
+}
+
+pub fn qnorm(p: f64, mean: f64, sd: f64) -> f64 fails { bstats.core.StatsError } {
+    check_prob_arg(p, "p")?
+    check_finite_param(mean, "mean", "qnorm")?
+    check_pos_param(sd, "sd", "qnorm")?
+    if p == 0.0 {
+        return std.f64.NEG_INFINITY
+    }
+    if p == 1.0 {
+        return std.f64.INFINITY
+    }
+    mean + sd * qnorm_std(p)
+}
+
+pub fn rnorm(n: u64, mean: f64, sd: f64, mut rng: bstats.core.Rng) -> Vec<f64> fails { bstats.core.StatsError } {
+    check_finite_param(mean, "mean", "rnorm")?
+    check_pos_param(sd, "sd", "rnorm")?
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for _ in 0..n {
+        out.push(mean + sd * rng.next_normal())
+    }
+    out
+}
+
+// ============================================================================
+// 2. Beta Distribution (placed early for reuse by Student-t and F)
+// ============================================================================
+
+pub fn dbeta(x: f64, shape1: f64, shape2: f64) -> f64 fails { bstats.core.StatsError } {
+    check_pos_param(shape1, "shape1", "dbeta")?
+    check_pos_param(shape2, "shape2", "dbeta")?
+    if std.f64.is_nan(x) {
+        fail bstats.core.StatsError.NonFinite { context: "dbeta" }
+    }
+    if x < 0.0 || x > 1.0 {
+        return 0.0
+    }
+    let lp = dbeta_log_raw(x, shape1, shape2)
+    if lp == std.f64.INFINITY {
+        std.f64.INFINITY
+    } else if lp == std.f64.NEG_INFINITY || lp < -745.0 {
+        0.0
+    } else {
+        std.f64.exp(lp)
+    }
+}
+
+pub fn pbeta(q: f64, shape1: f64, shape2: f64) -> f64 fails { bstats.core.StatsError } {
+    check_pos_param(shape1, "shape1", "pbeta")?
+    check_pos_param(shape2, "shape2", "pbeta")?
+    if std.f64.is_nan(q) {
+        fail bstats.core.StatsError.NonFinite { context: "pbeta" }
+    }
+    if q <= 0.0 {
+        return 0.0
+    }
+    if q >= 1.0 {
+        return 1.0
+    }
+    betainc_raw(q, shape1, shape2)
+}
+
+priv fn qbeta_initial(p: f64, a: f64, b: f64) -> f64 {
+    if a > 0.5 && b > 0.5 {
+        let z = qnorm_std(p)
+        let r = (z * z - 3.0) / 6.0
+        let s = 1.0 / (2.0 * a - 1.0)
+        let t = 1.0 / (2.0 * b - 1.0)
+        let h = 2.0 / (s + t)
+        if h + r > 0.0 {
+            let w = z * std.f64.sqrt(h + r) / h - (t - s) * (r + 5.0 / 6.0 - 2.0 / (3.0 * h))
+            let denom = a + b * std.f64.exp(2.0 * w)
+            if std.f64.is_finite(denom) && denom > 0.0 {
+                let x0 = a / denom
+                if x0 > 0.0 && x0 < 1.0 {
+                    return x0
+                }
+            }
+        }
+    }
+    let lna = (std.f64.ln(p) + std.f64.ln(a) + lbeta(a, b)) / a
+    let lnb = (std.f64.log1p(-p) + std.f64.ln(b) + lbeta(a, b)) / b
+    if lna < 0.0 {
+        let x0 = if lna < -690.0 { 1e-300 } else { std.f64.exp(lna) }
+        std.f64.clamp(x0, 1e-300, 1.0 - 1e-15)
+    } else if lnb < 0.0 {
+        let t = if lnb < -690.0 { 1e-300 } else { std.f64.exp(lnb) }
+        std.f64.clamp(1.0 - t, 1e-300, 1.0 - 1e-15)
+    } else {
+        a / (a + b)
+    }
+}
+
+priv fn qbeta_solve_lower(p: f64, a: f64, b: f64) -> f64 {
+    if p == 0.0 {
+        return 0.0
+    }
+    if p == 1.0 {
+        return 1.0
+    }
+    if a == 1.0 && b == 1.0 {
+        return p
+    }
+    if a == 1.0 {
+        return -std.f64.expm1(std.f64.log1p(-p) / b)
+    }
+    if b == 1.0 {
+        return std.f64.pow(p, 1.0 / a)
+    }
+
+    let x = qbeta_initial(p, a, b)
+    let lo: f64 = 0.0
+    let hi: f64 = 1.0
+
+    // Tighten bracket around x0 before Newton/bisection
+    let f0 = betainc_raw(x, a, b) - p
+    if f0 == 0.0 {
+        return x
+    }
+    if f0 < 0.0 {
+        lo = x
+        let cand = x
+        loop (step: u64 = 0) {
+            if step >= 64 {
+                break
+            }
+            let next = 1.0 - 0.25 * (1.0 - cand)
+            if betainc_raw(next, a, b) >= p {
+                hi = next
+                break
+            }
+            lo = next
+            cand = next
+            continue(step + 1)
+        }
+    } else {
+        hi = x
+        let cand = x
+        loop (step: u64 = 0) {
+            if step >= 200 {
+                break
+            }
+            let next = cand * 0.1
+            if next == 0.0 || betainc_raw(next, a, b) <= p {
+                lo = next
+                break
+            }
+            hi = next
+            cand = next
+            continue(step + 1)
+        }
+    }
+
+    x = if lo > 0.0 && hi / lo > 16.0 {
+        std.f64.sqrt(lo * hi)
+    } else {
+        0.5 * (lo + hi)
+    }
+
+    loop (iter: u64 = 0) {
+        if iter >= 120 {
+            break
+        }
+        let cdf = betainc_raw(x, a, b)
+        let err = cdf - p
+        if err == 0.0 || std.f64.abs(err) <= 1e-15 * p {
+            break
+        }
+        if err < 0.0 {
+            if x > lo {
+                lo = x
+            }
+        } else {
+            if x < hi {
+                hi = x
+            }
+        }
+        if hi - lo <= 1e-15 * std.f64.max(x, 1e-300) {
+            x = 0.5 * (lo + hi)
+            break
+        }
+        let lp = dbeta_log_raw(x, a, b)
+        let pdf = if lp < -745.0 || lp == std.f64.INFINITY { 0.0 } else { std.f64.exp(lp) }
+        let x_new = if pdf > 0.0 && std.f64.is_finite(pdf) {
+            x - err / pdf
+        } else {
+            0.5 * (lo + hi)
+        }
+        if !(x_new > lo && x_new < hi) {
+            x = if lo > 0.0 && hi / lo > 16.0 {
+                std.f64.sqrt(lo * hi)
+            } else {
+                0.5 * (lo + hi)
+            }
+        } else {
+            let step = std.f64.abs(x_new - x)
+            x = x_new
+            if step <= 1e-15 * std.f64.max(x, 1e-300) {
+                break
+            }
+        }
+        continue(iter + 1)
+    }
+    x
+}
+
+priv fn qbeta_raw(p: f64, a: f64, b: f64) -> f64 {
+    if p == 0.0 {
+        return 0.0
+    }
+    if p == 1.0 {
+        return 1.0
+    }
+    if p <= 0.5 {
+        qbeta_solve_lower(p, a, b)
+    } else {
+        1.0 - qbeta_solve_lower(1.0 - p, b, a)
+    }
+}
+
+pub fn qbeta(p: f64, shape1: f64, shape2: f64) -> f64 fails { bstats.core.StatsError } {
+    check_prob_arg(p, "p")?
+    check_pos_param(shape1, "shape1", "qbeta")?
+    check_pos_param(shape2, "shape2", "qbeta")?
+    qbeta_raw(p, shape1, shape2)
+}
+
+// ============================================================================
+// 6. Gamma Distribution (defined before Student-t/Chi2/F RNGs)
+// ============================================================================
+
+pub fn dgamma(x: f64, shape: f64, rate: f64) -> f64 fails { bstats.core.StatsError } {
+    check_pos_param(shape, "shape", "dgamma")?
+    check_pos_param(rate, "rate", "dgamma")?
+    if std.f64.is_nan(x) {
+        fail bstats.core.StatsError.NonFinite { context: "dgamma" }
+    }
+    if x < 0.0 {
+        return 0.0
+    }
+    if x == 0.0 {
+        if shape < 1.0 {
+            return std.f64.INFINITY
+        }
+        if shape == 1.0 {
+            return rate
+        }
+        return 0.0
+    }
+    if !std.f64.is_finite(x) {
+        return 0.0
+    }
+    let lp = dgamma_log_unit(rate * x, shape) + std.f64.ln(rate)
+    if lp < -745.0 {
+        0.0
+    } else {
+        std.f64.exp(lp)
+    }
+}
+
+pub fn pgamma(q: f64, shape: f64, rate: f64) -> f64 fails { bstats.core.StatsError } {
+    check_pos_param(shape, "shape", "pgamma")?
+    check_pos_param(rate, "rate", "pgamma")?
+    if std.f64.is_nan(q) {
+        fail bstats.core.StatsError.NonFinite { context: "pgamma" }
+    }
+    if q <= 0.0 {
+        return 0.0
+    }
+    if q == std.f64.INFINITY {
+        return 1.0
+    }
+    gammainc_lower_raw(shape, rate * q)
+}
+
+priv fn qgamma_unit(p: f64, alpha: f64) -> f64 {
+    if p == 0.0 {
+        return 0.0
+    }
+    if p == 1.0 {
+        return std.f64.INFINITY
+    }
+    if alpha == 1.0 {
+        return -std.f64.log1p(-p)
+    }
+
+    let use_upper = p > 0.5
+    let target = if use_upper { 1.0 - p } else { p }
+
+    // Initial guess
+    let z = qnorm_std(p)
+    let x0: f64 = 1.0
+    if alpha >= 1.0 {
+        let t = 1.0 / (9.0 * alpha)
+        let w = 1.0 - t + z * std.f64.sqrt(t)
+        if w > 0.1 {
+            x0 = alpha * w * w * w
+        } else if !use_upper {
+            let lx = (std.f64.ln(p) + lanczos_pos(alpha + 1.0)) / alpha
+            x0 = if lx < -690.0 { 1e-300 } else { std.f64.exp(lx) }
+        } else {
+            x0 = std.f64.max(1e-12, alpha + z * std.f64.sqrt(alpha))
+        }
+    } else if !use_upper {
+        let lx = (std.f64.ln(p) + lanczos_pos(alpha + 1.0)) / alpha
+        let x_small = if lx < -690.0 { 1e-300 } else { std.f64.exp(lx) }
+        x0 = if x_small < 0.5 * alpha { x_small } else { std.f64.min(x_small, -std.f64.log1p(-p)) }
+    } else {
+        x0 = std.f64.max(1e-12, -std.f64.log1p(-p))
+    }
+    if x0 <= 0.0 || !std.f64.is_finite(x0) {
+        x0 = 1e-12
+    }
+
+    let lo: f64 = x0
+    let hi: f64 = x0
+    let err0 = if use_upper {
+        target - gammainc_upper_raw(alpha, x0)
+    } else {
+        gammainc_lower_raw(alpha, x0) - target
+    }
+    if err0 == 0.0 {
+        return x0
+    }
+    if err0 < 0.0 {
+        lo = x0
+        let cand = x0
+        loop (s: u64 = 0) {
+            if s >= 200 {
+                break
+            }
+            let next = cand * 2.0
+            let e = if use_upper {
+                target - gammainc_upper_raw(alpha, next)
+            } else {
+                gammainc_lower_raw(alpha, next) - target
+            }
+            if e >= 0.0 {
+                hi = next
+                break
+            }
+            lo = next
+            cand = next
+            continue(s + 1)
+        }
+    } else {
+        hi = x0
+        let cand = x0
+        loop (s: u64 = 0) {
+            if s >= 300 {
+                break
+            }
+            let next = cand * 0.1
+            if next == 0.0 {
+                lo = 0.0
+                break
+            }
+            let e = if use_upper {
+                target - gammainc_upper_raw(alpha, next)
+            } else {
+                gammainc_lower_raw(alpha, next) - target
+            }
+            if e <= 0.0 {
+                lo = next
+                break
+            }
+            hi = next
+            cand = next
+            continue(s + 1)
+        }
+    }
+
+    let x = if lo > 0.0 && hi / lo > 16.0 {
+        std.f64.sqrt(lo * hi)
+    } else {
+        0.5 * (lo + hi)
+    }
+
+    loop (iter: u64 = 0) {
+        if iter >= 120 {
+            break
+        }
+        let err = if use_upper {
+            target - gammainc_upper_raw(alpha, x)
+        } else {
+            gammainc_lower_raw(alpha, x) - target
+        }
+        if err == 0.0 || std.f64.abs(err) <= 1e-15 * target {
+            break
+        }
+        if err < 0.0 {
+            if x > lo {
+                lo = x
+            }
+        } else {
+            if x < hi {
+                hi = x
+            }
+        }
+        if hi - lo <= 1e-15 * std.f64.max(x, 1e-300) {
+            x = 0.5 * (lo + hi)
+            break
+        }
+        let lp = dgamma_log_unit(x, alpha)
+        let pdf = if lp < -745.0 || lp == std.f64.INFINITY { 0.0 } else { std.f64.exp(lp) }
+        let x_new = if pdf > 0.0 && std.f64.is_finite(pdf) {
+            x - err / pdf
+        } else {
+            0.5 * (lo + hi)
+        }
+        if !(x_new > lo && x_new < hi) {
+            x = if lo > 0.0 && hi / lo > 16.0 {
+                std.f64.sqrt(lo * hi)
+            } else {
+                0.5 * (lo + hi)
+            }
+        } else {
+            let step = std.f64.abs(x_new - x)
+            x = x_new
+            if step <= 1e-15 * std.f64.max(x, 1e-300) {
+                break
+            }
+        }
+        continue(iter + 1)
+    }
+    x
+}
+
+pub fn qgamma(p: f64, shape: f64, rate: f64) -> f64 fails { bstats.core.StatsError } {
+    check_prob_arg(p, "p")?
+    check_pos_param(shape, "shape", "qgamma")?
+    check_pos_param(rate, "rate", "qgamma")?
+    if p == 0.0 {
+        return 0.0
+    }
+    if p == 1.0 {
+        return std.f64.INFINITY
+    }
+    qgamma_unit(p, shape) / rate
+}
+
+// Marsaglia & Tsang (2000) for shape >= 1; boost U^(1/shape) for shape < 1.
+priv fn rgamma_unit_log(shape: f64, mut rng: bstats.core.Rng) -> f64 {
+    if shape < 1.0 {
+        let g1 = rgamma_unit_log(shape + 1.0, mut rng)
+        let u = rng.next_open01()
+        return g1 + std.f64.ln(u) / shape
+    }
+    let d = shape - 1.0 / 3.0
+    let c = 1.0 / std.f64.sqrt(9.0 * d)
+    loop (iter: u64 = 0) {
+        let x = rng.next_normal()
+        let v = 1.0 + c * x
+        if v <= 0.0 {
+            continue(iter + 1)
+        }
+        let v3 = v * v * v
+        let u = rng.next_open01()
+        let x2 = x * x
+        if u < 1.0 - 0.0331 * x2 * x2 {
+            break std.f64.ln(d) + std.f64.ln(v3)
+        }
+        if std.f64.ln(u) < 0.5 * x2 + d * (1.0 - v3 + std.f64.ln(v3)) {
+            break std.f64.ln(d) + std.f64.ln(v3)
+        }
+        continue(iter + 1)
+    }
+}
+
+priv fn rgamma_unit(shape: f64, mut rng: bstats.core.Rng) -> f64 {
+    if shape < 1.0 {
+        let lval = rgamma_unit_log(shape, mut rng)
+        if lval < -745.0 { 0.0 } else { std.f64.exp(lval) }
+    } else {
+        let d = shape - 1.0 / 3.0
+        let c = 1.0 / std.f64.sqrt(9.0 * d)
+        loop (iter: u64 = 0) {
+            let x = rng.next_normal()
+            let v = 1.0 + c * x
+            if v <= 0.0 {
+                continue(iter + 1)
+            }
+            let v3 = v * v * v
+            let u = rng.next_open01()
+            let x2 = x * x
+            if u < 1.0 - 0.0331 * x2 * x2 {
+                break d * v3
+            }
+            if std.f64.ln(u) < 0.5 * x2 + d * (1.0 - v3 + std.f64.ln(v3)) {
+                break d * v3
+            }
+            continue(iter + 1)
+        }
+    }
+}
+
+pub fn rgamma(n: u64, shape: f64, rate: f64, mut rng: bstats.core.Rng) -> Vec<f64> fails { bstats.core.StatsError } {
+    check_pos_param(shape, "shape", "rgamma")?
+    check_pos_param(rate, "rate", "rgamma")?
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for _ in 0..n {
+        out.push(rgamma_unit(shape, mut rng) / rate)
+    }
+    out
+}
+
+pub fn rbeta(n: u64, shape1: f64, shape2: f64, mut rng: bstats.core.Rng) -> Vec<f64> fails { bstats.core.StatsError } {
+    check_pos_param(shape1, "shape1", "rbeta")?
+    check_pos_param(shape2, "shape2", "rbeta")?
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for _ in 0..n {
+        let lx = rgamma_unit_log(shape1, mut rng)
+        let ly = rgamma_unit_log(shape2, mut rng)
+        let diff = ly - lx
+        let val = if diff > 709.0 {
+            0.0
+        } else if diff < -709.0 {
+            1.0
+        } else {
+            1.0 / (1.0 + std.f64.exp(diff))
+        }
+        out.push(val)
+    }
+    out
+}
+
+// ============================================================================
+// 2b. Student's t Distribution
+// ============================================================================
+
+pub fn dt(x: f64, df: f64) -> f64 fails { bstats.core.StatsError } {
+    check_pos_param(df, "df", "dt")?
+    if std.f64.is_nan(x) {
+        fail bstats.core.StatsError.NonFinite { context: "dt" }
+    }
+    if !std.f64.is_finite(x) {
+        return 0.0
+    }
+    let ax = std.f64.abs(x)
+    let log_t2_df = if ax > 1e150 {
+        2.0 * std.f64.ln(ax) - std.f64.ln(df)
+    } else {
+        std.f64.log1p((x * x) / df)
+    }
+    let lp = -lbeta(0.5, 0.5 * df) - 0.5 * std.f64.ln(df) - 0.5 * (df + 1.0) * log_t2_df
+    if lp < -745.0 { 0.0 } else { std.f64.exp(lp) }
+}
+
+pub fn pt(q: f64, df: f64) -> f64 fails { bstats.core.StatsError } {
+    check_pos_param(df, "df", "pt")?
+    if std.f64.is_nan(q) {
+        fail bstats.core.StatsError.NonFinite { context: "pt" }
+    }
+    if q == std.f64.NEG_INFINITY {
+        return 0.0
+    }
+    if q == std.f64.INFINITY {
+        return 1.0
+    }
+    if q == 0.0 {
+        return 0.5
+    }
+    let q2 = q * q
+    if q2 < df {
+        let u = q2 / (df + q2)
+        let half_i = 0.5 * betainc_raw(u, 0.5, 0.5 * df)
+        if q > 0.0 { 0.5 + half_i } else { 0.5 - half_i }
+    } else {
+        let x = df / (df + q2)
+        let tail = 0.5 * betainc_raw(x, 0.5 * df, 0.5)
+        if q > 0.0 { 1.0 - tail } else { tail }
+    }
+}
+
+pub fn qt(p: f64, df: f64) -> f64 fails { bstats.core.StatsError } {
+    check_prob_arg(p, "p")?
+    check_pos_param(df, "df", "qt")?
+    if p == 0.0 {
+        return std.f64.NEG_INFINITY
+    }
+    if p == 1.0 {
+        return std.f64.INFINITY
+    }
+    if p == 0.5 {
+        return 0.0
+    }
+    if df == 1.0 {
+        if p < 0.25 {
+            return -1.0 / std.f64.tan(std.f64.PI * p)
+        }
+        if p > 0.75 {
+            return 1.0 / std.f64.tan(std.f64.PI * (1.0 - p))
+        }
+        return std.f64.tan(std.f64.PI * (p - 0.5))
+    }
+    if df == 2.0 {
+        return (2.0 * p - 1.0) / std.f64.sqrt(2.0 * p * (1.0 - p))
+    }
+    let is_neg = p < 0.5
+    let pp = if is_neg { p } else { 1.0 - p }
+    let t_abs = if pp <= 0.25 {
+        let u = qbeta_solve_lower(2.0 * pp, 0.5 * df, 0.5)
+        std.f64.sqrt(df * (1.0 - u) / u)
+    } else {
+        let w = qbeta_solve_lower(1.0 - 2.0 * pp, 0.5, 0.5 * df)
+        std.f64.sqrt(df * w / (1.0 - w))
+    }
+    if is_neg { -t_abs } else { t_abs }
+}
+
+pub fn rt(n: u64, df: f64, mut rng: bstats.core.Rng) -> Vec<f64> fails { bstats.core.StatsError } {
+    check_pos_param(df, "df", "rt")?
+    let out: Vec<f64> = Vec.with_capacity(n)
+    let half_df = 0.5 * df
+    let half_ln_2_over_df = 0.5 * (std.f64.ln(2.0) - std.f64.ln(df))
+    for _ in 0..n {
+        let z = rng.next_normal()
+        let lchi2 = rgamma_unit_log(half_df, mut rng)
+        let log_denom = 0.5 * lchi2 + half_ln_2_over_df
+        let val = if log_denom < -709.0 {
+            if z >= 0.0 { std.f64.INFINITY } else { std.f64.NEG_INFINITY }
+        } else if log_denom > 709.0 {
+            0.0
+        } else {
+            z / std.f64.exp(log_denom)
+        }
+        out.push(val)
+    }
+    out
+}
+
+// ============================================================================
+// 3. Chi-squared Distribution
+// ============================================================================
+
+pub fn dchisq(x: f64, df: f64) -> f64 fails { bstats.core.StatsError } {
+    check_pos_param(df, "df", "dchisq")?
+    dgamma(x, 0.5 * df, 0.5)?
+}
+
+pub fn pchisq(q: f64, df: f64) -> f64 fails { bstats.core.StatsError } {
+    check_pos_param(df, "df", "pchisq")?
+    pgamma(q, 0.5 * df, 0.5)?
+}
+
+pub fn qchisq(p: f64, df: f64) -> f64 fails { bstats.core.StatsError } {
+    check_prob_arg(p, "p")?
+    check_pos_param(df, "df", "qchisq")?
+    if p == 0.0 {
+        return 0.0
+    }
+    if p == 1.0 {
+        return std.f64.INFINITY
+    }
+    2.0 * qgamma_unit(p, 0.5 * df)
+}
+
+pub fn rchisq(n: u64, df: f64, mut rng: bstats.core.Rng) -> Vec<f64> fails { bstats.core.StatsError } {
+    check_pos_param(df, "df", "rchisq")?
+    rgamma(n, 0.5 * df, 0.5, mut rng)?
+}
+
+// ============================================================================
+// 4. F Distribution
+// ============================================================================
+
+pub fn df(x: f64, df1: f64, df2: f64) -> f64 fails { bstats.core.StatsError } {
+    check_pos_param(df1, "df1", "df")?
+    check_pos_param(df2, "df2", "df")?
+    if std.f64.is_nan(x) {
+        fail bstats.core.StatsError.NonFinite { context: "df" }
+    }
+    if x < 0.0 {
+        return 0.0
+    }
+    if x == 0.0 {
+        if df1 < 2.0 {
+            return std.f64.INFINITY
+        }
+        if df1 == 2.0 {
+            return 1.0
+        }
+        return 0.0
+    }
+    if !std.f64.is_finite(x) {
+        return 0.0
+    }
+    let a = 0.5 * df1
+    let b = 0.5 * df2
+    let f = df1 * x / (df1 * x + df2)
+    let one_m_f = df2 / (df1 * x + df2)
+    let log_d = if a >= 10.0 && b >= 10.0 {
+        let n = a + b
+        let corr = stirlerr(a) + stirlerr(b) - stirlerr(n)
+        let log_const = 0.5 * std.f64.ln((a * b) / n) - LOG_SQRT_2PI_CONT
+        -bd0(a, n * f) - bd0(b, n * one_m_f) + log_const - corr - std.f64.ln(x)
+    } else {
+        a * std.f64.ln(f) + b * std.f64.ln(one_m_f) - lbeta(a, b) - std.f64.ln(x)
+    }
+    if log_d < -745.0 { 0.0 } else { std.f64.exp(log_d) }
+}
+
+pub fn pf(q: f64, df1: f64, df2: f64) -> f64 fails { bstats.core.StatsError } {
+    check_pos_param(df1, "df1", "pf")?
+    check_pos_param(df2, "df2", "pf")?
+    if std.f64.is_nan(q) {
+        fail bstats.core.StatsError.NonFinite { context: "pf" }
+    }
+    if q <= 0.0 {
+        return 0.0
+    }
+    if q == std.f64.INFINITY {
+        return 1.0
+    }
+    let num = df1 * q
+    if num <= df2 {
+        let u = num / (num + df2)
+        betainc_raw(u, 0.5 * df1, 0.5 * df2)
+    } else {
+        let w = df2 / (num + df2)
+        1.0 - betainc_raw(w, 0.5 * df2, 0.5 * df1)
+    }
+}
+
+pub fn qf(p: f64, df1: f64, df2: f64) -> f64 fails { bstats.core.StatsError } {
+    check_prob_arg(p, "p")?
+    check_pos_param(df1, "df1", "qf")?
+    check_pos_param(df2, "df2", "qf")?
+    if p == 0.0 {
+        return 0.0
+    }
+    if p == 1.0 {
+        return std.f64.INFINITY
+    }
+    if p <= 0.5 {
+        let u = qbeta_solve_lower(p, 0.5 * df1, 0.5 * df2)
+        (df2 * u) / (df1 * (1.0 - u))
+    } else {
+        let w = qbeta_solve_lower(1.0 - p, 0.5 * df2, 0.5 * df1)
+        (df2 * (1.0 - w)) / (df1 * w)
+    }
+}
+
+pub fn rf(n: u64, df1: f64, df2: f64, mut rng: bstats.core.Rng) -> Vec<f64> fails { bstats.core.StatsError } {
+    check_pos_param(df1, "df1", "rf")?
+    check_pos_param(df2, "df2", "rf")?
+    let out: Vec<f64> = Vec.with_capacity(n)
+    let a = 0.5 * df1
+    let b = 0.5 * df2
+    let log_ratio_df = std.f64.ln(df2 / df1)
+    for _ in 0..n {
+        let l1 = rgamma_unit_log(a, mut rng)
+        let l2 = rgamma_unit_log(b, mut rng)
+        let diff = l1 - l2 + log_ratio_df
+        let val = if diff > 709.0 {
+            std.f64.INFINITY
+        } else if diff < -745.0 {
+            0.0
+        } else {
+            std.f64.exp(diff)
+        }
+        out.push(val)
+    }
+    out
+}
+
+// ============================================================================
+// 5. Exponential Distribution
+// ============================================================================
+
+pub fn dexp(x: f64, rate: f64) -> f64 fails { bstats.core.StatsError } {
+    check_pos_param(rate, "rate", "dexp")?
+    if std.f64.is_nan(x) {
+        fail bstats.core.StatsError.NonFinite { context: "dexp" }
+    }
+    if x < 0.0 || !std.f64.is_finite(x) {
+        return 0.0
+    }
+    rate * std.f64.exp(-rate * x)
+}
+
+pub fn pexp(q: f64, rate: f64) -> f64 fails { bstats.core.StatsError } {
+    check_pos_param(rate, "rate", "pexp")?
+    if std.f64.is_nan(q) {
+        fail bstats.core.StatsError.NonFinite { context: "pexp" }
+    }
+    if q <= 0.0 {
+        return 0.0
+    }
+    if q == std.f64.INFINITY {
+        return 1.0
+    }
+    -std.f64.expm1(-rate * q)
+}
+
+pub fn qexp(p: f64, rate: f64) -> f64 fails { bstats.core.StatsError } {
+    check_prob_arg(p, "p")?
+    check_pos_param(rate, "rate", "qexp")?
+    if p == 0.0 {
+        return 0.0
+    }
+    if p == 1.0 {
+        return std.f64.INFINITY
+    }
+    -std.f64.log1p(-p) / rate
+}
+
+pub fn rexp(n: u64, rate: f64, mut rng: bstats.core.Rng) -> Vec<f64> fails { bstats.core.StatsError } {
+    check_pos_param(rate, "rate", "rexp")?
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for _ in 0..n {
+        out.push(-std.f64.ln(rng.next_open01()) / rate)
+    }
+    out
+}
+
+// ============================================================================
+// 8. Uniform Distribution
+// ============================================================================
+
+pub fn dunif(x: f64, min: f64, max: f64) -> f64 fails { bstats.core.StatsError } {
+    check_finite_param(min, "min", "dunif")?
+    check_finite_param(max, "max", "dunif")?
+    if min >= max {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "min",
+            message: "min must be < max",
+        }
+    }
+    if std.f64.is_nan(x) {
+        fail bstats.core.StatsError.NonFinite { context: "dunif" }
+    }
+    if x < min || x > max {
+        0.0
+    } else {
+        1.0 / (max - min)
+    }
+}
+
+pub fn punif(q: f64, min: f64, max: f64) -> f64 fails { bstats.core.StatsError } {
+    check_finite_param(min, "min", "punif")?
+    check_finite_param(max, "max", "punif")?
+    if min >= max {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "min",
+            message: "min must be < max",
+        }
+    }
+    if std.f64.is_nan(q) {
+        fail bstats.core.StatsError.NonFinite { context: "punif" }
+    }
+    if q <= min {
+        return 0.0
+    }
+    if q >= max {
+        return 1.0
+    }
+    (q - min) / (max - min)
+}
+
+pub fn qunif(p: f64, min: f64, max: f64) -> f64 fails { bstats.core.StatsError } {
+    check_prob_arg(p, "p")?
+    check_finite_param(min, "min", "qunif")?
+    check_finite_param(max, "max", "qunif")?
+    if min >= max {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "min",
+            message: "min must be < max",
+        }
+    }
+    if p == 0.0 {
+        return min
+    }
+    if p == 1.0 {
+        return max
+    }
+    min + p * (max - min)
+}
+
+pub fn runif(n: u64, min: f64, max: f64, mut rng: bstats.core.Rng) -> Vec<f64> fails { bstats.core.StatsError } {
+    check_finite_param(min, "min", "runif")?
+    check_finite_param(max, "max", "runif")?
+    if min >= max {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "min",
+            message: "min must be < max",
+        }
+    }
+    let span = max - min
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for _ in 0..n {
+        out.push(min + span * rng.next_f64())
+    }
+    out
+}
+
+// ============================================================================
+// 11. Studentized Range Distribution (Tukey HSD) — matching stats::ptukey/qtukey
+// ============================================================================
+
+priv fn tukey_range_cdf_inf(w: f64, k: f64) -> f64 {
+    if w <= 0.0 {
+        return 0.0
+    }
+    // G(w) = k * int_{-inf}^{inf} phi(z) * (Phi(z + w) - Phi(z))^(k - 1) dz
+    let n_steps: u64 = 120
+    let a: f64 = -9.0
+    let b: f64 = 9.0
+    let h = (b - a) / n_steps.to_f64()
+    let km1 = k - 1.0
+    let acc: f64 = 0.0
+    for i in 0..=n_steps {
+        let z = a + i.to_f64() * h
+        let phi = std.f64.exp(-0.5 * z * z) * INV_SQRT_2PI
+        let p_hi = pnorm_std(z + w)
+        let p_lo = pnorm_std(z)
+        let diff = p_hi - p_lo
+        let term = if diff <= 0.0 {
+            0.0
+        } else {
+            phi * std.f64.pow(diff, km1)
+        }
+        let weight = if i == 0 || i == n_steps {
+            1.0
+        } else if (i % 2) == 1 {
+            4.0
+        } else {
+            2.0
+        }
+        acc += weight * term
+    }
+    std.f64.clamp(k * acc * h / 3.0, 0.0, 1.0)
+}
+
+priv fn ptukey_raw(q: f64, nmeans: f64, df: f64) -> f64 {
+    if q <= 0.0 {
+        return 0.0
+    }
+    if !std.f64.is_finite(df) || df > 5000.0 {
+        return tukey_range_cdf_inf(q, nmeans)
+    }
+    let half_df = 0.5 * df
+    let lg_const = half_df * std.f64.ln(half_df) - lanczos_pos(half_df)
+    let u_lo = qgamma_unit(1e-9, half_df) * 2.0
+    let u_hi = qgamma_unit(1.0 - 1e-9, half_df) * 2.0
+    let s_lo = std.f64.sqrt(std.f64.max(u_lo / df, 1e-12))
+    let s_hi = std.f64.sqrt(u_hi / df)
+
+    let n_steps: u64 = 64
+    let h = (s_hi - s_lo) / n_steps.to_f64()
+    let acc: f64 = 0.0
+    let norm_acc: f64 = 0.0
+    for i in 0..=n_steps {
+        let s = s_lo + i.to_f64() * h
+        let s2 = s * s
+        let log_pdf = std.f64.ln(2.0) + lg_const + (df - 1.0) * std.f64.ln(s) - half_df * s2
+        let pdf = if log_pdf < -745.0 { 0.0 } else { std.f64.exp(log_pdf) }
+        let weight = if i == 0 || i == n_steps {
+            1.0
+        } else if (i % 2) == 1 {
+            4.0
+        } else {
+            2.0
+        }
+        let g = if pdf > 0.0 { tukey_range_cdf_inf(q * s, nmeans) } else { 0.0 }
+        acc += weight * pdf * g
+        norm_acc += weight * pdf
+    }
+    if norm_acc <= 0.0 {
+        return tukey_range_cdf_inf(q, nmeans)
+    }
+    std.f64.clamp(acc / norm_acc, 0.0, 1.0)
+}
+
+/// Cumulative distribution function of the studentized range distribution (matching stats::ptukey).
+pub fn ptukey(q: f64, nmeans: f64, df: f64) -> f64 fails { bstats.core.StatsError } {
+    if std.f64.is_nan(q) {
+        fail bstats.core.StatsError.NonFinite { context: "ptukey" }
+    }
+    check_finite_param(nmeans, "nmeans", "ptukey")?
+    if nmeans < 2.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "nmeans",
+            message: "nmeans must be >= 2",
+        }
+    }
+    if std.f64.is_nan(df) || df < 1.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "df",
+            message: "df must be >= 1",
+        }
+    }
+    if q <= 0.0 {
+        return 0.0
+    }
+    if q == std.f64.INFINITY {
+        return 1.0
+    }
+    ptukey_raw(q, nmeans, df)
+}
+
+/// Quantile function of the studentized range distribution (matching stats::qtukey).
+pub fn qtukey(p: f64, nmeans: f64, df: f64) -> f64 fails { bstats.core.StatsError } {
+    check_prob_arg(p, "p")?
+    check_finite_param(nmeans, "nmeans", "qtukey")?
+    if nmeans < 2.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "nmeans",
+            message: "nmeans must be >= 2",
+        }
+    }
+    if std.f64.is_nan(df) || df < 1.0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "df",
+            message: "df must be >= 1",
+        }
+    }
+    if p == 0.0 {
+        return 0.0
+    }
+    if p == 1.0 {
+        return std.f64.INFINITY
+    }
+
+    let lo: f64 = 0.0
+    let hi: f64 = 4.0
+    for _ in 0..40 {
+        if ptukey_raw(hi, nmeans, df) >= p {
+            break
+        }
+        lo = hi
+        hi *= 2.0
+    }
+    for _ in 0..64 {
+        let mid = 0.5 * (lo + hi)
+        if ptukey_raw(mid, nmeans, df) < p {
+            lo = mid
+        } else {
+            hi = mid
+        }
+        if hi - lo <= 1e-10 * std.f64.max(1.0, mid) {
+            break
+        }
+    }
+    0.5 * (lo + hi)
+}

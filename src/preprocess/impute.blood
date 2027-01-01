@@ -1,0 +1,160 @@
+namespace bstats.preprocess
+
+priv fn check_impute_input(xs: [f64], context: str) -> u64 fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(xs, context)?
+    let valid_count: u64 = 0
+    for x in xs {
+        if !std.f64.is_nan(x) {
+            if !std.f64.is_finite(x) {
+                fail bstats.core.StatsError.NonFinite { context: context.clone() }
+            }
+            valid_count += 1
+        }
+    }
+    if valid_count == 0 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 1,
+            got: 0,
+            context: context.clone(),
+        }
+    }
+    valid_count
+}
+
+pub fn from_options(xs: [Option<f64>]) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity(xs.len())
+    for opt in xs {
+        match opt {
+            .Some(v) => out.push(v),
+            .None => out.push(std.f64.NAN),
+        }
+    }
+    out
+}
+
+pub fn drop_nan(xs: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = Vec.new()
+    for x in xs {
+        if !std.f64.is_nan(x) {
+            out.push(x)
+        }
+    }
+    out
+}
+
+pub fn drop_non_finite(xs: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = Vec.new()
+    for x in xs {
+        if std.f64.is_finite(x) {
+            out.push(x)
+        }
+    }
+    out
+}
+
+pub fn impute_linear(xs: [f64]) -> Vec<f64> fails { bstats.core.StatsError } {
+    let _ = check_impute_input(xs, "impute_linear")?
+    let n = xs.len()
+    let out: Vec<f64> = xs.to_vec()
+
+    let first_valid = loop (i: u64 = 0) {
+        if !std.f64.is_nan(xs[i]) {
+            break i
+        }
+        continue(i + 1)
+    }
+    let last_valid = loop (i: u64 = n - 1) {
+        if !std.f64.is_nan(xs[i]) {
+            break i
+        }
+        continue(i - 1)
+    }
+
+    for i in 0..first_valid {
+        out[i] = xs[first_valid]
+    }
+    for i in (last_valid + 1)..n {
+        out[i] = xs[last_valid]
+    }
+
+    let prev = first_valid
+    for i in (first_valid + 1)..=last_valid {
+        if !std.f64.is_nan(xs[i]) {
+            if i > prev + 1 {
+                let y0 = xs[prev]
+                let y1 = xs[i]
+                let span = (i - prev).to_f64()
+                for k in (prev + 1)..i {
+                    let t = (k - prev).to_f64() / span
+                    out[k] = y0 + t * (y1 - y0)
+                }
+            }
+            prev = i
+        }
+    }
+    out
+}
+
+pub fn impute_linear_opt(xs: [Option<f64>]) -> Vec<f64> fails { bstats.core.StatsError } {
+    let vals = from_options(xs)
+    impute_linear(vals)?
+}
+
+pub fn impute_ffill(xs: [f64]) -> Vec<f64> fails { bstats.core.StatsError } {
+    let _ = check_impute_input(xs, "impute_ffill")?
+    let n = xs.len()
+    let out: Vec<f64> = xs.to_vec()
+    let has_last = false
+    let last: f64 = 0.0
+    for i in 0..n {
+        let x = xs[i]
+        if !std.f64.is_nan(x) {
+            last = x
+            has_last = true
+            out[i] = x
+        } else if has_last {
+            out[i] = last
+        }
+    }
+    out
+}
+
+pub fn impute_ffill_opt(xs: [Option<f64>]) -> Vec<f64> fails { bstats.core.StatsError } {
+    let vals = from_options(xs)
+    impute_ffill(vals)?
+}
+
+pub fn impute_bfill(xs: [f64]) -> Vec<f64> fails { bstats.core.StatsError } {
+    let _ = check_impute_input(xs, "impute_bfill")?
+    let n = xs.len()
+    let out: Vec<f64> = xs.to_vec()
+    let has_next = false
+    let next: f64 = 0.0
+    loop (idx_rev: u64 = n) {
+        if idx_rev == 0 {
+            break
+        }
+        let i = idx_rev - 1
+        let x = xs[i]
+        if !std.f64.is_nan(x) {
+            next = x
+            has_next = true
+            out[i] = x
+        } else if has_next {
+            out[i] = next
+        }
+        continue(i)
+    }
+    out
+}
+
+pub fn impute_ffill_bfill(xs: [f64]) -> Vec<f64> fails { bstats.core.StatsError } {
+    let _ = check_impute_input(xs, "impute_ffill_bfill")?
+    let ff = impute_ffill(xs)?
+    impute_bfill(ff)?
+}
+
+pub fn impute_ffill_bfill_opt(xs: [Option<f64>]) -> Vec<f64> fails { bstats.core.StatsError } {
+    let vals = from_options(xs)
+    impute_ffill_bfill(vals)?
+}

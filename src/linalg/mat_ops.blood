@@ -1,0 +1,173 @@
+namespace bstats.linalg
+
+pub fn transpose(a: bstats.core.Matrix) -> bstats.core.Matrix {
+    let r = a.rows
+    let c = a.cols
+    let data: Vec<f64> = Vec.filled(r * c, 0.0)
+    for i in 0..r {
+        for j in 0..c {
+            data[j * r + i] = a.data[i * c + j]
+        }
+    }
+    bstats.core.Matrix { rows: c, cols: r, data }
+}
+
+pub fn matmul(a: bstats.core.Matrix, b: bstats.core.Matrix) -> bstats.core.Matrix fails { bstats.core.StatsError } {
+    if a.cols != b.rows {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: a.rows,
+            cols_a: a.cols,
+            rows_b: b.rows,
+            cols_b: b.cols,
+        }
+    }
+    bstats.core.check_matrix_finite(a, "matmul")?
+    bstats.core.check_matrix_finite(b, "matmul")?
+    let m = a.rows
+    let k_dim = a.cols
+    let n = b.cols
+    let data: Vec<f64> = Vec.filled(m * n, 0.0)
+    for i in 0..m {
+        let a_row = i * k_dim
+        let c_row = i * n
+        for k in 0..k_dim {
+            let aik = a.data[a_row + k]
+            if aik != 0.0 {
+                let b_row = k * n
+                for j in 0..n {
+                    data[c_row + j] += aik * b.data[b_row + j]
+                }
+            }
+        }
+    }
+    bstats.core.Matrix { rows: m, cols: n, data }
+}
+
+pub fn matvec(a: bstats.core.Matrix, x: [f64]) -> Vec<f64> fails { bstats.core.StatsError } {
+    if a.cols != x.len() {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: a.rows,
+            cols_a: a.cols,
+            rows_b: x.len(),
+            cols_b: 1,
+        }
+    }
+    bstats.core.check_matrix_finite(a, "matvec")?
+    bstats.core.check_finite(x, "matvec")?
+    let out: Vec<f64> = Vec.with_capacity(a.rows)
+    for i in 0..a.rows {
+        let base = i * a.cols
+        let acc: f64 = 0.0
+        for j in 0..a.cols {
+            acc += a.data[base + j] * x[j]
+        }
+        out.push(acc)
+    }
+    out
+}
+
+pub fn mat_add(a: bstats.core.Matrix, b: bstats.core.Matrix) -> bstats.core.Matrix fails { bstats.core.StatsError } {
+    if a.rows != b.rows || a.cols != b.cols {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: a.rows,
+            cols_a: a.cols,
+            rows_b: b.rows,
+            cols_b: b.cols,
+        }
+    }
+    bstats.core.check_matrix_finite(a, "mat_add")?
+    bstats.core.check_matrix_finite(b, "mat_add")?
+    let n = a.data.len()
+    let data: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        data.push(a.data[i] + b.data[i])
+    }
+    bstats.core.Matrix { rows: a.rows, cols: a.cols, data }
+}
+
+pub fn mat_sub(a: bstats.core.Matrix, b: bstats.core.Matrix) -> bstats.core.Matrix fails { bstats.core.StatsError } {
+    if a.rows != b.rows || a.cols != b.cols {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: a.rows,
+            cols_a: a.cols,
+            rows_b: b.rows,
+            cols_b: b.cols,
+        }
+    }
+    bstats.core.check_matrix_finite(a, "mat_sub")?
+    bstats.core.check_matrix_finite(b, "mat_sub")?
+    let n = a.data.len()
+    let data: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        data.push(a.data[i] - b.data[i])
+    }
+    bstats.core.Matrix { rows: a.rows, cols: a.cols, data }
+}
+
+pub fn mat_scale(a: bstats.core.Matrix, s: f64) -> bstats.core.Matrix {
+    let n = a.data.len()
+    let data: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        data.push(a.data[i] * s)
+    }
+    bstats.core.Matrix { rows: a.rows, cols: a.cols, data }
+}
+
+pub fn trace(a: bstats.core.Matrix) -> f64 fails { bstats.core.StatsError } {
+    if a.rows != a.cols {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: a.rows,
+            cols_a: a.cols,
+            rows_b: a.cols,
+            cols_b: a.rows,
+        }
+    }
+    bstats.core.check_matrix_finite(a, "trace")?
+    let acc: f64 = 0.0
+    for i in 0..a.rows {
+        acc += a.data[i * a.cols + i]
+    }
+    acc
+}
+
+pub fn frobenius_norm(a: bstats.core.Matrix) -> f64 {
+    let scale: f64 = 0.0
+    for x in a.data {
+        let ax = std.f64.abs(x)
+        if ax > scale {
+            scale = ax
+        }
+    }
+    if scale == 0.0 {
+        return 0.0
+    }
+    let ssq: f64 = 0.0
+    for x in a.data {
+        let r = x / scale
+        ssq += r * r
+    }
+    scale * std.f64.sqrt(ssq)
+}
+
+pub fn xtx(x: bstats.core.Matrix) -> bstats.core.Matrix {
+    let n = x.rows
+    let p = x.cols
+    let data: Vec<f64> = Vec.filled(p * p, 0.0)
+    for r in 0..n {
+        let row_base = r * p
+        for i in 0..p {
+            let xri = x.data[row_base + i]
+            if xri != 0.0 {
+                for j in i..p {
+                    data[i * p + j] += xri * x.data[row_base + j]
+                }
+            }
+        }
+    }
+    for i in 0..p {
+        for j in 0..i {
+            data[i * p + j] = data[j * p + i]
+        }
+    }
+    bstats.core.Matrix { rows: p, cols: p, data }
+}

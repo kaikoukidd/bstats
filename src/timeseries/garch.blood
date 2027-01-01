@@ -1,0 +1,669 @@
+namespace bstats.timeseries
+
+@derive(Show)
+pub struct GarchModel {
+    pub p: u64
+    pub q: u64
+    pub mean: f64
+    pub omega: f64
+    pub alpha: Vec<f64>
+    pub beta: Vec<f64>
+    pub loglik: f64
+    pub aic: f64
+    pub bic: f64
+    pub sigma_t: Vec<f64>
+    pub residuals: Vec<f64>
+    pub std_residuals: Vec<f64>
+    pub se: Vec<f64>
+}
+
+@derive(Show)
+pub struct GarchForecast {
+    pub mean: Vec<f64>
+    pub variance: Vec<f64>
+    pub volatility: Vec<f64>
+    pub lower_95: Vec<f64>
+    pub upper_95: Vec<f64>
+}
+
+priv fn unpack_garch_eta(eta: [f64], p: u64, q: u64) -> (f64, Vec<f64>, Vec<f64>) {
+    let e0 = std.f64.clamp(eta[0], -50.0, 30.0)
+    let omega = std.f64.exp(e0)
+    let m = q + p
+    let max_e: f64 = 0.0
+    for k in 1..=m {
+        let ek = std.f64.clamp(eta[k], -40.0, 40.0)
+        if ek > max_e {
+            max_e = ek
+        }
+    }
+    let denom = std.f64.exp(-max_e)
+    for k in 1..=m {
+        let ek = std.f64.clamp(eta[k], -40.0, 40.0)
+        denom += std.f64.exp(ek - max_e)
+    }
+
+    let alpha: Vec<f64> = Vec.with_capacity(q)
+    for i in 0..q {
+        let ek = std.f64.clamp(eta[1 + i], -40.0, 40.0)
+        alpha.push(std.f64.exp(ek - max_e) / denom)
+    }
+    let beta: Vec<f64> = Vec.with_capacity(p)
+    for j in 0..p {
+        let ek = std.f64.clamp(eta[1 + q + j], -40.0, 40.0)
+        beta.push(std.f64.exp(ek - max_e) / denom)
+    }
+    (omega, alpha, beta)
+}
+
+priv fn pack_garch_eta(omega: f64, alpha: [f64], beta: [f64]) -> Vec<f64> {
+    let sum_ab: f64 = 0.0
+    for a in alpha { sum_ab += a }
+    for b in beta { sum_ab += b }
+    let rem = if 1.0 - sum_ab > 1e-6 { 1.0 - sum_ab } else { 1e-6 }
+    let eta: Vec<f64> = Vec.with_capacity(1 + alpha.len() + beta.len())
+    eta.push(std.f64.ln(if omega > 1e-20 { omega } else { 1e-20 }))
+    for a in alpha {
+        let val = if a > 1e-8 { a } else { 1e-8 }
+        eta.push(std.f64.ln(val / rem))
+    }
+    for b in beta {
+        let val = if b > 1e-8 { b } else { 1e-8 }
+        eta.push(std.f64.ln(val / rem))
+    }
+    eta
+}
+
+priv fn garch_qml_eval(
+    eps2: [f64],
+    v0: f64,
+    omega: f64,
+    alpha: [f64],
+    beta: [f64],
+) -> (bool, f64, Vec<f64>) {
+    let n = eps2.len()
+    let p = beta.len()
+    let q = alpha.len()
+    if !std.f64.is_finite(omega) || omega <= 0.0 {
+        return (false, std.f64.NEG_INFINITY, Vec.new())
+    }
+    let sum_ab: f64 = 0.0
+    for a in alpha {
+        if !std.f64.is_finite(a) || a < 0.0 {
+            return (false, std.f64.NEG_INFINITY, Vec.new())
+        }
+        sum_ab += a
+    }
+    for b in beta {
+        if !std.f64.is_finite(b) || b < 0.0 {
+            return (false, std.f64.NEG_INFINITY, Vec.new())
+        }
+        sum_ab += b
+    }
+    if sum_ab >= 1.0 {
+        return (false, std.f64.NEG_INFINITY, Vec.new())
+    }
+
+    let s2: Vec<f64> = Vec.with_capacity(n)
+    let ll: f64 = 0.0
+    let ln2pi = std.f64.ln(2.0 * std.f64.PI)
+
+    for t in 0..n {
+        let v = omega
+        for i in 1..=q {
+            let e2_lag = if t >= i { eps2[t - i] } else { v0 }
+            v += alpha[i - 1] * e2_lag
+        }
+        for j in 1..=p {
+            let s2_lag = if t >= j { s2[t - j] } else { v0 }
+            v += beta[j - 1] * s2_lag
+        }
+        if !std.f64.is_finite(v) || v <= 1e-30 {
+            return (false, std.f64.NEG_INFINITY, Vec.new())
+        }
+        s2.push(v)
+        ll -= 0.5 * (ln2pi + std.f64.ln(v) + eps2[t] / v)
+    }
+    if !std.f64.is_finite(ll) {
+        return (false, std.f64.NEG_INFINITY, Vec.new())
+    }
+    (true, ll, s2)
+}
+
+priv fn garch_nat_nll(
+    eps2: [f64],
+    v0: f64,
+    p: u64,
+    q: u64,
+    th: [f64],
+) -> f64 {
+    let om = th[0]
+    let al: Vec<f64> = Vec.with_capacity(q)
+    for i in 0..q { al.push(th[1 + i]) }
+    let be: Vec<f64> = Vec.with_capacity(p)
+    for j in 0..p { be.push(th[1 + q + j]) }
+    let (ok, ll, _) = garch_qml_eval(eps2, v0, om, al, be)
+    if ok { -ll } else { std.f64.NAN }
+}
+
+priv fn garch_eta_nll(
+    eps2: [f64],
+    v0: f64,
+    p: u64,
+    q: u64,
+    eta: [f64],
+) -> f64 {
+    let (om, al, be) = unpack_garch_eta(eta, p, q)
+    let (ok, ll, _) = garch_qml_eval(eps2, v0, om, al, be)
+    if ok { -ll } else { 1e30 }
+}
+
+priv fn garch_eta_nll_grad(
+    eps2: [f64],
+    v0: f64,
+    p: u64,
+    q: u64,
+    eta: [f64],
+) -> Vec<f64> {
+    let n = eps2.len()
+    let m = q + p
+    let n_params = 1 + m
+    let (om, al, be) = unpack_garch_eta(eta, p, q)
+    let h: Vec<f64> = Vec.with_capacity(n)
+    let dh: Vec<f64> = Vec.filled(n * n_params, 0.0)
+    let g_th: Vec<f64> = Vec.filled(n_params, 0.0)
+
+    for t in 0..n {
+        let ht = om
+        for i in 1..=q {
+            let e2_lag = if t >= i { eps2[t - i] } else { v0 }
+            ht += al[i - 1] * e2_lag
+        }
+        for j in 1..=p {
+            let h_lag = if t >= j { h[t - j] } else { v0 }
+            ht += be[j - 1] * h_lag
+        }
+        if !std.f64.is_finite(ht) || ht <= 1e-30 {
+            return Vec.filled(n_params, 0.0)
+        }
+        h.push(ht)
+
+        let row_off = t * n_params
+        let d_om: f64 = 1.0
+        for j in 1..=p {
+            if t >= j {
+                d_om += be[j - 1] * dh[(t - j) * n_params]
+            }
+        }
+        dh[row_off] = d_om
+
+        for i in 0..q {
+            let d_ai = if t >= i + 1 { eps2[t - i - 1] } else { v0 }
+            let col_idx = 1 + i
+            for j in 1..=p {
+                if t >= j {
+                    d_ai += be[j - 1] * dh[(t - j) * n_params + col_idx]
+                }
+            }
+            dh[row_off + col_idx] = d_ai
+        }
+
+        for mm in 0..p {
+            let d_bm = if t >= mm + 1 { h[t - mm - 1] } else { v0 }
+            let col_idx = 1 + q + mm
+            for j in 1..=p {
+                if t >= j {
+                    d_bm += be[j - 1] * dh[(t - j) * n_params + col_idx]
+                }
+            }
+            dh[row_off + col_idx] = d_bm
+        }
+
+        let factor = 0.5 * (1.0 - eps2[t] / ht) / ht
+        for k in 0..n_params {
+            g_th[k] += factor * dh[row_off + k]
+        }
+    }
+
+    let g_eta: Vec<f64> = Vec.filled(n_params, 0.0)
+    g_eta[0] = if eta[0] < -50.0 || eta[0] > 30.0 { 0.0 } else { om * g_th[0] }
+
+    let w: Vec<f64> = Vec.with_capacity(m)
+    for a in al { w.push(a) }
+    for b in be { w.push(b) }
+    let dot_wg: f64 = 0.0
+    for r in 0..m {
+        dot_wg += w[r] * g_th[1 + r]
+    }
+    for r in 0..m {
+        let er = eta[1 + r]
+        g_eta[1 + r] = if er < -40.0 || er > 40.0 {
+            0.0
+        } else {
+            w[r] * (g_th[1 + r] - dot_wg)
+        }
+    }
+    g_eta
+}
+
+priv fn compute_garch_se(
+    eps2: [f64],
+    v0: f64,
+    p: u64,
+    q: u64,
+    omega: f64,
+    alpha: [f64],
+    beta: [f64],
+    eta_opt: [f64],
+) -> Vec<f64> {
+    let n_params = 1 + q + p
+    let theta: Vec<f64> = Vec.with_capacity(n_params)
+    theta.push(omega)
+    for a in alpha { theta.push(a) }
+    for b in beta { theta.push(b) }
+
+    // Scale-aware central-difference Hessian in natural parameter space
+    let f0 = garch_nat_nll(eps2, v0, p, q, theta)
+    let h_step: Vec<f64> = Vec.with_capacity(n_params)
+    for i in 0..n_params {
+        let s = 1e-4 * std.f64.abs(theta[i])
+        h_step.push(if s > 1e-8 { s } else { 1e-8 })
+    }
+    let work = theta.clone()
+    let h_data: Vec<f64> = Vec.filled(n_params * n_params, 0.0)
+    let nat_ok = std.f64.is_finite(f0)
+
+    if nat_ok {
+        for i in 0..n_params {
+            let ti = work[i]
+            let hi = h_step[i]
+            work[i] = ti + hi
+            let fp = garch_nat_nll(eps2, v0, p, q, work)
+            work[i] = ti - hi
+            let fm = garch_nat_nll(eps2, v0, p, q, work)
+            work[i] = ti
+            if !std.f64.is_finite(fp) || !std.f64.is_finite(fm) {
+                nat_ok = false
+                break
+            }
+            h_data[i * n_params + i] = (fp - 2.0 * f0 + fm) / (hi * hi)
+
+            for j in (i + 1)..n_params {
+                let tj = work[j]
+                let hj = h_step[j]
+                work[i] = ti + hi
+                work[j] = tj + hj
+                let fpp = garch_nat_nll(eps2, v0, p, q, work)
+                work[j] = tj - hj
+                let fpm = garch_nat_nll(eps2, v0, p, q, work)
+                work[i] = ti - hi
+                work[j] = tj + hj
+                let fmp = garch_nat_nll(eps2, v0, p, q, work)
+                work[j] = tj - hj
+                let fmm = garch_nat_nll(eps2, v0, p, q, work)
+                work[i] = ti
+                work[j] = tj
+                if !std.f64.is_finite(fpp) || !std.f64.is_finite(fpm) ||
+                   !std.f64.is_finite(fmp) || !std.f64.is_finite(fmm) {
+                    nat_ok = false
+                    break
+                }
+                let hij = (fpp - fpm - fmp + fmm) / (4.0 * hi * hj)
+                h_data[i * n_params + j] = hij
+                h_data[j * n_params + i] = hij
+            }
+            if !nat_ok {
+                break
+            }
+        }
+    }
+
+    if nat_ok {
+        let h_mat = bstats.core.Matrix { rows: n_params, cols: n_params, data: h_data.clone() }
+        let cov_try: Result<bstats.core.Matrix, bstats.core.StatsError> = try {
+            bstats.linalg.inv(h_mat)?
+        }
+        if cov_try is .Ok(cov) {
+            let se: Vec<f64> = Vec.with_capacity(n_params)
+            let all_pos = for i in 0..n_params {
+                let d = cov.data[i * n_params + i]
+                if d <= 0.0 || !std.f64.is_finite(d) {
+                    break false
+                }
+                se.push(std.f64.sqrt(d))
+            } else {
+                true
+            }
+            if all_pos {
+                return se
+            }
+        }
+    }
+
+    // Fallback via eta-space Hessian + delta method Jacobian
+    let h_eta = bstats.optim.hessian_fd(eta_opt, 1e-4, { ev =>
+        garch_eta_nll(eps2, v0, p, q, ev)
+    })
+    let cov_eta_try: Result<bstats.core.Matrix, bstats.core.StatsError> = try {
+        bstats.linalg.inv(h_eta)?
+    }
+    if cov_eta_try is .Ok(cov_eta) {
+        let jac_data: Vec<f64> = Vec.filled(n_params * n_params, 0.0)
+        let work_e = eta_opt.to_vec()
+        let eps: f64 = 1e-5
+        for j in 0..n_params {
+            let ej = work_e[j]
+            let step = eps * std.f64.max(1.0, std.f64.abs(ej))
+            work_e[j] = ej + step
+            let (omp, alp, bep) = unpack_garch_eta(work_e, p, q)
+            work_e[j] = ej - step
+            let (omm, alm, bem) = unpack_garch_eta(work_e, p, q)
+            work_e[j] = ej
+
+            let tp: Vec<f64> = Vec.with_capacity(n_params)
+            tp.push(omp)
+            for a in alp { tp.push(a) }
+            for b in bep { tp.push(b) }
+
+            let tm: Vec<f64> = Vec.with_capacity(n_params)
+            tm.push(omm)
+            for a in alm { tm.push(a) }
+            for b in bem { tm.push(b) }
+
+            for i in 0..n_params {
+                jac_data[i * n_params + j] = (tp[i] - tm[i]) / (2.0 * step)
+            }
+        }
+        let jac = bstats.core.Matrix { rows: n_params, cols: n_params, data: jac_data }
+        let jac_t = bstats.linalg.transpose(jac)
+        let cov_th_try: Result<bstats.core.Matrix, bstats.core.StatsError> = try {
+            let jc = bstats.linalg.matmul(jac, cov_eta)?
+            bstats.linalg.matmul(jc, jac_t)?
+        }
+        if cov_th_try is .Ok(cov_th) {
+            let se: Vec<f64> = Vec.with_capacity(n_params)
+            for i in 0..n_params {
+                let d = cov_th.data[i * n_params + i]
+                se.push(if d > 0.0 && std.f64.is_finite(d) { std.f64.sqrt(d) } else { 0.0 })
+            }
+            return se
+        }
+    }
+
+    let se_fb: Vec<f64> = Vec.with_capacity(n_params)
+    for i in 0..n_params {
+        let hii = h_data[i * n_params + i]
+        if hii > 0.0 && std.f64.is_finite(hii) {
+            se_fb.push(1.0 / std.f64.sqrt(hii))
+        } else {
+            se_fb.push(0.0)
+        }
+    }
+    se_fb
+}
+
+pub fn garch_fit(
+    x: [f64],
+    p: u64,
+    q: u64,
+    demean: bool,
+) -> GarchModel fails { bstats.core.StatsError } {
+    bstats.core.check_non_empty(x, "garch_fit")?
+    bstats.core.check_finite(x, "garch_fit")?
+    if q == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "q",
+            message: "ARCH order q must be >= 1",
+        }
+    }
+    let n = x.len()
+    let min_req = p + q + 5
+    if n < min_req {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: min_req,
+            got: n,
+            context: "garch_fit",
+        }
+    }
+
+    let mu = if demean {
+        bstats.descriptive.mean(x)?
+    } else {
+        0.0
+    }
+    let residuals: Vec<f64> = Vec.with_capacity(n)
+    let eps2: Vec<f64> = Vec.with_capacity(n)
+    let sum_e2: f64 = 0.0
+    for v in x {
+        let e = v - mu
+        residuals.push(e)
+        let e2 = e * e
+        eps2.push(e2)
+        sum_e2 += e2
+    }
+    let v0 = sum_e2 / n.to_f64()
+    if v0 <= 1e-30 {
+        fail bstats.core.StatsError.ZeroVariance { context: "garch_fit" }
+    }
+
+    // Multiple initializations covering high-, medium-, and low-persistence regimes
+    let starts: Vec<Vec<f64>> = Vec.new()
+    if p > 0 {
+        starts.push(pack_garch_eta(
+            0.05 * v0,
+            Vec.filled(q, 0.05 / q.to_f64()),
+            Vec.filled(p, 0.90 / p.to_f64()),
+        ))
+        starts.push(pack_garch_eta(
+            0.15 * v0,
+            Vec.filled(q, 0.15 / q.to_f64()),
+            Vec.filled(p, 0.70 / p.to_f64()),
+        ))
+        starts.push(pack_garch_eta(
+            0.50 * v0,
+            Vec.filled(q, 0.10 / q.to_f64()),
+            Vec.filled(p, 0.40 / p.to_f64()),
+        ))
+        starts.push(pack_garch_eta(
+            0.10 * v0,
+            Vec.filled(q, 0.10 / q.to_f64()),
+            Vec.filled(p, 0.80 / p.to_f64()),
+        ))
+    } else {
+        let empty_beta: Vec<f64> = Vec.new()
+        starts.push(pack_garch_eta(0.50 * v0, Vec.filled(q, 0.20 / q.to_f64()), empty_beta))
+        starts.push(pack_garch_eta(0.20 * v0, Vec.filled(q, 0.50 / q.to_f64()), empty_beta))
+        starts.push(pack_garch_eta(0.80 * v0, Vec.filled(q, 0.10 / q.to_f64()), empty_beta))
+    }
+
+    let opts = bstats.optim.OptimOptions {
+        max_iter: 1000,
+        tol: 1e-13,
+        grad_tol: 1e-11,
+        step_size: 1e-6,
+    }
+
+    let has_chosen = false
+    let chosen = bstats.optim.OptimResult {
+        params: starts[0].clone(),
+        value: garch_eta_nll(eps2, v0, p, q, starts[0]),
+        iterations: 0,
+        converged: false,
+    }
+
+    for s_idx in 0..starts.len() {
+        let st = starts[s_idx]
+
+        let bf_direct: Result<bstats.optim.OptimResult, bstats.core.StatsError> = try {
+            bstats.optim.bfgs_grad(
+                st,
+                opts,
+                { eta => garch_eta_nll(eps2, v0, p, q, eta) },
+                { eta => garch_eta_nll_grad(eps2, v0, p, q, eta) },
+            )?
+        }
+        let need_nm = true
+        if bf_direct is .Ok(bfd) {
+            if !has_chosen || bfd.value < chosen.value {
+                chosen = bfd.clone()
+                has_chosen = true
+            }
+            if bfd.converged {
+                need_nm = false
+            }
+        }
+
+        if need_nm {
+            let nm_try: Result<bstats.optim.OptimResult, bstats.core.StatsError> = try {
+                bstats.optim.nelder_mead(st, opts, { eta =>
+                    garch_eta_nll(eps2, v0, p, q, eta)
+                })?
+            }
+            if nm_try is .Ok(nm) {
+                if !has_chosen || nm.value < chosen.value {
+                    chosen = nm.clone()
+                    has_chosen = true
+                }
+                let bf_polish: Result<bstats.optim.OptimResult, bstats.core.StatsError> = try {
+                    bstats.optim.bfgs_grad(
+                        nm.params,
+                        opts,
+                        { eta => garch_eta_nll(eps2, v0, p, q, eta) },
+                        { eta => garch_eta_nll_grad(eps2, v0, p, q, eta) },
+                    )?
+                }
+                if bf_polish is .Ok(bfp) {
+                    if bfp.value < chosen.value {
+                        chosen = bfp.clone()
+                        has_chosen = true
+                    }
+                }
+            }
+        }
+    }
+
+    // Final analytic-gradient BFGS polish from the global best candidate
+    let bf_final: Result<bstats.optim.OptimResult, bstats.core.StatsError> = try {
+        bstats.optim.bfgs_grad(
+            chosen.params,
+            opts,
+            { eta => garch_eta_nll(eps2, v0, p, q, eta) },
+            { eta => garch_eta_nll_grad(eps2, v0, p, q, eta) },
+        )?
+    }
+    if bf_final is .Ok(bff) {
+        if bff.value < chosen.value {
+            chosen = bff.clone()
+        }
+    }
+
+    let (omega, alpha, beta) = unpack_garch_eta(chosen.params, p, q)
+    let (ok, ll, s2) = garch_qml_eval(eps2, v0, omega, alpha, beta)
+    if !ok {
+        fail bstats.core.StatsError.ConvergenceFailed {
+            method: "garch_fit",
+            iterations: chosen.iterations,
+        }
+    }
+
+    let sigma_t: Vec<f64> = Vec.with_capacity(n)
+    let std_residuals: Vec<f64> = Vec.with_capacity(n)
+    for t in 0..n {
+        let sig = std.f64.sqrt(s2[t])
+        sigma_t.push(sig)
+        std_residuals.push(residuals[t] / sig)
+    }
+
+    let se = compute_garch_se(eps2, v0, p, q, omega, alpha, beta, chosen.params)
+    let k_aic = 1 + q + p + (if demean { 1 } else { 0 })
+    let aic_val = bstats.metrics.aic(ll, k_aic)
+    let bic_val = bstats.metrics.bic(ll, k_aic, n)?
+
+    GarchModel {
+        p,
+        q,
+        mean: mu,
+        omega,
+        alpha,
+        beta,
+        loglik: ll,
+        aic: aic_val,
+        bic: bic_val,
+        sigma_t,
+        residuals,
+        std_residuals,
+        se,
+    }
+}
+
+pub fn garch_forecast(
+    model: GarchModel,
+    h: u64,
+) -> GarchForecast fails { bstats.core.StatsError } {
+    if h == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "h",
+            message: "forecast horizon h must be >= 1",
+        }
+    }
+    let n = model.residuals.len()
+    if n == 0 || model.sigma_t.len() != n {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: n,
+            got: model.sigma_t.len(),
+            context: "garch_forecast",
+        }
+    }
+
+    let z95 = bstats.distributions.qnorm(0.975, 0.0, 1.0)?
+    let mean: Vec<f64> = Vec.filled(h, model.mean)
+    let variance: Vec<f64> = Vec.with_capacity(h)
+    let volatility: Vec<f64> = Vec.with_capacity(h)
+    let lower_95: Vec<f64> = Vec.with_capacity(h)
+    let upper_95: Vec<f64> = Vec.with_capacity(h)
+
+    for k in 0..h {
+        let v = model.omega
+        for i in 1..=model.q {
+            let e2 = if k >= i {
+                variance[k - i]
+            } else {
+                let lag = i - k
+                if lag <= n {
+                    let e = model.residuals[n - lag]
+                    e * e
+                } else {
+                    0.0
+                }
+            }
+            v += model.alpha[i - 1] * e2
+        }
+        for j in 1..=model.p {
+            let s2_lag = if k >= j {
+                variance[k - j]
+            } else {
+                let lag = j - k
+                if lag <= n {
+                    let s = model.sigma_t[n - lag]
+                    s * s
+                } else {
+                    0.0
+                }
+            }
+            v += model.beta[j - 1] * s2_lag
+        }
+        let vol = std.f64.sqrt(v)
+        variance.push(v)
+        volatility.push(vol)
+        lower_95.push(model.mean - z95 * vol)
+        upper_95.push(model.mean + z95 * vol)
+    }
+
+    GarchForecast {
+        mean,
+        variance,
+        volatility,
+        lower_95,
+        upper_95,
+    }
+}

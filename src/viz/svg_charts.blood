@@ -1,0 +1,1783 @@
+namespace bstats.viz
+
+// ============================================================================
+// 1. Histogram + Gaussian KDE
+// ============================================================================
+
+pub fn svg_histogram_kde(
+    data: [f64],
+    bins: u64,
+    cfg: PlotConfig,
+) -> str fails { bstats.core.StatsError } {
+    validate_plot_config(cfg)?
+    bstats.core.check_non_empty(data, "svg_histogram_kde")?
+    bstats.core.check_finite(data, "svg_histogram_kde")?
+    if bins == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "bins",
+            message: "bins must be >= 1",
+        }
+    }
+
+    let n = data.len()
+    let d_min = data[0]
+    let d_max = data[0]
+    for v in data {
+        if v < d_min { d_min = v }
+        if v > d_max { d_max = v }
+    }
+    let lo = d_min
+    let hi = d_max
+    if (hi - lo) <= 1e-12 * std.f64.max(1.0, std.f64.abs(lo)) {
+        lo -= 0.5
+        hi += 0.5
+    }
+    let bin_w = (hi - lo) / bins.to_f64()
+
+    let counts: Vec<u64> = Vec.filled(bins, 0)
+    for v in data {
+        let raw = std.f64.floor((v - lo) / bin_w)
+        let idx = if raw < 0.0 {
+            0u64
+        } else {
+            let u = raw.to_u64()
+            if u >= bins { bins - 1 } else { u }
+        }
+        counts[idx] += 1
+    }
+
+    let dens: Vec<f64> = Vec.with_capacity(bins)
+    let nf = n.to_f64()
+    let y_max: f64 = 0.0
+    for c in counts {
+        let d = c.to_f64() / (nf * bin_w)
+        dens.push(d)
+        if d > y_max { y_max = d }
+    }
+
+    let bw = compute_silverman_bw(data, hi - lo)?
+    let pad = std.f64.min(1.5 * bw, 0.15 * (hi - lo))
+    let kde_lo = lo - pad
+    let kde_hi = hi + pad
+    let n_kde: u64 = 120
+    let kde_xs: Vec<f64> = Vec.with_capacity(n_kde)
+    for i in 0..n_kde {
+        kde_xs.push(kde_lo + (kde_hi - kde_lo) * (i.to_f64() / (n_kde - 1).to_f64()))
+    }
+    let kde_ys = evaluate_gaussian_kde(data, kde_xs, bw)
+    for kv in kde_ys {
+        if kv > y_max { y_max = kv }
+    }
+    if y_max <= 0.0 {
+        y_max = 1.0
+    }
+
+    let b = compute_plot_bounds(cfg)
+    let x_scale = nice_range(kde_lo, kde_hi, 7)
+    let y_scale = nice_range(0.0, y_max * 1.06, 6)
+    if y_scale.min < 0.0 {
+        y_scale.min = 0.0
+    }
+
+    let sb = std.text.Builder.new()
+    push_svg_header(mut sb, cfg)
+    push_xy_grid_and_axes(mut sb, b, x_scale, y_scale, cfg.show_grid, true)
+
+    sb.push_str("<g class=\"histogram\">\n")
+    let y_base = map_y(0.0, y_scale.min, y_scale.max, b)
+    for i in 0..bins {
+        let bx0 = lo + i.to_f64() * bin_w
+        let bx1 = bx0 + bin_w
+        let px0 = map_x(bx0, x_scale.min, x_scale.max, b)
+        let px1 = map_x(bx1, x_scale.min, x_scale.max, b)
+        let py = map_y(dens[i], y_scale.min, y_scale.max, b)
+        let bar_h = std.f64.max(0.0, y_base - py)
+        let bar_w = std.f64.max(0.5, px1 - px0)
+        sb.push_str("<rect x=\"")
+        sb.push_str(fmt_coord(px0))
+        sb.push_str("\" y=\"")
+        sb.push_str(fmt_coord(py))
+        sb.push_str("\" width=\"")
+        sb.push_str(fmt_coord(bar_w))
+        sb.push_str("\" height=\"")
+        sb.push_str(fmt_coord(bar_h))
+        sb.push_str("\" fill=\"#3b82f6\" fill-opacity=\"0.6\" stroke=\"#1d4ed8\" stroke-width=\"1\"/>\n")
+    }
+    sb.push_str("</g>\n")
+
+    sb.push_str("<path class=\"kde\" d=\"")
+    for i in 0..n_kde {
+        let px = fmt_coord(map_x(kde_xs[i], x_scale.min, x_scale.max, b))
+        let py = fmt_coord(map_y(kde_ys[i], y_scale.min, y_scale.max, b))
+        sb.push_str(if i == 0 { "M " } else { " L " })
+        sb.push_str(px)
+        sb.push_str(" ")
+        sb.push_str(py)
+    }
+    sb.push_str("\" fill=\"none\" stroke=\"#dc2626\" stroke-width=\"2.2\"/>\n")
+
+    push_svg_title_and_labels(mut sb, cfg, b)
+    if cfg.show_legend {
+        let entries: Vec<LegendEntry> = [
+            LegendEntry { label: "Histogram", color: "#3b82f6", kind: 0 },
+            LegendEntry { label: "Gaussian KDE", color: "#dc2626", kind: 1 },
+        ]
+        push_legend(mut sb, b, entries)
+    }
+    sb.push_str("</svg>\n")
+    sb.finish()
+}
+
+// ============================================================================
+// 2. Boxplot
+// ============================================================================
+
+pub fn svg_boxplot(
+    groups: [Vec<f64>],
+    group_labels: [str],
+    cfg: PlotConfig,
+) -> str fails { bstats.core.StatsError } {
+    validate_plot_config(cfg)?
+    let k = groups.len()
+    if k == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "svg_boxplot" }
+    }
+    if group_labels.len() != k {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: k,
+            got: group_labels.len(),
+            context: "svg_boxplot: group_labels length must match groups",
+        }
+    }
+
+    let y_min = std.f64.INFINITY
+    let y_max = std.f64.NEG_INFINITY
+    for i in 0..k {
+        bstats.core.check_non_empty(groups[i], "svg_boxplot")?
+        bstats.core.check_finite(groups[i], "svg_boxplot")?
+        for v in groups[i] {
+            if v < y_min { y_min = v }
+            if v > y_max { y_max = v }
+        }
+    }
+
+    let b = compute_plot_bounds(cfg)
+    let x_dummy = nice_range(0.0, k.to_f64(), 2)
+    let y_scale = nice_range(y_min, y_max, 6)
+
+    let sb = std.text.Builder.new()
+    push_svg_header(mut sb, cfg)
+    push_xy_grid_and_axes(mut sb, b, x_dummy, y_scale, cfg.show_grid, false)
+
+    let slot_w = b.w / k.to_f64()
+    let box_w = std.f64.min(64.0, slot_w * 0.52)
+    let cap_w = box_w * 0.45
+    let axis_y = fmt_coord(b.y + b.h)
+    let tick_bot = fmt_coord(b.y + b.h + 4.0)
+    let label_y = fmt_coord(b.y + b.h + 16.0)
+
+    sb.push_str("<g class=\"boxplots\">\n")
+    for i in 0..k {
+        let q1 = bstats.descriptive.quantile(groups[i], 0.25)?
+        let med = bstats.descriptive.median(groups[i])?
+        let q3 = bstats.descriptive.quantile(groups[i], 0.75)?
+        let iqr_v = q3 - q1
+        let lo_fence = q1 - 1.5 * iqr_v
+        let hi_fence = q3 + 1.5 * iqr_v
+
+        let w_lo = q1
+        let has_lo = false
+        let w_hi = q3
+        let has_hi = false
+        let outliers: Vec<f64> = Vec.new()
+        for v in groups[i] {
+            if v < lo_fence || v > hi_fence {
+                outliers.push(v)
+            } else {
+                if !has_lo || v < w_lo {
+                    w_lo = v
+                    has_lo = true
+                }
+                if !has_hi || v > w_hi {
+                    w_hi = v
+                    has_hi = true
+                }
+            }
+        }
+
+        let cx = b.x + (i.to_f64() + 0.5) * slot_w
+        let cxs = fmt_coord(cx)
+        let py_q1 = map_y(q1, y_scale.min, y_scale.max, b)
+        let py_q3 = map_y(q3, y_scale.min, y_scale.max, b)
+        let py_med = map_y(med, y_scale.min, y_scale.max, b)
+        let py_wlo = map_y(w_lo, y_scale.min, y_scale.max, b)
+        let py_whi = map_y(w_hi, y_scale.min, y_scale.max, b)
+        let color = palette_color(i)
+
+        // Whisker stems
+        sb.push_str("<line x1=\"")
+        sb.push_str(cxs)
+        sb.push_str("\" y1=\"")
+        sb.push_str(fmt_coord(py_whi))
+        sb.push_str("\" x2=\"")
+        sb.push_str(cxs)
+        sb.push_str("\" y2=\"")
+        sb.push_str(fmt_coord(py_q3))
+        sb.push_str("\" stroke=\"#334155\" stroke-width=\"1.4\"/>\n")
+
+        sb.push_str("<line x1=\"")
+        sb.push_str(cxs)
+        sb.push_str("\" y1=\"")
+        sb.push_str(fmt_coord(py_q1))
+        sb.push_str("\" x2=\"")
+        sb.push_str(cxs)
+        sb.push_str("\" y2=\"")
+        sb.push_str(fmt_coord(py_wlo))
+        sb.push_str("\" stroke=\"#334155\" stroke-width=\"1.4\"/>\n")
+
+        // Whisker caps
+        let cap_x0 = fmt_coord(cx - 0.5 * cap_w)
+        let cap_x1 = fmt_coord(cx + 0.5 * cap_w)
+        sb.push_str("<line x1=\"")
+        sb.push_str(cap_x0)
+        sb.push_str("\" y1=\"")
+        sb.push_str(fmt_coord(py_whi))
+        sb.push_str("\" x2=\"")
+        sb.push_str(cap_x1)
+        sb.push_str("\" y2=\"")
+        sb.push_str(fmt_coord(py_whi))
+        sb.push_str("\" stroke=\"#334155\" stroke-width=\"1.4\"/>\n")
+
+        sb.push_str("<line x1=\"")
+        sb.push_str(cap_x0)
+        sb.push_str("\" y1=\"")
+        sb.push_str(fmt_coord(py_wlo))
+        sb.push_str("\" x2=\"")
+        sb.push_str(cap_x1)
+        sb.push_str("\" y2=\"")
+        sb.push_str(fmt_coord(py_wlo))
+        sb.push_str("\" stroke=\"#334155\" stroke-width=\"1.4\"/>\n")
+
+        // IQR box
+        let box_x0 = fmt_coord(cx - 0.5 * box_w)
+        let box_x1 = fmt_coord(cx + 0.5 * box_w)
+        let box_h = std.f64.max(1.0, py_q1 - py_q3)
+        sb.push_str("<rect x=\"")
+        sb.push_str(box_x0)
+        sb.push_str("\" y=\"")
+        sb.push_str(fmt_coord(py_q3))
+        sb.push_str("\" width=\"")
+        sb.push_str(fmt_coord(box_w))
+        sb.push_str("\" height=\"")
+        sb.push_str(fmt_coord(box_h))
+        sb.push_str("\" fill=\"")
+        sb.push_str(color)
+        sb.push_str("\" fill-opacity=\"0.65\" stroke=\"#1e293b\" stroke-width=\"1.4\"/>\n")
+
+        // Median line
+        sb.push_str("<line x1=\"")
+        sb.push_str(box_x0)
+        sb.push_str("\" y1=\"")
+        sb.push_str(fmt_coord(py_med))
+        sb.push_str("\" x2=\"")
+        sb.push_str(box_x1)
+        sb.push_str("\" y2=\"")
+        sb.push_str(fmt_coord(py_med))
+        sb.push_str("\" stroke=\"#0f172a\" stroke-width=\"2.4\"/>\n")
+
+        // Outliers
+        for ov in outliers {
+            sb.push_str("<circle cx=\"")
+            sb.push_str(cxs)
+            sb.push_str("\" cy=\"")
+            sb.push_str(fmt_coord(map_y(ov, y_scale.min, y_scale.max, b)))
+            sb.push_str("\" r=\"3.5\" fill=\"none\" stroke=\"")
+            sb.push_str(color)
+            sb.push_str("\" stroke-width=\"1.5\"/>\n")
+        }
+
+        // Category tick and label
+        sb.push_str("<line x1=\"")
+        sb.push_str(cxs)
+        sb.push_str("\" y1=\"")
+        sb.push_str(axis_y)
+        sb.push_str("\" x2=\"")
+        sb.push_str(cxs)
+        sb.push_str("\" y2=\"")
+        sb.push_str(tick_bot)
+        sb.push_str("\" stroke=\"#475569\" stroke-width=\"1\"/>\n")
+        sb.push_str("<text x=\"")
+        sb.push_str(cxs)
+        sb.push_str("\" y=\"")
+        sb.push_str(label_y)
+        sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"11\" fill=\"#334155\">")
+        sb.push_str(escape_xml(group_labels[i]))
+        sb.push_str("</text>\n")
+    }
+    sb.push_str("</g>\n")
+
+    push_svg_title_and_labels(mut sb, cfg, b)
+    if cfg.show_legend {
+        let entries: Vec<LegendEntry> = [
+            LegendEntry { label: "IQR (Q1-Q3)", color: "#2563eb", kind: 0 },
+            LegendEntry { label: "Median", color: "#0f172a", kind: 1 },
+        ]
+        push_legend(mut sb, b, entries)
+    }
+    sb.push_str("</svg>\n")
+    sb.finish()
+}
+
+// ============================================================================
+// 3. Normal Q-Q Plot
+// ============================================================================
+
+pub fn svg_qq_plot(
+    data: [f64],
+    cfg: PlotConfig,
+) -> str fails { bstats.core.StatsError } {
+    validate_plot_config(cfg)?
+    bstats.core.check_non_empty(data, "svg_qq_plot")?
+    bstats.core.check_finite(data, "svg_qq_plot")?
+    bstats.core.check_min_len(data, 2, "svg_qq_plot")?
+
+    let sorted = bstats.core.sort_f64(data)?
+    let n = sorted.len()
+    let nf = n.to_f64()
+    let a = if n <= 10 { 0.375 } else { 0.5 }
+
+    let th_q: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let p = (i.to_f64() + 1.0 - a) / (nf + 1.0 - 2.0 * a)
+        th_q.push(bstats.distributions.qnorm(p, 0.0, 1.0)?)
+    }
+
+    let qx1 = bstats.distributions.qnorm(0.25, 0.0, 1.0)?
+    let qx2 = bstats.distributions.qnorm(0.75, 0.0, 1.0)?
+    let qy1 = bstats.descriptive.quantile(sorted, 0.25)?
+    let qy2 = bstats.descriptive.quantile(sorted, 0.75)?
+    let slope = (qy2 - qy1) / (qx2 - qx1)
+    let intercept = qy1 - slope * qx1
+
+    let x_scale = nice_range(th_q[0], th_q[n - 1], 7)
+    let line_y0 = slope * x_scale.min + intercept
+    let line_y1 = slope * x_scale.max + intercept
+    let y_min = std.f64.min(sorted[0], std.f64.min(line_y0, line_y1))
+    let y_max = std.f64.max(sorted[n - 1], std.f64.max(line_y0, line_y1))
+    let y_scale = nice_range(y_min, y_max, 6)
+
+    let b = compute_plot_bounds(cfg)
+    let sb = std.text.Builder.new()
+    push_svg_header(mut sb, cfg)
+    push_xy_grid_and_axes(mut sb, b, x_scale, y_scale, cfg.show_grid, true)
+
+    sb.push_str("<line class=\"qq-line\" x1=\"")
+    sb.push_str(fmt_coord(map_x(x_scale.min, x_scale.min, x_scale.max, b)))
+    sb.push_str("\" y1=\"")
+    sb.push_str(fmt_coord(map_y(line_y0, y_scale.min, y_scale.max, b)))
+    sb.push_str("\" x2=\"")
+    sb.push_str(fmt_coord(map_x(x_scale.max, x_scale.min, x_scale.max, b)))
+    sb.push_str("\" y2=\"")
+    sb.push_str(fmt_coord(map_y(line_y1, y_scale.min, y_scale.max, b)))
+    sb.push_str("\" stroke=\"#dc2626\" stroke-width=\"1.8\" stroke-dasharray=\"6,4\"/>\n")
+
+    sb.push_str("<g class=\"qq-points\">\n")
+    for i in 0..n {
+        sb.push_str("<circle cx=\"")
+        sb.push_str(fmt_coord(map_x(th_q[i], x_scale.min, x_scale.max, b)))
+        sb.push_str("\" cy=\"")
+        sb.push_str(fmt_coord(map_y(sorted[i], y_scale.min, y_scale.max, b)))
+        sb.push_str("\" r=\"3.5\" fill=\"#2563eb\" fill-opacity=\"0.8\"/>\n")
+    }
+    sb.push_str("</g>\n")
+
+    push_svg_title_and_labels(mut sb, cfg, b)
+    if cfg.show_legend {
+        let entries: Vec<LegendEntry> = [
+            LegendEntry { label: "Sample Quantiles", color: "#2563eb", kind: 3 },
+            LegendEntry { label: "Q1-Q3 Reference", color: "#dc2626", kind: 2 },
+        ]
+        push_legend(mut sb, b, entries)
+    }
+    sb.push_str("</svg>\n")
+    sb.finish()
+}
+
+// ============================================================================
+// 4. Forecast Plots (Generic, ARIMA, GARCH, GARCH Volatility)
+// ============================================================================
+
+pub fn svg_forecast_xy(
+    x_history: [f64],
+    history: [f64],
+    x_forecast: [f64],
+    forecast: [f64],
+    lower_bands: [Vec<f64>],
+    upper_bands: [Vec<f64>],
+    band_labels: [str],
+    cfg: PlotConfig,
+) -> str fails { bstats.core.StatsError } {
+    validate_plot_config(cfg)?
+    bstats.core.check_non_empty(history, "svg_forecast_xy")?
+    bstats.core.check_non_empty(forecast, "svg_forecast_xy")?
+    if x_history.len() != history.len() {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: history.len(),
+            got: x_history.len(),
+            context: "svg_forecast_xy: x_history length mismatch",
+        }
+    }
+    if x_forecast.len() != forecast.len() {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: forecast.len(),
+            got: x_forecast.len(),
+            context: "svg_forecast_xy: x_forecast length mismatch",
+        }
+    }
+    bstats.core.check_finite(x_history, "svg_forecast_xy: x_history")?
+    bstats.core.check_finite(history, "svg_forecast_xy: history")?
+    bstats.core.check_finite(x_forecast, "svg_forecast_xy: x_forecast")?
+    bstats.core.check_finite(forecast, "svg_forecast_xy: forecast")?
+
+    let n_bands = lower_bands.len()
+    if upper_bands.len() != n_bands {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: n_bands,
+            got: upper_bands.len(),
+            context: "svg_forecast_xy: upper_bands length mismatch",
+        }
+    }
+    if band_labels.len() != n_bands {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: n_bands,
+            got: band_labels.len(),
+            context: "svg_forecast_xy: band_labels length mismatch",
+        }
+    }
+    let h = forecast.len()
+    for bi in 0..n_bands {
+        if lower_bands[bi].len() != h {
+            fail bstats.core.StatsError.InvalidLength {
+                expected: h,
+                got: lower_bands[bi].len(),
+                context: "svg_forecast_xy: lower_bands element length mismatch",
+            }
+        }
+        if upper_bands[bi].len() != h {
+            fail bstats.core.StatsError.InvalidLength {
+                expected: h,
+                got: upper_bands[bi].len(),
+                context: "svg_forecast_xy: upper_bands element length mismatch",
+            }
+        }
+        bstats.core.check_finite(lower_bands[bi], "svg_forecast_xy")?
+        bstats.core.check_finite(upper_bands[bi], "svg_forecast_xy")?
+    }
+
+    let n_hist = history.len()
+    let x_min = x_history[0]
+    let x_max = x_history[0]
+    for xv in x_history {
+        if xv < x_min { x_min = xv }
+        if xv > x_max { x_max = xv }
+    }
+    for xv in x_forecast {
+        if xv < x_min { x_min = xv }
+        if xv > x_max { x_max = xv }
+    }
+    if x_max <= x_min {
+        x_min -= 1.0
+        x_max += 1.0
+    }
+
+    let y_min = history[0]
+    let y_max = history[0]
+    for v in history {
+        if v < y_min { y_min = v }
+        if v > y_max { y_max = v }
+    }
+    for v in forecast {
+        if v < y_min { y_min = v }
+        if v > y_max { y_max = v }
+    }
+    for bi in 0..n_bands {
+        for v in lower_bands[bi] {
+            if v < y_min { y_min = v }
+            if v > y_max { y_max = v }
+        }
+        for v in upper_bands[bi] {
+            if v < y_min { y_min = v }
+            if v > y_max { y_max = v }
+        }
+    }
+
+    let b = compute_plot_bounds(cfg)
+    let x_scale = build_axis_scale(x_min, x_max, 7, cfg.x_min, cfg.x_max, cfg.x_step)
+    let y_scale = build_axis_scale(y_min, y_max, 6, cfg.y_min, cfg.y_max, cfg.y_step)
+
+    let sb = std.text.Builder.new()
+    push_svg_header(mut sb, cfg)
+    push_xy_grid_and_axes(mut sb, b, x_scale, y_scale, cfg.show_grid, true)
+
+    // Confidence bands drawn outer-to-inner (reverse order)
+    if n_bands > 0 {
+        sb.push_str("<g class=\"confidence-bands\">\n")
+        loop (rev: u64 = n_bands) {
+            if rev == 0 {
+                break
+            }
+            let bi = rev - 1
+            let opacity = if n_bands == 1 {
+                "0.22"
+            } else if bi == 0 {
+                "0.30"
+            } else {
+                "0.16"
+            }
+            sb.push_str("<polygon points=\"")
+            // Anchor smoothly at last history point
+            sb.push_str(fmt_coord(map_x(x_history[n_hist - 1], x_scale.min, x_scale.max, b)))
+            sb.push_str(",")
+            sb.push_str(fmt_coord(map_y(history[n_hist - 1], y_scale.min, y_scale.max, b)))
+            for k in 0..h {
+                sb.push_str(" ")
+                sb.push_str(fmt_coord(map_x(x_forecast[k], x_scale.min, x_scale.max, b)))
+                sb.push_str(",")
+                sb.push_str(fmt_coord(map_y(upper_bands[bi][k], y_scale.min, y_scale.max, b)))
+            }
+            loop (k_rev: u64 = h) {
+                if k_rev == 0 {
+                    break
+                }
+                let k = k_rev - 1
+                sb.push_str(" ")
+                sb.push_str(fmt_coord(map_x(x_forecast[k], x_scale.min, x_scale.max, b)))
+                sb.push_str(",")
+                sb.push_str(fmt_coord(map_y(lower_bands[bi][k], y_scale.min, y_scale.max, b)))
+                continue(k)
+            }
+            sb.push_str("\" fill=\"#3b82f6\" fill-opacity=\"")
+            sb.push_str(opacity)
+            sb.push_str("\" stroke=\"none\"/>\n")
+            continue(bi)
+        }
+        sb.push_str("</g>\n")
+    }
+
+    // History polyline
+    sb.push_str("<polyline class=\"history\" fill=\"none\" stroke=\"#1e293b\" stroke-width=\"2\" points=\"")
+    for i in 0..n_hist {
+        if i > 0 { sb.push_str(" ") }
+        sb.push_str(fmt_coord(map_x(x_history[i], x_scale.min, x_scale.max, b)))
+        sb.push_str(",")
+        sb.push_str(fmt_coord(map_y(history[i], y_scale.min, y_scale.max, b)))
+    }
+    sb.push_str("\"/>\n")
+
+    // Forecast polyline (connected from last history point)
+    sb.push_str("<polyline class=\"forecast\" fill=\"none\" stroke=\"#dc2626\" stroke-width=\"2.2\" points=\"")
+    sb.push_str(fmt_coord(map_x(x_history[n_hist - 1], x_scale.min, x_scale.max, b)))
+    sb.push_str(",")
+    sb.push_str(fmt_coord(map_y(history[n_hist - 1], y_scale.min, y_scale.max, b)))
+    for k in 0..h {
+        sb.push_str(" ")
+        sb.push_str(fmt_coord(map_x(x_forecast[k], x_scale.min, x_scale.max, b)))
+        sb.push_str(",")
+        sb.push_str(fmt_coord(map_y(forecast[k], y_scale.min, y_scale.max, b)))
+    }
+    sb.push_str("\"/>\n")
+
+    push_svg_title_and_labels(mut sb, cfg, b)
+    if cfg.show_legend {
+        let entries: Vec<LegendEntry> = Vec.new()
+        entries.push(LegendEntry { label: "History", color: "#1e293b", kind: 1 })
+        entries.push(LegendEntry { label: "Forecast", color: "#dc2626", kind: 1 })
+        for bi in 0..n_bands {
+            entries.push(LegendEntry {
+                label: band_labels[bi].clone(),
+                color: "#3b82f6",
+                kind: 0,
+            })
+        }
+        push_legend(mut sb, b, entries)
+    }
+    sb.push_str("</svg>\n")
+    sb.finish()
+}
+
+pub fn svg_forecast(
+    history: [f64],
+    forecast: [f64],
+    lower_bands: [Vec<f64>],
+    upper_bands: [Vec<f64>],
+    band_labels: [str],
+    cfg: PlotConfig,
+) -> str fails { bstats.core.StatsError } {
+    let n_hist = history.len()
+    let h = forecast.len()
+    let x_history: Vec<f64> = Vec.with_capacity(n_hist)
+    for i in 0..n_hist {
+        x_history.push(i.to_f64())
+    }
+    let x_forecast: Vec<f64> = Vec.with_capacity(h)
+    for k in 0..h {
+        x_forecast.push((n_hist + k).to_f64())
+    }
+    svg_forecast_xy(x_history, history, x_forecast, forecast, lower_bands, upper_bands, band_labels, cfg)?
+}
+
+priv fn arima_band_labels(levels: [f64]) -> Vec<str> {
+    let labels: Vec<str> = Vec.with_capacity(levels.len())
+    for lvl in levels {
+        let b = std.text.Builder.new()
+        b.push_str(fmt_tick(lvl))
+        b.push_str("% CI")
+        labels.push(b.finish())
+    }
+    labels
+}
+
+pub fn svg_arima_forecast_xy(
+    x_history: [f64],
+    history: [f64],
+    x_forecast: [f64],
+    fc: bstats.timeseries.ArimaForecast,
+    cfg: PlotConfig,
+) -> str fails { bstats.core.StatsError } {
+    let labels = arima_band_labels(fc.levels)
+    svg_forecast_xy(x_history, history, x_forecast, fc.mean, fc.lower, fc.upper, labels, cfg)?
+}
+
+pub fn svg_arima_forecast(
+    history: [f64],
+    fc: bstats.timeseries.ArimaForecast,
+    cfg: PlotConfig,
+) -> str fails { bstats.core.StatsError } {
+    let labels = arima_band_labels(fc.levels)
+    svg_forecast(history, fc.mean, fc.lower, fc.upper, labels, cfg)?
+}
+
+pub fn svg_garch_forecast(
+    history: [f64],
+    fc: bstats.timeseries.GarchForecast,
+    cfg: PlotConfig,
+) -> str fails { bstats.core.StatsError } {
+    let lower: Vec<Vec<f64>> = [fc.lower_95.clone()]
+    let upper: Vec<Vec<f64>> = [fc.upper_95.clone()]
+    let labels: Vec<str> = ["95% CI"]
+    svg_forecast(history, fc.mean, lower, upper, labels, cfg)?
+}
+
+pub fn svg_garch_volatility(
+    history_vol: [f64],
+    fc: bstats.timeseries.GarchForecast,
+    cfg: PlotConfig,
+) -> str fails { bstats.core.StatsError } {
+    let empty_bands: Vec<Vec<f64>> = Vec.new()
+    let empty_labels: Vec<str> = Vec.new()
+    svg_forecast(history_vol, fc.volatility, empty_bands, empty_bands, empty_labels, cfg)?
+}
+
+// ============================================================================
+// 5. Correlogram (ACF / PACF)
+// ============================================================================
+
+pub fn svg_correlogram(
+    values: [f64],
+    n_obs: u64,
+    include_lag0: bool,
+    cfg: PlotConfig,
+) -> str fails { bstats.core.StatsError } {
+    validate_plot_config(cfg)?
+    bstats.core.check_non_empty(values, "svg_correlogram")?
+    bstats.core.check_finite(values, "svg_correlogram")?
+    if n_obs == 0 {
+        fail bstats.core.StatsError.OutOfRange {
+            param: "n_obs",
+            message: "n_obs must be >= 1",
+        }
+    }
+
+    let m = values.len()
+    let ci = 1.96 / std.f64.sqrt(n_obs.to_f64())
+    let y_min = std.f64.min(-ci, 0.0)
+    let y_max = std.f64.max(ci, 0.0)
+    for v in values {
+        if v < y_min { y_min = v }
+        if v > y_max { y_max = v }
+    }
+
+    let start_lag: u64 = if include_lag0 { 0 } else { 1 }
+    let end_lag = start_lag + m - 1
+    let x_lo = start_lag.to_f64() - 0.6
+    let x_hi = end_lag.to_f64() + 0.6
+
+    let b = compute_plot_bounds(cfg)
+    let x_scale = nice_range(x_lo, x_hi, 8)
+    let y_scale = nice_range(y_min, y_max, 6)
+
+    let sb = std.text.Builder.new()
+    push_svg_header(mut sb, cfg)
+    push_xy_grid_and_axes(mut sb, b, x_scale, y_scale, cfg.show_grid, true)
+
+    let x0_s = fmt_coord(b.x)
+    let x1_s = fmt_coord(b.x + b.w)
+    let py_zero = map_y(0.0, y_scale.min, y_scale.max, b)
+    let py_zero_s = fmt_coord(py_zero)
+
+    // Zero baseline
+    sb.push_str("<line x1=\"")
+    sb.push_str(x0_s)
+    sb.push_str("\" y1=\"")
+    sb.push_str(py_zero_s)
+    sb.push_str("\" x2=\"")
+    sb.push_str(x1_s)
+    sb.push_str("\" y2=\"")
+    sb.push_str(py_zero_s)
+    sb.push_str("\" stroke=\"#334155\" stroke-width=\"1.2\"/>\n")
+
+    // Significance bands (+ci / -ci)
+    let py_cip = fmt_coord(map_y(ci, y_scale.min, y_scale.max, b))
+    let py_cim = fmt_coord(map_y(-ci, y_scale.min, y_scale.max, b))
+    sb.push_str("<line class=\"sig-bound\" x1=\"")
+    sb.push_str(x0_s)
+    sb.push_str("\" y1=\"")
+    sb.push_str(py_cip)
+    sb.push_str("\" x2=\"")
+    sb.push_str(x1_s)
+    sb.push_str("\" y2=\"")
+    sb.push_str(py_cip)
+    sb.push_str("\" stroke=\"#2563eb\" stroke-width=\"1.5\" stroke-dasharray=\"6,4\"/>\n")
+    sb.push_str("<line class=\"sig-bound\" x1=\"")
+    sb.push_str(x0_s)
+    sb.push_str("\" y1=\"")
+    sb.push_str(py_cim)
+    sb.push_str("\" x2=\"")
+    sb.push_str(x1_s)
+    sb.push_str("\" y2=\"")
+    sb.push_str(py_cim)
+    sb.push_str("\" stroke=\"#2563eb\" stroke-width=\"1.5\" stroke-dasharray=\"6,4\"/>\n")
+
+    // Lag bars
+    let bar_w = std.f64.clamp((b.w / (m.to_f64() + 1.5)) * 0.45, 2.0, 18.0)
+    sb.push_str("<g class=\"lags\">\n")
+    for i in 0..m {
+        let lag = (start_lag + i).to_f64()
+        let cx = map_x(lag, x_scale.min, x_scale.max, b)
+        let py_val = map_y(values[i], y_scale.min, y_scale.max, b)
+        let rect_y = std.f64.min(py_zero, py_val)
+        let rect_h = std.f64.max(1.0, std.f64.abs(py_val - py_zero))
+        sb.push_str("<rect x=\"")
+        sb.push_str(fmt_coord(cx - 0.5 * bar_w))
+        sb.push_str("\" y=\"")
+        sb.push_str(fmt_coord(rect_y))
+        sb.push_str("\" width=\"")
+        sb.push_str(fmt_coord(bar_w))
+        sb.push_str("\" height=\"")
+        sb.push_str(fmt_coord(rect_h))
+        sb.push_str("\" fill=\"#0f172a\"/>\n")
+    }
+    sb.push_str("</g>\n")
+
+    push_svg_title_and_labels(mut sb, cfg, b)
+    if cfg.show_legend {
+        let entries: Vec<LegendEntry> = [
+            LegendEntry { label: "Autocorrelation", color: "#0f172a", kind: 0 },
+            LegendEntry { label: "95% CI", color: "#2563eb", kind: 2 },
+        ]
+        push_legend(mut sb, b, entries)
+    }
+    sb.push_str("</svg>\n")
+    sb.finish()
+}
+
+// ============================================================================
+// 6. Time Series Decomposition (4 Stacked Panels, NaN-Safe)
+// ============================================================================
+
+priv fn push_decomp_panel(
+    mut sb: std.text.Builder,
+    series: [f64],
+    panel_title: str,
+    color: str,
+    pb: PlotBounds,
+    x_scale: NiceScale,
+    show_grid: bool,
+    draw_x_ticks: bool,
+) {
+    let n = series.len()
+    let has_finite = false
+    let y_min = std.f64.INFINITY
+    let y_max = std.f64.NEG_INFINITY
+    for v in series {
+        if std.f64.is_finite(v) {
+            if !has_finite || v < y_min { y_min = v }
+            if !has_finite || v > y_max { y_max = v }
+            has_finite = true
+        }
+    }
+    if !has_finite {
+        y_min = -1.0
+        y_max = 1.0
+    }
+    let y_scale = nice_range(y_min, y_max, 4)
+
+    sb.push_str("<g class=\"panel\">\n")
+    push_xy_grid_and_axes(mut sb, pb, x_scale, y_scale, show_grid, draw_x_ticks)
+
+    sb.push_str("<text x=\"")
+    sb.push_str(fmt_coord(pb.x + 6.0))
+    sb.push_str("\" y=\"")
+    sb.push_str(fmt_coord(pb.y + 12.0))
+    sb.push_str("\" font-family=\"sans-serif\" font-size=\"11\" font-weight=\"600\" fill=\"#334155\">")
+    sb.push_str(escape_xml(panel_title))
+    sb.push_str("</text>\n")
+
+    if y_scale.min < 0.0 && y_scale.max > 0.0 {
+        let py0 = fmt_coord(map_y(0.0, y_scale.min, y_scale.max, pb))
+        sb.push_str("<line x1=\"")
+        sb.push_str(fmt_coord(pb.x))
+        sb.push_str("\" y1=\"")
+        sb.push_str(py0)
+        sb.push_str("\" x2=\"")
+        sb.push_str(fmt_coord(pb.x + pb.w))
+        sb.push_str("\" y2=\"")
+        sb.push_str(py0)
+        sb.push_str("\" stroke=\"#94a3b8\" stroke-width=\"1\" stroke-dasharray=\"4,3\"/>\n")
+    }
+
+    // Emit contiguous finite segments as separate <polyline>s (or <circle> for length-1 runs)
+    let run_idx: Vec<u64> = Vec.new()
+    for t in 0..=n {
+        let is_ok = if t < n { std.f64.is_finite(series[t]) } else { false }
+        if is_ok {
+            run_idx.push(t)
+        } else if run_idx.len() > 0 {
+            if run_idx.len() == 1 {
+                let idx = run_idx[0]
+                sb.push_str("<circle cx=\"")
+                sb.push_str(fmt_coord(map_x(idx.to_f64(), x_scale.min, x_scale.max, pb)))
+                sb.push_str("\" cy=\"")
+                sb.push_str(fmt_coord(map_y(series[idx], y_scale.min, y_scale.max, pb)))
+                sb.push_str("\" r=\"2.2\" fill=\"")
+                sb.push_str(color)
+                sb.push_str("\"/>\n")
+            } else {
+                sb.push_str("<polyline fill=\"none\" stroke=\"")
+                sb.push_str(color)
+                sb.push_str("\" stroke-width=\"1.8\" points=\"")
+                for j in 0..run_idx.len() {
+                    let idx = run_idx[j]
+                    if j > 0 { sb.push_str(" ") }
+                    sb.push_str(fmt_coord(map_x(idx.to_f64(), x_scale.min, x_scale.max, pb)))
+                    sb.push_str(",")
+                    sb.push_str(fmt_coord(map_y(series[idx], y_scale.min, y_scale.max, pb)))
+                }
+                sb.push_str("\"/>\n")
+            }
+            run_idx.clear()
+        }
+    }
+    sb.push_str("</g>\n")
+}
+
+pub fn svg_decomposition(
+    decomp: bstats.timeseries.DecomposeResult,
+    cfg: PlotConfig,
+) -> str fails { bstats.core.StatsError } {
+    validate_plot_config(cfg)?
+    let n = decomp.observed.len()
+    if n == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "svg_decomposition" }
+    }
+    if decomp.trend.len() != n {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: n,
+            got: decomp.trend.len(),
+            context: "svg_decomposition: trend length mismatch",
+        }
+    }
+    if decomp.seasonal.len() != n {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: n,
+            got: decomp.seasonal.len(),
+            context: "svg_decomposition: seasonal length mismatch",
+        }
+    }
+    if decomp.remainder.len() != n {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: n,
+            got: decomp.remainder.len(),
+            context: "svg_decomposition: remainder length mismatch",
+        }
+    }
+
+    let outer = compute_plot_bounds(cfg)
+    let gap: f64 = 16.0
+    let panel_h = std.f64.max(12.0, (outer.h - 3.0 * gap) / 4.0)
+    let x_max = if n > 1 { (n - 1).to_f64() } else { 1.0 }
+    let x_scale = nice_range(0.0, x_max, 7)
+
+    let sb = std.text.Builder.new()
+    push_svg_header(mut sb, cfg)
+
+    let pb0 = PlotBounds { x: outer.x, y: outer.y, w: outer.w, h: panel_h }
+    let pb1 = PlotBounds { x: outer.x, y: outer.y + (panel_h + gap), w: outer.w, h: panel_h }
+    let pb2 = PlotBounds { x: outer.x, y: outer.y + 2.0 * (panel_h + gap), w: outer.w, h: panel_h }
+    let pb3 = PlotBounds { x: outer.x, y: outer.y + 3.0 * (panel_h + gap), w: outer.w, h: panel_h }
+
+    push_decomp_panel(mut sb, decomp.observed, "Observed", "#1e293b", pb0, x_scale, cfg.show_grid, false)
+    push_decomp_panel(mut sb, decomp.trend, "Trend", "#dc2626", pb1, x_scale, cfg.show_grid, false)
+    push_decomp_panel(mut sb, decomp.seasonal, "Seasonal", "#2563eb", pb2, x_scale, cfg.show_grid, false)
+    push_decomp_panel(mut sb, decomp.remainder, "Remainder", "#16a34a", pb3, x_scale, cfg.show_grid, true)
+
+    push_svg_title_and_labels(mut sb, cfg, outer)
+    sb.push_str("</svg>\n")
+    sb.finish()
+}
+
+// ============================================================================
+// 7. Scatter + Regression Line
+// ============================================================================
+
+pub fn svg_scatter_regression(
+    x: [f64],
+    y: [f64],
+    slope: f64,
+    intercept: f64,
+    cfg: PlotConfig,
+) -> str fails { bstats.core.StatsError } {
+    validate_plot_config(cfg)?
+    bstats.core.check_non_empty(x, "svg_scatter_regression")?
+    if x.len() != y.len() {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: x.len(),
+            got: y.len(),
+            context: "svg_scatter_regression",
+        }
+    }
+    bstats.core.check_finite(x, "svg_scatter_regression")?
+    bstats.core.check_finite(y, "svg_scatter_regression")?
+    if !std.f64.is_finite(slope) || !std.f64.is_finite(intercept) {
+        fail bstats.core.StatsError.NonFinite { context: "svg_scatter_regression" }
+    }
+
+    let n = x.len()
+    let x_min = x[0]
+    let x_max = x[0]
+    let y_min = y[0]
+    let y_max = y[0]
+    for i in 0..n {
+        if x[i] < x_min { x_min = x[i] }
+        if x[i] > x_max { x_max = x[i] }
+        if y[i] < y_min { y_min = y[i] }
+        if y[i] > y_max { y_max = y[i] }
+    }
+    let x_scale = build_axis_scale(x_min, x_max, 7, cfg.x_min, cfg.x_max, cfg.x_step)
+    let line_y0 = slope * x_scale.min + intercept
+    let line_y1 = slope * x_scale.max + intercept
+    y_min = std.f64.min(y_min, std.f64.min(line_y0, line_y1))
+    y_max = std.f64.max(y_max, std.f64.max(line_y0, line_y1))
+    let y_scale = build_axis_scale(y_min, y_max, 6, cfg.y_min, cfg.y_max, cfg.y_step)
+
+    let b = compute_plot_bounds(cfg)
+    let sb = std.text.Builder.new()
+    push_svg_header(mut sb, cfg)
+    push_xy_grid_and_axes(mut sb, b, x_scale, y_scale, cfg.show_grid, true)
+
+    sb.push_str("<g class=\"scatter\">\n")
+    for i in 0..n {
+        sb.push_str("<circle cx=\"")
+        sb.push_str(fmt_coord(map_x(x[i], x_scale.min, x_scale.max, b)))
+        sb.push_str("\" cy=\"")
+        sb.push_str(fmt_coord(map_y(y[i], y_scale.min, y_scale.max, b)))
+        sb.push_str("\" r=\"3.8\" fill=\"#2563eb\" fill-opacity=\"0.78\"/>\n")
+    }
+    sb.push_str("</g>\n")
+
+    sb.push_str("<line class=\"regression-line\" x1=\"")
+    sb.push_str(fmt_coord(map_x(x_scale.min, x_scale.min, x_scale.max, b)))
+    sb.push_str("\" y1=\"")
+    sb.push_str(fmt_coord(map_y(line_y0, y_scale.min, y_scale.max, b)))
+    sb.push_str("\" x2=\"")
+    sb.push_str(fmt_coord(map_x(x_scale.max, x_scale.min, x_scale.max, b)))
+    sb.push_str("\" y2=\"")
+    sb.push_str(fmt_coord(map_y(line_y1, y_scale.min, y_scale.max, b)))
+    sb.push_str("\" stroke=\"#dc2626\" stroke-width=\"2.2\"/>\n")
+
+    push_svg_title_and_labels(mut sb, cfg, b)
+    if cfg.show_legend {
+        let entries: Vec<LegendEntry> = [
+            LegendEntry { label: "Observations", color: "#2563eb", kind: 3 },
+            LegendEntry { label: "Fitted Line", color: "#dc2626", kind: 1 },
+        ]
+        push_legend(mut sb, b, entries)
+    }
+    sb.push_str("</svg>\n")
+    sb.finish()
+}
+
+// ============================================================================
+// 8. Residuals vs Fitted
+// ============================================================================
+
+pub fn svg_residuals_fitted(
+    fitted: [f64],
+    residuals: [f64],
+    cfg: PlotConfig,
+) -> str fails { bstats.core.StatsError } {
+    validate_plot_config(cfg)?
+    bstats.core.check_non_empty(fitted, "svg_residuals_fitted")?
+    if fitted.len() != residuals.len() {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: fitted.len(),
+            got: residuals.len(),
+            context: "svg_residuals_fitted",
+        }
+    }
+    bstats.core.check_finite(fitted, "svg_residuals_fitted")?
+    bstats.core.check_finite(residuals, "svg_residuals_fitted")?
+
+    let n = fitted.len()
+    let x_min = fitted[0]
+    let x_max = fitted[0]
+    let y_min: f64 = 0.0
+    let y_max: f64 = 0.0
+    for i in 0..n {
+        if fitted[i] < x_min { x_min = fitted[i] }
+        if fitted[i] > x_max { x_max = fitted[i] }
+        if residuals[i] < y_min { y_min = residuals[i] }
+        if residuals[i] > y_max { y_max = residuals[i] }
+    }
+
+    let b = compute_plot_bounds(cfg)
+    let x_scale = build_axis_scale(x_min, x_max, 7, cfg.x_min, cfg.x_max, cfg.x_step)
+    let y_scale = build_axis_scale(y_min, y_max, 6, cfg.y_min, cfg.y_max, cfg.y_step)
+
+    let sb = std.text.Builder.new()
+    push_svg_header(mut sb, cfg)
+    push_xy_grid_and_axes(mut sb, b, x_scale, y_scale, cfg.show_grid, true)
+
+    if y_scale.min <= 0.0 && y_scale.max >= 0.0 {
+        let py0 = fmt_coord(map_y(0.0, y_scale.min, y_scale.max, b))
+        sb.push_str("<line class=\"zero-line\" x1=\"")
+        sb.push_str(fmt_coord(b.x))
+        sb.push_str("\" y1=\"")
+        sb.push_str(py0)
+        sb.push_str("\" x2=\"")
+        sb.push_str(fmt_coord(b.x + b.w))
+        sb.push_str("\" y2=\"")
+        sb.push_str(py0)
+        sb.push_str("\" stroke=\"#dc2626\" stroke-width=\"1.6\" stroke-dasharray=\"6,4\"/>\n")
+    }
+
+    sb.push_str("<g class=\"residuals\">\n")
+    for i in 0..n {
+        sb.push_str("<circle cx=\"")
+        sb.push_str(fmt_coord(map_x(fitted[i], x_scale.min, x_scale.max, b)))
+        sb.push_str("\" cy=\"")
+        sb.push_str(fmt_coord(map_y(residuals[i], y_scale.min, y_scale.max, b)))
+        sb.push_str("\" r=\"3.8\" fill=\"#2563eb\" fill-opacity=\"0.78\"/>\n")
+    }
+    sb.push_str("</g>\n")
+
+    push_svg_title_and_labels(mut sb, cfg, b)
+    if cfg.show_legend {
+        let entries: Vec<LegendEntry> = [
+            LegendEntry { label: "Residuals", color: "#2563eb", kind: 3 },
+            LegendEntry { label: "y = 0", color: "#dc2626", kind: 2 },
+        ]
+        push_legend(mut sb, b, entries)
+    }
+    sb.push_str("</svg>\n")
+    sb.finish()
+}
+
+// ============================================================================
+// 9. 2D Cluster / PCA Projection
+// ============================================================================
+
+pub fn svg_cluster_2d(
+    xs: [f64],
+    ys: [f64],
+    labels: [u64],
+    centroids_x: [f64],
+    centroids_y: [f64],
+    cfg: PlotConfig,
+) -> str fails { bstats.core.StatsError } {
+    validate_plot_config(cfg)?
+    bstats.core.check_non_empty(xs, "svg_cluster_2d")?
+    let n = xs.len()
+    if ys.len() != n {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: n,
+            got: ys.len(),
+            context: "svg_cluster_2d: ys length mismatch",
+        }
+    }
+    if labels.len() != n {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: n,
+            got: labels.len(),
+            context: "svg_cluster_2d: labels length mismatch",
+        }
+    }
+    let nc = centroids_x.len()
+    if centroids_y.len() != nc {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: nc,
+            got: centroids_y.len(),
+            context: "svg_cluster_2d: centroids_y length mismatch",
+        }
+    }
+    bstats.core.check_finite(xs, "svg_cluster_2d")?
+    bstats.core.check_finite(ys, "svg_cluster_2d")?
+    if nc > 0 {
+        bstats.core.check_finite(centroids_x, "svg_cluster_2d")?
+        bstats.core.check_finite(centroids_y, "svg_cluster_2d")?
+    }
+
+    let x_min = xs[0]
+    let x_max = xs[0]
+    let y_min = ys[0]
+    let y_max = ys[0]
+    for i in 0..n {
+        if xs[i] < x_min { x_min = xs[i] }
+        if xs[i] > x_max { x_max = xs[i] }
+        if ys[i] < y_min { y_min = ys[i] }
+        if ys[i] > y_max { y_max = ys[i] }
+    }
+    for c in 0..nc {
+        if centroids_x[c] < x_min { x_min = centroids_x[c] }
+        if centroids_x[c] > x_max { x_max = centroids_x[c] }
+        if centroids_y[c] < y_min { y_min = centroids_y[c] }
+        if centroids_y[c] > y_max { y_max = centroids_y[c] }
+    }
+
+    let sorted_labels = labels.to_vec()
+    std.slice.sort_u64(mut sorted_labels.view_of_mut())
+    let unique_labels: Vec<u64> = Vec.new()
+    for lbl in sorted_labels {
+        if unique_labels.len() == 0 || unique_labels[unique_labels.len() - 1] != lbl {
+            unique_labels.push(lbl)
+        }
+    }
+
+    let b = compute_plot_bounds(cfg)
+    let x_scale = nice_range(x_min, x_max, 7)
+    let y_scale = nice_range(y_min, y_max, 6)
+
+    let sb = std.text.Builder.new()
+    push_svg_header(mut sb, cfg)
+    push_xy_grid_and_axes(mut sb, b, x_scale, y_scale, cfg.show_grid, true)
+
+    sb.push_str("<g class=\"clusters\">\n")
+    for i in 0..n {
+        let col = palette_color(labels[i])
+        sb.push_str("<circle cx=\"")
+        sb.push_str(fmt_coord(map_x(xs[i], x_scale.min, x_scale.max, b)))
+        sb.push_str("\" cy=\"")
+        sb.push_str(fmt_coord(map_y(ys[i], y_scale.min, y_scale.max, b)))
+        sb.push_str("\" r=\"4\" fill=\"")
+        sb.push_str(col)
+        sb.push_str("\" fill-opacity=\"0.78\"/>\n")
+    }
+    sb.push_str("</g>\n")
+
+    if nc > 0 {
+        sb.push_str("<g class=\"centroids\">\n")
+        for c in 0..nc {
+            let cx = map_x(centroids_x[c], x_scale.min, x_scale.max, b)
+            let cy = map_y(centroids_y[c], y_scale.min, y_scale.max, b)
+            let col = palette_color(c)
+            sb.push_str("<polygon points=\"")
+            sb.push_str(fmt_coord(cx))
+            sb.push_str(",")
+            sb.push_str(fmt_coord(cy - 6.5))
+            sb.push_str(" ")
+            sb.push_str(fmt_coord(cx + 6.5))
+            sb.push_str(",")
+            sb.push_str(fmt_coord(cy))
+            sb.push_str(" ")
+            sb.push_str(fmt_coord(cx))
+            sb.push_str(",")
+            sb.push_str(fmt_coord(cy + 6.5))
+            sb.push_str(" ")
+            sb.push_str(fmt_coord(cx - 6.5))
+            sb.push_str(",")
+            sb.push_str(fmt_coord(cy))
+            sb.push_str("\" fill=\"")
+            sb.push_str(col)
+            sb.push_str("\" stroke=\"#0f172a\" stroke-width=\"1.6\"/>\n")
+        }
+        sb.push_str("</g>\n")
+    }
+
+    push_svg_title_and_labels(mut sb, cfg, b)
+    if cfg.show_legend {
+        let entries: Vec<LegendEntry> = Vec.new()
+        for lbl in unique_labels {
+            let lb = std.text.Builder.new()
+            lb.push_str("Cluster ")
+            lb.push_u64(lbl)
+            entries.push(LegendEntry {
+                label: lb.finish(),
+                color: palette_color(lbl),
+                kind: 3,
+            })
+        }
+        if nc > 0 {
+            entries.push(LegendEntry {
+                label: "Centroid",
+                color: "#ffffff",
+                kind: 4,
+            })
+        }
+        push_legend(mut sb, b, entries)
+    }
+    sb.push_str("</svg>\n")
+    sb.finish()
+}
+
+// ============================================================================
+// 10. Correlation Matrix Heatmap
+// ============================================================================
+
+priv fn hex_digit(v: u64) -> str {
+    if v == 0 { "0" }
+    else if v == 1 { "1" }
+    else if v == 2 { "2" }
+    else if v == 3 { "3" }
+    else if v == 4 { "4" }
+    else if v == 5 { "5" }
+    else if v == 6 { "6" }
+    else if v == 7 { "7" }
+    else if v == 8 { "8" }
+    else if v == 9 { "9" }
+    else if v == 10 { "a" }
+    else if v == 11 { "b" }
+    else if v == 12 { "c" }
+    else if v == 13 { "d" }
+    else if v == 14 { "e" }
+    else { "f" }
+}
+
+priv fn push_hex_byte(mut sb: std.text.Builder, v: u64) {
+    let c = if v > 255 { 255 } else { v }
+    sb.push_str(hex_digit(c / 16))
+    sb.push_str(hex_digit(c % 16))
+}
+
+priv fn corr_color_hex(r: f64) -> str {
+    let rc = std.f64.clamp(r, -1.0, 1.0)
+    let cr: f64 = 255.0
+    let cg: f64 = 255.0
+    let cb: f64 = 255.0
+    if rc >= 0.0 {
+        // White (255,255,255) -> Red #dc2626 (220,38,38)
+        cr = 255.0 + rc * (220.0 - 255.0)
+        cg = 255.0 + rc * (38.0 - 255.0)
+        cb = 255.0 + rc * (38.0 - 255.0)
+    } else {
+        // White (255,255,255) -> Blue #2563eb (37,99,235)
+        let t = -rc
+        cr = 255.0 + t * (37.0 - 255.0)
+        cg = 255.0 + t * (99.0 - 255.0)
+        cb = 255.0 + t * (235.0 - 255.0)
+    }
+    let hb = std.text.Builder.new()
+    hb.push_str("#")
+    push_hex_byte(mut hb, std.f64.round(std.f64.clamp(cr, 0.0, 255.0)).to_u64())
+    push_hex_byte(mut hb, std.f64.round(std.f64.clamp(cg, 0.0, 255.0)).to_u64())
+    push_hex_byte(mut hb, std.f64.round(std.f64.clamp(cb, 0.0, 255.0)).to_u64())
+    hb.finish()
+}
+
+pub fn svg_correlation_heatmap(
+    cor: bstats.core.Matrix,
+    labels: [str],
+    cfg: PlotConfig,
+) -> str fails { bstats.core.StatsError } {
+    validate_plot_config(cfg)?
+    if cor.rows == 0 || cor.cols == 0 {
+        fail bstats.core.StatsError.EmptyInput { context: "svg_correlation_heatmap" }
+    }
+    if !cor.is_square() {
+        fail bstats.core.StatsError.DimensionMismatch {
+            rows_a: cor.rows,
+            cols_a: cor.cols,
+            rows_b: cor.rows,
+            cols_b: cor.rows,
+        }
+    }
+    let p = cor.rows
+    if labels.len() != p {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: p,
+            got: labels.len(),
+            context: "svg_correlation_heatmap: labels length must match matrix dimension",
+        }
+    }
+    bstats.core.check_matrix_finite(cor, "svg_correlation_heatmap")?
+
+    let max_lbl_len: u64 = 0
+    for lbl in labels {
+        let n = std.text.char_count(lbl)
+        if n > max_lbl_len {
+            max_lbl_len = n
+        }
+    }
+    let m_left = std.f64.clamp(28.0 + max_lbl_len.to_f64() * 7.2, 68.0, cfg.width * 0.28)
+    let m_right = if cfg.show_legend {
+        std.f64.min(82.0, cfg.width * 0.16)
+    } else {
+        std.f64.min(28.0, cfg.width * 0.08)
+    }
+    let m_top = if cfg.title.is_empty() {
+        std.f64.min(28.0, cfg.height * 0.08)
+    } else {
+        std.f64.min(48.0, cfg.height * 0.14)
+    }
+    let m_bottom = std.f64.clamp(30.0 + max_lbl_len.to_f64() * 5.0, 46.0, cfg.height * 0.25)
+
+    let avail_w = std.f64.max(16.0, cfg.width - m_left - m_right)
+    let avail_h = std.f64.max(16.0, cfg.height - m_top - m_bottom)
+    let grid_size = std.f64.min(avail_w, avail_h)
+    let gx = m_left + 0.5 * (avail_w - grid_size)
+    let gy = m_top + 0.5 * (avail_h - grid_size)
+    let cell = grid_size / p.to_f64()
+    let val_font = std.f64.clamp(cell * 0.24, 9.0, 14.0)
+    let lbl_font = std.f64.clamp(cell * 0.20, 9.0, 12.0)
+
+    let sb = std.text.Builder.new()
+    push_svg_header(mut sb, cfg)
+
+    if !cfg.title.is_empty() {
+        sb.push_str("<text x=\"")
+        sb.push_str(fmt_coord(cfg.width * 0.5))
+        sb.push_str("\" y=\"")
+        sb.push_str(fmt_coord(std.f64.max(18.0, m_top * 0.62)))
+        sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"16\" font-weight=\"600\" fill=\"#0f172a\">")
+        sb.push_str(escape_xml(cfg.title))
+        sb.push_str("</text>\n")
+    }
+
+    sb.push_str("<g class=\"heatmap\">\n")
+    for i in 0..p {
+        let cy = gy + i.to_f64() * cell
+        // Row label
+        sb.push_str("<text x=\"")
+        sb.push_str(fmt_coord(gx - 8.0))
+        sb.push_str("\" y=\"")
+        sb.push_str(fmt_coord(cy + 0.5 * cell + lbl_font * 0.35))
+        sb.push_str("\" text-anchor=\"end\" font-family=\"sans-serif\" font-size=\"")
+        sb.push_str(fmt_coord(lbl_font))
+        sb.push_str("\" fill=\"#334155\">")
+        sb.push_str(escape_xml(labels[i]))
+        sb.push_str("</text>\n")
+
+        for j in 0..p {
+            let cx = gx + j.to_f64() * cell
+            let r_val = std.f64.clamp(cor.get(i, j), -1.0, 1.0)
+            let fill = corr_color_hex(r_val)
+            let txt_col = if std.f64.abs(r_val) > 0.55 { "#ffffff" } else { "#0f172a" }
+
+            sb.push_str("<rect x=\"")
+            sb.push_str(fmt_coord(cx))
+            sb.push_str("\" y=\"")
+            sb.push_str(fmt_coord(cy))
+            sb.push_str("\" width=\"")
+            sb.push_str(fmt_coord(cell))
+            sb.push_str("\" height=\"")
+            sb.push_str(fmt_coord(cell))
+            sb.push_str("\" fill=\"")
+            sb.push_str(fill)
+            sb.push_str("\" stroke=\"#e2e8f0\" stroke-width=\"1\"/>\n")
+
+            sb.push_str("<text x=\"")
+            sb.push_str(fmt_coord(cx + 0.5 * cell))
+            sb.push_str("\" y=\"")
+            sb.push_str(fmt_coord(cy + 0.5 * cell + val_font * 0.35))
+            sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"")
+            sb.push_str(fmt_coord(val_font))
+            sb.push_str("\" fill=\"")
+            sb.push_str(txt_col)
+            sb.push_str("\">")
+            sb.push_str(fmt_fixed(r_val, 2, false))
+            sb.push_str("</text>\n")
+        }
+    }
+
+    // Column labels
+    for j in 0..p {
+        let cx = gx + j.to_f64() * cell + 0.5 * cell
+        let ly = gy + grid_size + 16.0
+        sb.push_str("<text x=\"")
+        sb.push_str(fmt_coord(cx))
+        sb.push_str("\" y=\"")
+        sb.push_str(fmt_coord(ly))
+        sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"")
+        sb.push_str(fmt_coord(lbl_font))
+        sb.push_str("\" fill=\"#334155\">")
+        sb.push_str(escape_xml(labels[j]))
+        sb.push_str("</text>\n")
+    }
+    sb.push_str("</g>\n")
+
+    if cfg.show_legend {
+        let bar_x = gx + grid_size + 18.0
+        let bar_w: f64 = 16.0
+        let bar_h = grid_size
+        let n_steps: u64 = 20
+        let step_h = bar_h / n_steps.to_f64()
+        sb.push_str("<g class=\"legend\">\n")
+        for s in 0..n_steps {
+            let t = 1.0 - 2.0 * ((s.to_f64() + 0.5) / n_steps.to_f64())
+            let sy = gy + s.to_f64() * step_h
+            sb.push_str("<rect x=\"")
+            sb.push_str(fmt_coord(bar_x))
+            sb.push_str("\" y=\"")
+            sb.push_str(fmt_coord(sy))
+            sb.push_str("\" width=\"")
+            sb.push_str(fmt_coord(bar_w))
+            sb.push_str("\" height=\"")
+            sb.push_str(fmt_coord(step_h + 0.6))
+            sb.push_str("\" fill=\"")
+            sb.push_str(corr_color_hex(t))
+            sb.push_str("\" stroke=\"none\"/>\n")
+        }
+        sb.push_str("<rect x=\"")
+        sb.push_str(fmt_coord(bar_x))
+        sb.push_str("\" y=\"")
+        sb.push_str(fmt_coord(gy))
+        sb.push_str("\" width=\"")
+        sb.push_str(fmt_coord(bar_w))
+        sb.push_str("\" height=\"")
+        sb.push_str(fmt_coord(bar_h))
+        sb.push_str("\" fill=\"none\" stroke=\"#475569\" stroke-width=\"1\"/>\n")
+
+        let lx = fmt_coord(bar_x + bar_w + 6.0)
+        sb.push_str("<text x=\"")
+        sb.push_str(lx)
+        sb.push_str("\" y=\"")
+        sb.push_str(fmt_coord(gy + 8.0))
+        sb.push_str("\" font-family=\"sans-serif\" font-size=\"10\" fill=\"#334155\">+1.0</text>\n")
+        sb.push_str("<text x=\"")
+        sb.push_str(lx)
+        sb.push_str("\" y=\"")
+        sb.push_str(fmt_coord(gy + 0.5 * bar_h + 3.5))
+        sb.push_str("\" font-family=\"sans-serif\" font-size=\"10\" fill=\"#334155\">0.0</text>\n")
+        sb.push_str("<text x=\"")
+        sb.push_str(lx)
+        sb.push_str("\" y=\"")
+        sb.push_str(fmt_coord(gy + bar_h))
+        sb.push_str("\" font-family=\"sans-serif\" font-size=\"10\" fill=\"#334155\">-1.0</text>\n")
+        sb.push_str("</g>\n")
+    }
+
+    sb.push_str("</svg>\n")
+    sb.finish()
+}
+
+
+// ============================================================================
+// 11. Scatterplot Matrix (pairs plot)
+// ============================================================================
+
+priv fn sm_fmt_short(x: f64) -> str {
+    let ax = std.f64.abs(x)
+    if !std.f64.is_finite(x) {
+        return "NaN"
+    }
+    let scaled_f = std.f64.round(ax * 100.0)
+    if !std.f64.is_finite(scaled_f) || scaled_f >= 1e15 {
+        return std.text.show(x)
+    }
+    let scaled = scaled_f.to_u64()
+    let ip = scaled / 100
+    let fp = scaled % 100
+    let sb = std.text.Builder.new()
+    if x < 0.0 && scaled > 0 {
+        sb.push_str("-")
+    }
+    sb.push_u64(ip)
+    sb.push_str(".")
+    if fp < 10 {
+        sb.push_str("0")
+    }
+    sb.push_u64(fp)
+    sb.finish()
+}
+
+pub fn svg_scatter_matrix(
+    columns: [Vec<f64>],
+    labels: [str],
+    cfg: PlotConfig,
+) -> str fails { bstats.core.StatsError } {
+    validate_plot_config(cfg)?
+    let k = columns.len()
+    if k < 2 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 2,
+            got: k,
+            context: "svg_scatter_matrix requires at least 2 columns",
+        }
+    }
+    if labels.len() != k {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: k,
+            got: labels.len(),
+            context: "svg_scatter_matrix: labels length must match columns length",
+        }
+    }
+
+    let n = columns[0].len()
+    if n < 2 {
+        fail bstats.core.StatsError.InsufficientData {
+            min_required: 2,
+            got: n,
+            context: "svg_scatter_matrix requires at least 2 observations per column",
+        }
+    }
+    for i in 0..k {
+        if columns[i].len() != n {
+            fail bstats.core.StatsError.InvalidLength {
+                expected: n,
+                got: columns[i].len(),
+                context: "svg_scatter_matrix: all columns must have equal length",
+            }
+        }
+        bstats.core.check_finite(columns[i], "svg_scatter_matrix")?
+    }
+
+    let mins: Vec<f64> = Vec.with_capacity(k)
+    let maxs: Vec<f64> = Vec.with_capacity(k)
+    let raw_mins: Vec<f64> = Vec.with_capacity(k)
+    let raw_maxs: Vec<f64> = Vec.with_capacity(k)
+    for i in 0..k {
+        let lo = columns[i][0]
+        let hi = lo
+        for r in 1..n {
+            let v = columns[i][r]
+            if v < lo { lo = v }
+            if v > hi { hi = v }
+        }
+        raw_mins.push(lo)
+        raw_maxs.push(hi)
+        if hi <= lo {
+            mins.push(lo - 1.0)
+            maxs.push(hi + 1.0)
+        } else {
+            let pad = 0.06 * (hi - lo)
+            mins.push(lo - pad)
+            maxs.push(hi + pad)
+        }
+    }
+
+    let b = compute_plot_bounds(cfg)
+    let gap: f64 = 10.0
+    let kf = k.to_f64()
+    let cell_w = (b.w - gap * (kf - 1.0)) / kf
+    let cell_h = (b.h - gap * (kf - 1.0)) / kf
+    let lbl_font = std.f64.clamp(std.f64.min(cell_w, cell_h) * 0.14, 10.0, 18.0)
+
+    let sb = std.text.Builder.new()
+    push_svg_header(mut sb, cfg)
+    push_svg_title_and_labels(mut sb, cfg, b)
+    sb.push_str("<g class=\"scatter-matrix\">\n")
+
+    for row in 0..k {
+        for col in 0..k {
+            let cx0 = b.x + col.to_f64() * (cell_w + gap)
+            let cy0 = b.y + row.to_f64() * (cell_h + gap)
+            let cb = PlotBounds { x: cx0, y: cy0, w: cell_w, h: cell_h }
+
+            let fill = if row == col { "#f1f5f9" } else { "#ffffff" }
+            sb.push_str("<rect x=\"")
+            sb.push_str(fmt_coord(cx0))
+            sb.push_str("\" y=\"")
+            sb.push_str(fmt_coord(cy0))
+            sb.push_str("\" width=\"")
+            sb.push_str(fmt_coord(cell_w))
+            sb.push_str("\" height=\"")
+            sb.push_str(fmt_coord(cell_h))
+            sb.push_str("\" fill=\"")
+            sb.push_str(fill)
+            sb.push_str("\" stroke=\"#cbd5e1\" stroke-width=\"1\"/>\n")
+
+            if row == col {
+                sb.push_str("<text x=\"")
+                sb.push_str(fmt_coord(cx0 + 0.5 * cell_w))
+                sb.push_str("\" y=\"")
+                sb.push_str(fmt_coord(cy0 + 0.5 * cell_h + 0.32 * lbl_font))
+                sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"")
+                sb.push_str(fmt_coord(lbl_font))
+                sb.push_str("\" font-weight=\"700\" fill=\"#0f172a\">")
+                sb.push_str(escape_xml(labels[row]))
+                sb.push_str("</text>\n")
+
+                sb.push_str("<text x=\"")
+                sb.push_str(fmt_coord(cx0 + 0.5 * cell_w))
+                sb.push_str("\" y=\"")
+                sb.push_str(fmt_coord(cy0 + cell_h - 8.0))
+                sb.push_str("\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"9.5\" fill=\"#64748b\">[")
+                sb.push_str(sm_fmt_short(raw_mins[row]))
+                sb.push_str(", ")
+                sb.push_str(sm_fmt_short(raw_maxs[row]))
+                sb.push_str("]</text>\n")
+            } else {
+                if cfg.show_grid {
+                    let gx_mid = fmt_coord(cx0 + 0.5 * cell_w)
+                    let gy_mid = fmt_coord(cy0 + 0.5 * cell_h)
+                    sb.push_str("<line x1=\"")
+                    sb.push_str(gx_mid)
+                    sb.push_str("\" y1=\"")
+                    sb.push_str(fmt_coord(cy0))
+                    sb.push_str("\" x2=\"")
+                    sb.push_str(gx_mid)
+                    sb.push_str("\" y2=\"")
+                    sb.push_str(fmt_coord(cy0 + cell_h))
+                    sb.push_str("\" stroke=\"#f1f5f9\" stroke-width=\"1\"/>\n")
+                    sb.push_str("<line x1=\"")
+                    sb.push_str(fmt_coord(cx0))
+                    sb.push_str("\" y1=\"")
+                    sb.push_str(gy_mid)
+                    sb.push_str("\" x2=\"")
+                    sb.push_str(fmt_coord(cx0 + cell_w))
+                    sb.push_str("\" y2=\"")
+                    sb.push_str(gy_mid)
+                    sb.push_str("\" stroke=\"#f1f5f9\" stroke-width=\"1\"/>\n")
+                }
+
+                let xs = columns[col]
+                let ys = columns[row]
+                for t in 0..n {
+                    let px = map_x(xs[t], mins[col], maxs[col], cb)
+                    let py = map_y(ys[t], mins[row], maxs[row], cb)
+                    sb.push_str("<circle cx=\"")
+                    sb.push_str(fmt_coord(px))
+                    sb.push_str("\" cy=\"")
+                    sb.push_str(fmt_coord(py))
+                    sb.push_str("\" r=\"2.6\" fill=\"#2563eb\" fill-opacity=\"0.72\"/>\n")
+                }
+
+                if col > row && raw_maxs[col] > raw_mins[col] && raw_maxs[row] > raw_mins[row] {
+                    let r_val = bstats.descriptive.cor_pearson(xs, ys)?
+                    sb.push_str("<text x=\"")
+                    sb.push_str(fmt_coord(cx0 + cell_w - 6.0))
+                    sb.push_str("\" y=\"")
+                    sb.push_str(fmt_coord(cy0 + 14.0))
+                    sb.push_str("\" text-anchor=\"end\" font-family=\"sans-serif\" font-size=\"10\" font-weight=\"600\" fill=\"#1e293b\">r=")
+                    sb.push_str(sm_fmt_short(r_val))
+                    sb.push_str("</text>\n")
+                }
+            }
+        }
+    }
+
+    sb.push_str("</g>\n</svg>\n")
+    sb.finish()
+}
+
+
+// ============================================================================
+// 12. Line Series Plot
+// ============================================================================
+
+pub fn svg_line_series(
+    x: [f64],
+    y: [f64],
+    cfg: PlotConfig,
+) -> str fails { bstats.core.StatsError } {
+    validate_plot_config(cfg)?
+    bstats.core.check_non_empty(x, "svg_line_series")?
+    if x.len() != y.len() {
+        fail bstats.core.StatsError.InvalidLength {
+            expected: x.len(),
+            got: y.len(),
+            context: "svg_line_series: x and y must have equal length",
+        }
+    }
+    bstats.core.check_finite(x, "svg_line_series: x")?
+    bstats.core.check_finite(y, "svg_line_series: y")?
+
+    let n = x.len()
+    let x_min = x[0]
+    let x_max = x[0]
+    let y_min = y[0]
+    let y_max = y[0]
+    for i in 1..n {
+        if x[i] < x_min { x_min = x[i] }
+        if x[i] > x_max { x_max = x[i] }
+        if y[i] < y_min { y_min = y[i] }
+        if y[i] > y_max { y_max = y[i] }
+    }
+    if x_max <= x_min {
+        x_min -= 1.0
+        x_max += 1.0
+    }
+    if y_max <= y_min {
+        y_min -= 1.0
+        y_max += 1.0
+    }
+
+    let b = compute_plot_bounds(cfg)
+    let x_scale = build_axis_scale(x_min, x_max, 6, cfg.x_min, cfg.x_max, cfg.x_step)
+    let y_scale = build_axis_scale(y_min, y_max, 6, cfg.y_min, cfg.y_max, cfg.y_step)
+
+    let sb = std.text.Builder.new()
+    push_svg_header(mut sb, cfg)
+    push_svg_title_and_labels(mut sb, cfg, b)
+    push_xy_grid_and_axes(mut sb, b, x_scale, y_scale, cfg.show_grid, true)
+
+    let has_zero = y_scale.min < 0.0 && y_scale.max > 0.0
+    if has_zero {
+        let py0 = fmt_coord(map_y(0.0, y_scale.min, y_scale.max, b))
+        sb.push_str("<line x1=\"")
+        sb.push_str(fmt_coord(b.x))
+        sb.push_str("\" y1=\"")
+        sb.push_str(py0)
+        sb.push_str("\" x2=\"")
+        sb.push_str(fmt_coord(b.x + b.w))
+        sb.push_str("\" y2=\"")
+        sb.push_str(py0)
+        sb.push_str("\" stroke=\"#94a3b8\" stroke-width=\"1.2\" stroke-dasharray=\"5,4\"/>\n")
+    }
+
+    sb.push_str("<g class=\"series\">\n")
+    if n >= 2 {
+        sb.push_str("<polyline fill=\"none\" stroke=\"#2563eb\" stroke-width=\"2.0\" points=\"")
+        for i in 0..n {
+            if i > 0 {
+                sb.push_str(" ")
+            }
+            sb.push_str(fmt_coord(map_x(x[i], x_scale.min, x_scale.max, b)))
+            sb.push_str(",")
+            sb.push_str(fmt_coord(map_y(y[i], y_scale.min, y_scale.max, b)))
+        }
+        sb.push_str("\"/>\n")
+    }
+    if n <= 200 {
+        for i in 0..n {
+            sb.push_str("<circle cx=\"")
+            sb.push_str(fmt_coord(map_x(x[i], x_scale.min, x_scale.max, b)))
+            sb.push_str("\" cy=\"")
+            sb.push_str(fmt_coord(map_y(y[i], y_scale.min, y_scale.max, b)))
+            sb.push_str("\" r=\"3.0\" fill=\"#2563eb\" stroke=\"#ffffff\" stroke-width=\"0.9\"/>\n")
+        }
+    }
+    sb.push_str("</g>\n")
+
+    if cfg.show_legend {
+        let entries: Vec<LegendEntry> = [
+            LegendEntry { label: "Serie", color: "#2563eb", kind: 1 },
+        ]
+        if has_zero {
+            entries.push(LegendEntry { label: "y = 0", color: "#94a3b8", kind: 2 })
+        }
+        push_legend(mut sb, b, entries)
+    }
+
+    sb.push_str("</svg>\n")
+    sb.finish()
+}
