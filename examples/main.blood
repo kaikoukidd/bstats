@@ -71,9 +71,6 @@ priv fn run_examples_inner() needs { std.sys.Fs, std.sys.Stdio } fails { bstats.
     let sd_ts = bstats.descriptive.sd(ts)?
     print_line("Time Series (n=60): mean=${std.text.show(m_ts)}, sd=${std.text.show(sd_ts)}")?
 
-    let ascii_ts = bstats.viz.ascii_series(ts, 64, 12, "Monthly Seasonal Series (n=60)")?
-    print_line(ascii_ts)?
-
     let stl_res = bstats.timeseries.stl(ts, 12, 7, .None, true)?
     let cfg_stl = bstats.viz.PlotConfig {
         width: 820.0,
@@ -129,8 +126,6 @@ priv fn run_examples_inner() needs { std.sys.Fs, std.sys.Stdio } fails { bstats.
 
     // 2. GARCH Volatility Modeling
     let returns = make_garch_returns(150, mut rng)?
-    let ascii_hist = bstats.viz.ascii_histogram(returns, 10, 36, "Simulated GARCH(1,1) Returns")?
-    print_line(ascii_hist)?
 
     let garch_m = bstats.timeseries.garch_fit(returns, 1, 1, true)?
     let garch_fc = bstats.timeseries.garch_forecast(garch_m, 12)?

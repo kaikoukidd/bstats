@@ -18,7 +18,7 @@ flowchart TD
     TS["Time Series (ACF/PACF, STL, ADF/KPSS, ETS, ARIMA/SARIMA, GARCH)"]
     Multi["Multivariate (PCA, K-Means)"]
     Resamp["Sampling & Resampling (Bootstrap, k-fold)"]
-    Viz["Pure Visualization (SVG + Heatmap + ASCII/Unicode)"]
+    Viz["Pure Visualization (SVG + Heatmap)"]
     Report["Report / Auto-EDA (CSV, SQLite, REPORT.md)"]
 
     Core --> Linalg
@@ -75,7 +75,7 @@ bstats/
 │   ├── timeseries/      # ACF, PACF, diff, STL/classical, ADF, KPSS, Ljung-Box, MA, ETS, ARIMA/SARIMA, GARCH
 │   ├── multivariate/    # PCA, K-Means
 │   ├── resampling/      # Simple/stratified sampling, Bootstrap, k-fold
-│   ├── viz/             # Pure SVG (incl. correlation heatmap) and ASCII/Unicode generators + write_svg
+│   ├── viz/             # Pure SVG (incl. correlation heatmap) generators + write_svg
 │   └── report/          # R7 Auto-EDA: types, CSV/SQLite loaders, pipeline, render_markdown, export
 ├── tests/
 │   ├── unit/            # Unit & QA suites in Blood (92 tests) validated against R and E2E

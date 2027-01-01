@@ -30,11 +30,6 @@ test "QA viz: all 17 functions, edge cases, PlotConfig errors, and IoError" {
     let esc = bstats.viz.escape_xml("<a&b\"c'>")
     assert esc == "&lt;a&amp;b&quot;c&apos;&gt;"
 
-    let as1 = bstats.viz.ascii_series([5.0], 6, 3, "single")?
-    assert !as1.is_empty()
-    let ah1 = bstats.viz.ascii_histogram([5.0, 5.0], 2, 6, "const")?
-    assert !ah1.is_empty()
-
     check_svg(bstats.viz.svg_histogram_kde([5.0], 3, cfg)?)
     check_svg(bstats.viz.svg_boxplot([[5.0], [1.0, 2.0, 3.0, 10.0]], ["A", "B"], cfg)?)
     check_svg(bstats.viz.svg_qq_plot([5.0, 5.0, 5.0], cfg)?)
@@ -77,8 +72,6 @@ test "QA viz: all 17 functions, edge cases, PlotConfig errors, and IoError" {
     }
 
     // Error paths for viz
-    match try { bstats.viz.ascii_series([1.0, 2.0], 3, 2, "")? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
-    match try { bstats.viz.ascii_histogram([1.0], 0, 6, "")? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
     match try { bstats.viz.svg_histogram_kde([1.0], 2, bad_cfg)? } { .Err(.OutOfRange { .. }) => {}, _ => assert false }
     match try { bstats.viz.svg_histogram_kde([], 2, cfg)? } { .Err(.EmptyInput { .. }) => {}, _ => assert false }
     match try { bstats.viz.svg_boxplot([[1.0]], ["A", "B"], cfg)? } { .Err(.InvalidLength { .. }) => {}, _ => assert false }

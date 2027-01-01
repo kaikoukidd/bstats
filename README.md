@@ -8,7 +8,7 @@
 
 - **Pure mathematical core**: all statistical, numerical, modeling, and rendering functions are pure (no I/O or global mutable state). Only disk/SQLite loaders (`src/report/loaders.blood`) and exporters (`write_svg`, `export_report`, `run_auto_eda_*`) declare `needs { std.sys.Fs }`.
 - **Time Series priority**: `diff`, ACF/PACF, classical and STL decomposition, ADF, KPSS, Ljung-Box, SMA/EMA/WMA, SES/Holt/Holt-Winters, full **ARIMA/SARIMA** models with confidence intervals, and **GARCH(p,q)** volatility modeling.
-- **100% pure-Blood visualization**: 10 standalone vector `.svg` chart families (histogram + KDE, boxplot, Q-Q plot, ARIMA/GARCH forecasts with confidence bands, ACF/PACF correlograms, 4-panel decomposition, scatter + OLS line, residuals vs. fitted, 2D PCA/K-Means projection, and correlation heatmap) plus ASCII/Unicode terminal plots.
+- **100% pure-Blood visualization**: 10 standalone vector `.svg` chart families (histogram + KDE, boxplot, Q-Q plot, ARIMA/GARCH forecasts with confidence bands, ACF/PACF correlograms, 4-panel decomposition, scatter + OLS line, residuals vs. fitted, 2D PCA/K-Means projection, and correlation heatmap).
 - **Automated Analyst (`bstats.report`)**: end-to-end pipeline using Blood's native **`csv`** and **`bsqlite`** packages for data audit/imputation, normality tests with textual interpretation, significant correlations, deseasonalization, automatic forecast selection (AICc/RMSE), and export to `REPORT.md` + `charts/*.svg`.
 - **Real numerical validation**: 109 Blood unit tests (`tests/unit/`), 301 comparative checks against **R `4.4.1`** and **Python `3.12` (`numpy`/`scipy`)** (`tests/compare/run_compare.py`), isolated SQLite QA harness (`tests/qa/qa_sqlite_harness.py`), and 12-workload multi-language benchmark (`BENCHMARK.md`).
 
@@ -100,7 +100,7 @@ blood run blood_stats_examples.main
 | `bstats.regression` | `src/regression/{ols,logistic,regularized,econometrics,diagnostics,wls_gls_iv,glm_rlm}.blood` | OLS, WLS, GLS, polynomial, logistic, Poisson GLM, Huber `rlm`, Ridge, Lasso, 2SLS (`iv_2sls`), VIF, condition number, influence (`hatvalues`/`cooks_distance`/etc.), Wald/ANOVA, HC/HAC, PW/CO | None (pure) |
 | `bstats.multivariate` | `src/multivariate/{pca,kmeans}.blood` | SVD-based PCA, `pca_transform`, K-Means++ | None (pure) |
 | `bstats.resampling` | `src/resampling/resampling.blood` | Simple & stratified sampling, `bootstrap`, `kfold_splits`, `cross_validate` | None (pure) |
-| `bstats.viz` | `src/viz/{svg_core,svg_charts,svg_charts_extra,svg_lm_diagnostics,ascii}.blood` | 21 pure SVG chart families (incl. `svg_forecast_xy`, `svg_arima_forecast_xy`, `svg_lm_diagnostics`, `svg_scatter_matrix`, heatmap; axis bounds in `PlotConfig`) + ASCII/Unicode; isolated `write_svg` | Pure except `write_svg` (`std.sys.Fs`) |
+| `bstats.viz` | `src/viz/{svg_core,svg_charts,svg_charts_extra,svg_lm_diagnostics}.blood` | 21 pure SVG chart families (incl. `svg_forecast_xy`, `svg_arima_forecast_xy`, `svg_lm_diagnostics`, `svg_scatter_matrix`, heatmap; axis bounds in `PlotConfig`); isolated `write_svg` | Pure except `write_svg` (`std.sys.Fs`) |
 | `bstats.report` | `src/report/{types,loaders,pipeline,markdown,export,regression_report}.blood` | **R7 Auto-EDA** & **R9 Auto-Regression**: `parse_csv`, CSV/SQLite loaders, `auto_eda`, `auto_regression_report`, `render_*`, `export_*` | Pure except disk/SQLite loaders & exporters (`std.sys.Fs`) |
 
 ## Available Functions & Validated Tolerances vs. R / Python
@@ -120,7 +120,7 @@ Exact tolerances verified by `python tests/compare/run_compare.py` against **R `
 | `regression` | `ols`, `ols_simple`, `wls`, `gls`, `poly_fit`, `logistic_fit`, `ridge_fit`, `lasso_fit`, `vif`, `confint`, `vcov_hc`, `vcov_hac`, `coef_test`, `prais_winsten`, `cochrane_orcutt`, `condition_number`, `hatvalues`/`rstandard`/`rstudent`/`cooks_distance`/`dffits`, `ols_predict_interval`, `wald_test`/`linear_hypothesis`, `anova_models`, `iv_2sls`, `glm_poisson`, `rlm` | R `stats::lm`/`glm`, `car`, `sandwich`, `MASS::rlm` + Python Ridge/Lasso KKT | 64 | OLS/WLS/GLS/2SLS/influence/intervals/Wald/ANOVA: `1e-8`–`1e-7`; Logistic/Poisson/Lasso: `1e-6`; `rlm`: `1e-5` |
 | `multivariate` | `pca`, `pca_transform`, `kmeans` | R `stats::prcomp` / exact SSE | 3 | PCA sdev & cosine alignment: `1e-8`; K-Means inertia: `1e-6` |
 | `resampling` | `sample_indices`, `sample_f64`, `stratified_sample_indices`, `bootstrap`, `kfold_splits`, `cross_validate` | Exact mean / theoretical SE / exhaustive partition | 4 | Estimate: `1e-10`; bootstrap SE: `|Δ| <= 0.08` |
-| `viz` | 21 SVG families (incl. `svg_forecast_xy`, `svg_arima_forecast_xy`, `svg_correlation_heatmap`, `svg_scatter_matrix`, `svg_lm_diagnostics`) + `ascii_series`, `ascii_histogram` | XML `ElementTree` + structural elements | 24 | Well-formed XML, no `NaN`/`Infinity`, panels/bands/dashed lines |
+| `viz` | 21 SVG families (incl. `svg_forecast_xy`, `svg_arima_forecast_xy`, `svg_correlation_heatmap`, `svg_scatter_matrix`, `svg_lm_diagnostics`) | XML `ElementTree` + structural elements | 22 | Well-formed XML, no `NaN`/`Infinity`, panels/bands/dashed lines |
 | `report` (**R7/R9**) | `parse_csv`, `load_csv_file`, `load_sqlite_*`, `auto_eda`, `auto_eda_series`, `auto_regression_report`, `render_*`, `export_*`, `run_auto_eda_*` | Blood E2E tests (`MemFs`, `csv`, `bsqlite`) | — | Verified in `report_tests.blood` & `phase9_ext_tests.blood` (`REPORT.md` + valid XML SVGs) |
 
 See all exact signatures in [API_REFERENCE.md](./API_REFERENCE.md) or the compact AI-agent index [llms.txt](./llms.txt).
@@ -237,7 +237,7 @@ Any additional reference library or algorithm added to `tests/compare/` or docum
 ## Documentation
 
 - [API_REFERENCE.md](./API_REFERENCE.md) — full human API reference (types, signatures, errors, effects, and tolerances).
-- [VISUALIZATION.md](./VISUALIZATION.md) — catalog of all 21 SVG chart families and 2 ASCII/Unicode plotters with previews.
+- [VISUALIZATION.md](./VISUALIZATION.md) — catalog of all 21 SVG chart families with previews.
 - [DOCUMENTATION.md](./DOCUMENTATION.md) — complete technical usage guide (266 public functions, 53 types/constants).
 - [BENCHMARK.md](./BENCHMARK.md) — multi-language benchmark report (Blood vs C vs R vs Python).
 - [llms.txt](./llms.txt) — compact exact-signature index and recipes optimized for AI agents.

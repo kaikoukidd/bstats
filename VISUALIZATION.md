@@ -1,8 +1,8 @@
 # Visualization Guide (`bstats.viz`)
 
-`bstats.viz` provides **21 standalone SVG chart families** and **2 ASCII/Unicode terminal plotters** written 100% in pure Blood with zero external graphics dependencies.
+`bstats.viz` provides **21 standalone SVG chart families** written 100% in pure Blood with zero external graphics dependencies.
 
-Every rendering function is **pure** (`caps: []`): it takes numeric arrays or fitted model structs plus a `PlotConfig` and returns an SVG XML `str` (or terminal `str`). Only `write_svg` performs filesystem I/O (`needs { std.sys.Fs }`).
+Every rendering function is **pure** (`caps: []`): it takes numeric arrays or fitted model structs plus a `PlotConfig` and returns an SVG XML `str`. Only `write_svg` performs filesystem I/O (`needs { std.sys.Fs }`).
 
 ---
 
@@ -98,15 +98,6 @@ pub struct PlotConfig {
 | `svg_bar_chart` | `barplot()` | `svg_bar_chart(labels: [str], values: [f64], ref_line: Option<f64>, cfg: PlotConfig) -> str fails { StatsError }` | — |
 
 ![PCA + K-Means 2D Cluster](./examples/output/multi_pca_kmeans.svg)
-
----
-
-## 5. Terminal ASCII / Unicode (`src/viz/ascii.blood`)
-
-| Function | Signature | Description |
-|---|---|---|
-| `ascii_series` | `ascii_series(values: [f64], width: u64, height: u64, title: str) -> str fails { StatsError }` | Braille-resolution Unicode line plot with Y-axis ticks and min/max summary. |
-| `ascii_histogram` | `ascii_histogram(data: [f64], bins: u64, width: u64, title: str) -> str fails { StatsError }` | Horizontal Unicode bar histogram with bin ranges and counts. |
 
 ---
 

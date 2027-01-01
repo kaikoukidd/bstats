@@ -1,6 +1,6 @@
 # bstats (bstats 0.1.0) — Compact API Reference for AI Agents
 
-Pure Blood (`>= 0.0.28`) statistical library inspired by R (`stats`, `forecast`, `tseries`) and `SciPy.stats`, prioritizing time series, pure SVG/ASCII visualization, and end-to-end Auto-EDA reporting (`REPORT.md` + `charts/*.svg`).
+Pure Blood (`>= 0.0.28`) statistical library inspired by R (`stats`, `forecast`, `tseries`) and `SciPy.stats`, prioritizing time series, pure SVG visualization, and end-to-end Auto-EDA reporting (`REPORT.md` + `charts/*.svg`).
 Deps: `csv` (pure), `bsqlite` (`[.Clock, .Fs, .Random, .Stdio]`).
 All math/stats/modeling/viz-rendering functions are 100% pure (no `needs`). Only `viz.write_svg`, `report.load_csv_file`, `report.load_sqlite_*`, `report.export_report`, and `report.run_auto_eda_*` declare `needs { std.sys.Fs }`.
 
@@ -398,8 +398,6 @@ pub fn cross_validate(x: Matrix, y: [f64], k: u64, shuffle: bool, mut rng: Rng, 
 pub struct PlotConfig { pub width: f64 = 800.0, pub height: f64 = 500.0, pub title: str = "", pub x_label: str = "", pub y_label: str = "", pub show_grid: bool = true, pub show_legend: bool = true, pub x_min: Option<f64> = .None, pub x_max: Option<f64> = .None, pub x_step: Option<f64> = .None, pub y_min: Option<f64> = .None, pub y_max: Option<f64> = .None, pub y_step: Option<f64> = .None }
 pub fn escape_xml(s: str) -> str
 pub fn write_svg(path: str, svg: str) needs { std.sys.Fs } fails { std.sys.IoError }
-pub fn ascii_series(values: [f64], width: u64, height: u64, title: str) -> str fails { StatsError }
-pub fn ascii_histogram(data: [f64], bins: u64, width: u64, title: str) -> str fails { StatsError }
 pub fn svg_histogram_kde(data: [f64], bins: u64, cfg: PlotConfig) -> str fails { StatsError }
 pub fn svg_boxplot(groups: [Vec<f64>], group_labels: [str], cfg: PlotConfig) -> str fails { StatsError }
 pub fn svg_qq_plot(data: [f64], cfg: PlotConfig) -> str fails { StatsError }
@@ -503,12 +501,11 @@ let pca_m = bstats.multivariate.pca(x_mat, true, true, .Some(2))?
 let km = bstats.multivariate.kmeans(pca_m.scores, 3, 100, 5, 1e-6, mut rng)?
 ```
 
-### 5. Pure SVG & ASCII Visualization
+### 5. Pure SVG Visualization
 ```blood
 let cfg = bstats.viz.PlotConfig { width: 800.0, height: 480.0, title: "Forecast", x_label: "t", y_label: "y", show_grid: true, show_legend: true }
 let svg = bstats.viz.svg_arima_forecast(ts, fc, cfg)?
 bstats.viz.write_svg("forecast.svg", svg)? // needs { std.sys.Fs }
-let ascii = bstats.viz.ascii_series(ts, 60, 12, "Series")?
 ```
 
 ### 6. R7 Auto-EDA -> REPORT.md + charts/*.svg

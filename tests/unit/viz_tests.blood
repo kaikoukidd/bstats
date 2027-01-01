@@ -1,6 +1,6 @@
 namespace bstats.viz_tests
 
-// Verification suite for bstats.viz (100% pure Blood SVG & terminal ASCII/Unicode):
+// Verification suite for bstats.viz (100% pure Blood SVG):
 // - Structural XML well-formedness & balanced tag stack validation on all 9 SVG chart types + wrappers
 // - XML escaping, grid/legend toggle, NaN-safe decomposition polylines, and MemFs write_svg persistence
 
@@ -326,33 +326,8 @@ test "svg_scatter_regression, svg_residuals_fitted, and svg_cluster_2d (with/wit
     assert pca_svg.contains("<circle ")
 }
 
-test "ascii_series, ascii_histogram, write_svg with MemFs, and viz error edge cases" {
+test "write_svg with MemFs and viz error edge cases" {
     let vals: [f64; 10] = [1.0, 3.0, 2.0, 5.0, 4.0, 7.0, 6.0, 8.0, 7.5, 9.0]
-    let aser = bstats.viz.ascii_series(vals, 30, 8, "Series Title")?
-    assert !aser.is_empty()
-    assert aser.contains("Series Title")
-    assert aser.contains("\n")
-    assert aser.contains("│")
-    assert aser.contains("─")
-    assert aser.contains("┤")
-    assert aser.contains("┬")
-    assert aser.contains("•")
-    assert aser.contains("n=10")
-    assert aser.contains("min=")
-    assert aser.contains("mean=")
-    assert aser.contains("max=")
-    assert aser.contains("╭") || aser.contains("╮") || aser.contains("╰") || aser.contains("╯")
-
-    let signed_vals: [f64; 8] = [-2.5, 1.2, -0.8, 3.0, -1.5, 0.5, 2.2, -2.0]
-    let asign = bstats.viz.ascii_series(signed_vals, 40, 10, "Signed Residuals")?
-    assert asign.contains("┄")
-    assert asign.contains("y=0")
-
-    let ahist = bstats.viz.ascii_histogram(vals, 4, 24, "Hist Title")?
-    assert !ahist.is_empty()
-    assert ahist.contains("Hist Title")
-    assert ahist.contains("\n")
-    assert ahist.contains("█") || ahist.contains("▌")
 
     let cfg = bstats.viz.PlotConfig {
         width: 600.0,

@@ -350,9 +350,6 @@ priv fn handle_viz_all(_c: std.json.Cursor) -> str fails { bstats.core.StatsErro
     )?
     let s_scree = bstats.viz.svg_scree_plot([0.52, 0.28, 0.13, 0.07], cfg)?
 
-    let a_series = bstats.viz.ascii_series(ts, 50, 10, "ASCII Series")?
-    let a_hist = bstats.viz.ascii_histogram(sample_norm, 8, 30, "ASCII Histogram")?
-
     let w = std.json.Writer.new()
     w.object({ mut ow =>
         ow.field_object("svgs", { mut sw =>
@@ -375,10 +372,6 @@ priv fn handle_viz_all(_c: std.json.Cursor) -> str fails { bstats.core.StatsErro
             sw.field_str("multi_line", s_multi)
             sw.field_str("coef_plot", s_coef)
             sw.field_str("scree_plot", s_scree)
-        })
-        ow.field_object("ascii", { mut aw =>
-            aw.field_str("series", a_series)
-            aw.field_str("histogram", a_hist)
         })
     })
     w.finish()

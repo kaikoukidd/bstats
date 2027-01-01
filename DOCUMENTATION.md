@@ -3075,11 +3075,11 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
 
 ### 3.13 `bstats.viz`
 
-- **Source files**: `src/viz/{svg_core,svg_charts,svg_charts_extra,ascii}.blood`
+- **Source files**: `src/viz/{svg_core,svg_charts,svg_charts_extra,svg_lm_diagnostics}.blood`
 - **Effects (`needs`)**: all functions are **100% pure** except `write_svg` (`needs { std.sys.Fs }`).
 - **DAG dependencies**: `bstats.core`, `bstats.descriptive`, `bstats.distributions`, `bstats.timeseries`.
 - **Guarantees**: emits well-formed standalone SVG 1.0 XML (`width`, `height`, `viewBox`, white background `#ffffff`, axes, grids, optional legends, and labels escaped via `escape_xml`), never emitting `NaN` or `Infinity` in SVG attributes.
-- **Inventory summary**: 1 public struct, 23 public functions.
+- **Inventory summary**: 1 public struct, 21 public functions.
 
 #### Public Struct
 
@@ -3092,7 +3092,7 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
    - `pub show_grid: bool = true`: draws subtle grid lines (`#e2e8f0`).
    - `pub show_legend: bool = true`: draws the legend box or color bar.
 
-#### Public Functions (`bstats.viz` — 23 functions)
+#### Public Functions (`bstats.viz` — 21 functions)
 
 ##### 1. `escape_xml`
 - **Signature**: `pub fn escape_xml(s: str) -> str`
@@ -3111,23 +3111,7 @@ Any other text is parsed with `std.num.parse_f64`. If parsing fails (categorical
 - **Errors**: `std.sys.IoError` if the parent directory does not exist or write permissions fail.
 - **Example**: `bstats.viz.write_svg("charts/plot.svg", svg)?`
 
-##### 3. `ascii_series`
-- **Signature**: `pub fn ascii_series(values: [f64], width: u64, height: u64, title: str) -> str fails { StatsError }`
-- **Description**: Renders a Unicode line chart (`•`, `│`, `└`, `─`) for the terminal.
-- **Parameters**: `values: [f64]` (non-empty, finite); `width: u64` (`>= 4`); `height: u64` (`>= 2`); `title: str`.
-- **Returns**: multi-line `str`.
-- **Errors**: `EmptyInput`, `ContainsNan`, `NonFinite`, `OutOfRange` (`width < 4` or `height < 2`).
-- **Example**: `let txt = bstats.viz.ascii_series([1.0, 3.0, 2.0, 5.0], 40, 10, "Series")?`
-
-##### 4. `ascii_histogram`
-- **Signature**: `pub fn ascii_histogram(data: [f64], bins: u64, width: u64, title: str) -> str fails { StatsError }`
-- **Description**: Renders a horizontal Unicode histogram (`█`, `▌`) with `[a, b)` intervals and counts.
-- **Parameters**: `data: [f64]` (non-empty, finite); `bins: u64` (`>= 1`); `width: u64` (`>= 4`); `title: str`.
-- **Returns**: multi-line `str`.
-- **Errors**: `EmptyInput`, `ContainsNan`, `NonFinite`, `OutOfRange` (`bins == 0`, `width < 4`).
-- **Example**: `let hist = bstats.viz.ascii_histogram(datos, 8, 30, "Distribution")?`
-
-##### 5. `svg_histogram_kde`
+##### 3. `svg_histogram_kde`
 - **Signature**: `pub fn svg_histogram_kde(data: [f64], bins: u64, cfg: PlotConfig) -> str fails { StatsError }`
 - **Description**: Normalized density histogram overlaid with a Gaussian KDE curve (Silverman's rule-of-thumb bandwidth).
 - **Parameters**: `data: [f64]` (non-empty, finite); `bins: u64` (`>= 1`); `cfg: PlotConfig` (`width > 0`, `height > 0`, finite).

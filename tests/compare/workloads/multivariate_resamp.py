@@ -75,6 +75,4 @@ def run_viz() -> tuple[int, list[str], float]:
         errs.append("viz_lm_diagnostics: expected 4 panels")
     if "<polygon" not in viz_b["svgs"]["arima_forecast"] or "<polygon" not in viz_b["svgs"]["garch_forecast"]:
         errs.append("viz_forecast: missing confidence <polygon>")
-    if not viz_b["ascii"]["series"].strip() or not viz_b["ascii"]["histogram"].strip():
-        errs.append("viz_ascii: empty output")
-    return 24, errs, merr[0]
+    return 22, errs, merr[0]

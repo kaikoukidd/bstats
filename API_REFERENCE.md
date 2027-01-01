@@ -2,7 +2,7 @@
 
 Structured reference for the complete public API of `bstats` (R1–R7). For a compact format optimized for AI agents, see [llms.txt](./llms.txt).
 
-> **Purity & effects**: all mathematical, statistical, modeling, and SVG/ASCII generation functions are **pure** (no `needs` clause). Only explicit I/O helpers declare `needs { std.sys.Fs }`.
+> **Purity & effects**: all mathematical, statistical, modeling, and SVG generation functions are **pure** (no `needs` clause). Only explicit I/O helpers declare `needs { std.sys.Fs }`.
 
 ---
 
@@ -196,7 +196,6 @@ Validated against R `prcomp` (`1e-8`) and exact K-Means SSE (`1e-6`).
 
 - `PlotConfig { width: f64 = 800.0, height: f64 = 500.0, title: str = "", x_label: str = "", y_label: str = "", show_grid: bool = true, show_legend: bool = true, x_min: Option<f64> = .None, x_max: Option<f64> = .None, x_step: Option<f64> = .None, y_min: Option<f64> = .None, y_max: Option<f64> = .None, y_step: Option<f64> = .None }`
 - Utilities: `escape_xml(s) -> str`, `write_svg(path, svg) needs { std.sys.Fs } fails { std.sys.IoError }`.
-- ASCII/Unicode terminal: `ascii_series(values, width, height, title)`, `ascii_histogram(data, bins, width, title)`.
 - Vector SVG: `svg_histogram_kde`, `svg_boxplot`, `svg_qq_plot`, `svg_forecast`, `svg_forecast_xy`, `svg_arima_forecast`, `svg_arima_forecast_xy`, `svg_garch_forecast`, `svg_garch_volatility`, `svg_correlogram`, `svg_decomposition`, `svg_scatter_regression`, `svg_residuals_fitted`, `svg_cluster_2d`, `svg_correlation_heatmap(cor, labels, cfg)`, `svg_scatter_matrix(columns, labels, cfg)`, `svg_lm_diagnostics(x, model, cfg)`, `svg_line_series(x, y, cfg)`, `svg_bar_chart(labels, values, ref_line, cfg)`, `svg_multi_line(x, series, labels, cfg)`, `svg_coef_plot(labels, estimates, ci_lower, ci_upper, cfg)`, `svg_scree_plot(explained_ratio, cfg)`.
 
 ---
