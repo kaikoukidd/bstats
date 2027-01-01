@@ -246,13 +246,14 @@ Any additional reference library or algorithm added to `tests/compare/` or docum
 
 ## Status
 
-**`v0.1.1` (Early Development — R1–R9 + QA + Benchmarks + Technical Docs)**:
+**`v0.1.2` (Security & Hardening Release — R1–R9 + QA + Benchmarks + Technical Docs)**:
 - `blood check`: `ok: check`
 - `blood lint`: 0 errors, 0 warnings
-- `blood test`: **109 / 109 PASS**
-- `python tests/compare/run_compare.py`: **301 / 301 PASS** against R `4.4.1` and Python `3.12`
+- `blood test`: **123 / 123 PASS**
+- `python tests/compare/run_compare.py`: **299 / 299 PASS** against R `4.4.1`, C, and Python `3.12`
 - `python tests/qa/qa_sqlite_harness.py`: PASS (`16` checks, `9` negative errors, `rollback_verified: true`)
 - `python benchmarks/run_benchmarks.py`: **12 / 12 workloads PASS** with verified cross-language parity
+- **Hardening (`v0.1.2`)**: SVG/XSS color allowlisting & XML escaping, HTML/Markdown & URI scheme sanitization in reports, read-only SQL/path-traversal & CSV size guards, checked `u64` dimension/lag arithmetic, bounded solver/grid/forecast allocations, and `ConvergenceFailed` / `SingularMatrix` enforcement.
 
 ## License
 

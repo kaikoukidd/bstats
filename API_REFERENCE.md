@@ -1,4 +1,4 @@
-# API Reference — bstats (`0.1.1`)
+# API Reference — bstats (`0.1.2`)
 
 Structured reference for the complete public API of `bstats` (R1–R7). For a compact format optimized for AI agents, see [llms.txt](./llms.txt).
 
@@ -196,7 +196,7 @@ Validated against R `prcomp` (`1e-8`) and exact K-Means SSE (`1e-6`).
 
 - `PlotTheme { Light, Dark, Minimal }`, `ColorPalette { Default, OkabeIto, Viridis, Monochrome }`, `LegendPos { TopRight, TopLeft, BottomRight, BottomLeft, OutsideRight }`.
 - `PlotConfig { width: f64 = 800.0, height: f64 = 500.0, title: str = "", subtitle: str = "", x_label: str = "", y_label: str = "", show_grid: bool = true, show_legend: bool = true, legend_pos: LegendPos = .TopRight, legend_title: str = "", theme: PlotTheme = .Light, palette: ColorPalette = .Default, colors: Vec<str> = [], line_width: f64 = 2.0, point_radius: f64 = 3.5, fill_alpha: f64 = 0.22, x_min: Option<f64> = .None, x_max: Option<f64> = .None, x_step: Option<f64> = .None, y_min: Option<f64> = .None, y_max: Option<f64> = .None, y_step: Option<f64> = .None }`
-- Utilities: `escape_xml(s) -> str`, `write_svg(path, svg) needs { std.sys.Fs } fails { std.sys.IoError }`.
+- Utilities: `escape_xml(s) -> str`, `write_svg(path, svg) needs { std.sys.Fs } fails { std.sys.IoError }`. `PlotConfig.colors` is validated against safe CSS hex/ASCII color names and XML-escaped on emission; `svg_scatter_matrix` enforces `k <= 12` and caps total `<circle>` elements at `20_000`.
 - Vector SVG: `svg_histogram_kde`, `svg_boxplot`, `svg_violin_plot`, `svg_ecdf`, `svg_qq_plot`, `svg_forecast`, `svg_forecast_xy`, `svg_arima_forecast`, `svg_arima_forecast_xy`, `svg_garch_forecast`, `svg_garch_volatility`, `svg_irf`, `svg_fevd`, `svg_correlogram`, `svg_decomposition`, `svg_scatter_regression`, `svg_residuals_fitted`, `svg_roc_curve`, `svg_cluster_2d`, `svg_correlation_heatmap(cor, labels, cfg)`, `svg_scatter_matrix(columns, labels, cfg)`, `svg_lm_diagnostics(x, model, cfg)`, `svg_line_series(x, y, cfg)`, `svg_bar_chart(labels, values, ref_line, cfg)`, `svg_multi_line(x, series, labels, cfg)`, `svg_coef_plot(labels, estimates, ci_lower, ci_upper, cfg)`, `svg_scree_plot(explained_ratio, cfg)`.
 
 ---
@@ -213,7 +213,7 @@ High-level pipeline with native ingestion (`csv`, `bsqlite`), 5 integrated stati
   - `ForecastCriterion { Aicc, Rmse }`.
   - `AutoEdaConfig { target_col = 0, impute = .Linear, outlier_method = .Iqr { k: 1.5 }, alpha = 0.05, seasonal_period = .None, forecast_horizon = 12, criterion = .Aicc, confidence_levels = [80.0, 95.0] }`.
 - **Data**: `TabularDataset` (`from_columns`, `from_series`, `from_matrix`, `col_index`, `col_by_name`).
-- **Loaders**:
+- **Loaders** *(hardened: `parse_csv` capped at 64 MiB / 1M rows / 10M cells; `load_sqlite_query` enforces read-only `SELECT`/`WITH`; `export_*` rejects `..` traversal in `output_dir`; `render_*` escapes HTML/Markdown and sanitizes `svg_dir_rel`)*:
   - `parse_csv(name, content, opts) -> TabularDataset fails { ReportError }` *(pure)*
   - `load_csv_file(path, name, opts) needs { std.sys.Fs } fails { ReportError }`
   - `load_sqlite_from_db(mut db: bsqlite.Database, query, dataset_name) needs { std.sys.Fs } fails { ReportError }`

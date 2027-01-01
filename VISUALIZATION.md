@@ -44,6 +44,8 @@ pub struct PlotConfig {
 | `write_svg` | `pub fn write_svg(path: str, svg: str) needs { std.sys.Fs } fails { std.sys.IoError }` | Writes rendered SVG string atomically to disk. |
 | `escape_xml` | `pub fn escape_xml(s: str) -> str` | Escapes `&`, `<`, `>`, `"`, `'` for safe XML labels. |
 
+> **Security & Bounds (`0.1.2`)**: `PlotConfig.colors` is validated against an allowlist (hex `#rgb`/`#rrggbb`/`#rrggbbaa` or ASCII color names `<= 32` chars) and XML-escaped on emission. `svg_scatter_matrix` caps dimensions at `k <= 12` and subsamples deterministically to keep total `<circle>` elements `<= 20_000`.
+
 ---
 
 ## 1. Distributions & Diagnostics
